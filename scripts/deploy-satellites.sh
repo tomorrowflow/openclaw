@@ -194,6 +194,8 @@ check_mac_node() {
 oc_openclaw() {
   (cd /tmp && sudo -n -u openclaw openclaw "$@")
 }
+# shellcheck source=lib/workboard-cards.sh
+source "$REPO_DIR/scripts/lib/workboard-cards.sh"
 
 # Prints the Workboard node tickets working on the node named <name>, one per
 # line: running, or verifying (the verifier execs on the card's node too).
@@ -203,7 +205,7 @@ list_busy_node_tickets() {
   local name="$1" node_id cards
   node_id="$(oc_openclaw nodes list --json 2>/dev/null \
     | jq -er --arg name "$name" '.paired[] | select(.displayName == $name) | .nodeId')" || return 1
-  cards="$(oc_openclaw gateway call workboard.cards.list --json --params '{}' 2>/dev/null)" || return 1
+  cards="$(list_all_workboard_cards)" || return 1
   jq -er --arg id "$node_id" '[.cards[]
       | select(.metadata.automation.target.kind == "node-claude")
       | select(.metadata.automation.target.nodeId == $id)

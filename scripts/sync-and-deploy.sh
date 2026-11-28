@@ -105,6 +105,8 @@ OC_SYSTEMCTL="sudo -u openclaw XDG_RUNTIME_DIR=/run/user/$OC_UID systemctl --use
 oc_openclaw() {
   (cd /tmp && sudo -u openclaw XDG_RUNTIME_DIR="/run/user/$OC_UID" openclaw "$@" 9>&-)
 }
+# shellcheck source=lib/workboard-cards.sh
+source "$REPO_DIR/scripts/lib/workboard-cards.sh"
 
 # Tracks the current phase so the failure alert can say where it broke.
 STAGE="startup"
@@ -192,7 +194,7 @@ step() { echo ""; echo "── $1 ───────────────�
 # Empty when there are none; fails when the board cannot be read.
 list_busy_node_tickets() {
   local cards
-  cards="$(oc_openclaw gateway call workboard.cards.list --json --params '{}' 2>/dev/null)" || return 1
+  cards="$(list_all_workboard_cards)" || return 1
   printf '%s' "$cards" | jq -er '[.cards[]
       | select(.metadata.automation.target.kind == "node-claude")
       | select(.status == "running"
