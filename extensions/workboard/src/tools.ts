@@ -57,6 +57,8 @@ function summarizeCard(card: WorkboardCard) {
     diagnostics: card.metadata?.diagnostics,
     archivedAt: card.metadata?.archivedAt,
     stage: workboardCardStage(card),
+    // Any comment after the operator's answers it: an agent's, a verdict, a research result.
+    operatorCommentUnanswered: card.metadata?.comments?.at(-1)?.source === "operator" || undefined,
     updatedAt: card.updatedAt,
   };
 }
@@ -146,6 +148,9 @@ const toolSchemas = {
     tenant: Type.Optional(Type.String({ description: "Optional tenant filter." })),
     boardId: Type.Optional(Type.String({ description: "Optional board id filter." })),
     limit: Type.Optional(Type.Number({ description: "Maximum cards to return. Default 50." })),
+    updatedSince: Type.Optional(
+      Type.Number({ description: "Only cards updated at or after this epoch ms." }),
+    ),
     refreshDiagnostics: Type.Optional(
       Type.Boolean({ description: "Refresh stored diagnostics before listing." }),
     ),
@@ -402,7 +407,7 @@ export function createWorkboardTools(params: {
       name: "workboard_list",
       label: "Workboard List",
       description:
-        "List Workboard cards with compact claim and diagnostic state. Use before choosing or routing board work.",
+        "List Workboard cards with compact claim and diagnostic state. operatorCommentUnanswered marks a card whose newest comment is the operator's. Use before choosing or routing board work.",
       parameters: toolSchemas.list,
       execute: async (_toolCallId, rawParams) => {
         const record = rawParams as Record<string, unknown>;
@@ -414,11 +419,13 @@ export function createWorkboardTools(params: {
         const tenant = typeof record.tenant === "string" ? record.tenant : undefined;
         const boardId = typeof record.boardId === "string" ? record.boardId : undefined;
         const limit = resolveIntegerOption(record.limit, 50, { min: 1, max: 200 });
+        const updatedSince = typeof record.updatedSince === "number" ? record.updatedSince : 0;
         const cards = (await store.list({ boardId }))
           .filter((card) => record.includeArchived === true || !card.metadata?.archivedAt)
           .filter((card) => !status || card.status === status)
           .filter((card) => !agentId || card.agentId === agentId)
           .filter((card) => !tenant || card.metadata?.automation?.tenant === tenant)
+          .filter((card) => card.updatedAt >= updatedSince)
           .slice(0, limit)
           .map(summarizeCard);
         return jsonResult({ cards });
