@@ -12,6 +12,10 @@ const WORKBOARD_AUTOMATION_NUDGE_DEBOUNCE_MS = 60_000;
 // Re-runs one cooldown apart while the job is still busy: covers an automation
 // turn of 15 minutes, the longest the board jobs allow.
 const WORKBOARD_AUTOMATION_NUDGE_MAX_RERUNS = 15;
+// The sweep backs up event nudges lost to a restart or a dropped hook, so a
+// board's job schedule can stay long while waiting work still runs within the hour.
+const WORKBOARD_AUTOMATION_SWEEP_START_DELAY_MS = 5 * 60_000;
+const WORKBOARD_AUTOMATION_SWEEP_INTERVAL_MS = 60 * 60_000;
 
 type WorkboardAutomationNudgeInput = {
   cards: readonly WorkboardCard[];
@@ -134,7 +138,8 @@ export function createWorkboardAutomationNudgeService(params: {
       // Read the board now, not the event's card: lifecycle hooks pass the card
       // as it was before their write.
       if (gated && !(await params.store.list({ boardId })).some(nodeTicketNeedsAutomation)) {
-        owner.logger.info(
+        // Debug: the hourly sweep finds most boards idle.
+        owner.logger.debug?.(
           `workboard automation nudge skipped for board ${boardId}: no node ticket waits on job ${jobId}`,
         );
         return;
@@ -206,12 +211,49 @@ export function createWorkboardAutomationNudgeService(params: {
     }
   };
 
+  /**
+   * Nudges every board whose node tickets wait on its automation. A board with
+   * a nudge in flight or cooling down was just handled, and a sweep gets no
+   * busy-job reruns: the next sweep is its retry.
+   */
+  const sweep = async (owner: NudgeOwner) => {
+    const state = getWorkboardAutomationNudgeState();
+    try {
+      const { boards } = await params.store.listBoards();
+      await Promise.all(
+        boards.flatMap((board) =>
+          board.automationJobId && !state.pendingByBoard.has(board.id)
+            ? [
+                nudgeBoard(
+                  board.id,
+                  board.automationJobId,
+                  owner,
+                  WORKBOARD_AUTOMATION_NUDGE_MAX_RERUNS,
+                  true,
+                ),
+              ]
+            : [],
+        ),
+      );
+    } catch (error) {
+      owner.logger.warn(`workboard automation sweep failed: ${String(error)}`);
+    }
+  };
+
   return {
     id: "workboard-automation-nudge",
     start(ctx) {
       const state = getWorkboardAutomationNudgeState();
       clearPendingBoardNudges(state);
-      state.owner = serviceOwner = { logger: ctx.logger, getCron: ctx.getCron };
+      const owner = { logger: ctx.logger, getCron: ctx.getCron };
+      state.owner = serviceOwner = owner;
+      // The service scheduler cancels the sweep when this service stops.
+      ctx.scheduler?.schedule({
+        id: "workboard-automation-sweep",
+        delayMs: WORKBOARD_AUTOMATION_SWEEP_START_DELAY_MS,
+        everyMs: WORKBOARD_AUTOMATION_SWEEP_INTERVAL_MS,
+        run: () => sweep(owner),
+      });
     },
     stop() {
       const state = getWorkboardAutomationNudgeState();
