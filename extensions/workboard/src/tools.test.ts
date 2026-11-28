@@ -285,6 +285,32 @@ describe("workboard tools", () => {
     );
   });
 
+  it("flags cards whose newest comment is the operator's and filters by update time", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createWorkboardSqliteTestStore();
+      const tools = toolSet(store);
+      vi.setSystemTime(1_000);
+      const older = await store.create({ title: "Older" });
+      vi.setSystemTime(2_000);
+      const card = await store.create({ title: "Asked" });
+      await store.addComment(card.id, { body: "Research prior art" }, undefined, "operator");
+      type Listed = Array<{ id: string; operatorCommentUnanswered?: boolean }>;
+      const list = async (params: Record<string, unknown>) =>
+        (await runTool(tools, "list", params)).cards as Listed;
+      const all = await list({});
+      expect(all.find((entry) => entry.id === card.id)?.operatorCommentUnanswered).toBe(true);
+      expect(all.find((entry) => entry.id === older.id)?.operatorCommentUnanswered).toBeUndefined();
+
+      await runTool(tools, "comment", { id: card.id, body: "**Research results** (Fróði)" });
+      const changed = await list({ updatedSince: 1_500 });
+      expect(changed.map((entry) => entry.id)).toEqual([card.id]);
+      expect(changed[0]?.operatorCommentUnanswered).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the read card and context together and reads committed edits on the next call", async () => {
     const { store, stores } = createWorkboardSqliteTestHarness();
     const card = await store.create({ title: "Before edit", notes: "Original instructions" });
