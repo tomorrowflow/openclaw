@@ -197,6 +197,9 @@ export function buildNodeTicketMessage(params: {
     ),
     "## Turn contract",
     `- Your working directory is the ticket worktree ${params.worktree.path} on branch ${params.worktree.branch}. Stay inside it.`,
+    // Claude Code loads CLAUDE.md, not AGENTS.md; without this line a session guesses the
+    // project's commands (LIN-3.22 made a venv in /tmp the node's permissions refuse).
+    "- Before you start, read the repository's AGENTS.md in full: it names the install, test, lint and format commands, and you use them as written. The worktree is a fresh checkout without a virtualenv, `node_modules` or build output; set up what the commands need with the install command AGENTS.md names, inside the worktree (a `.venv`, for example), never in `/tmp` or another checkout. A command this node refuses cannot be approved by an operator comment: use the documented form, or report `blocked` naming the refused command.",
     "- Commit your work on this branch. Never push, add remotes, or change other branches.",
     "- Change files with your Edit and Write tools, not with shell redirection, `sed -i`, or scripts that rewrite files: review findings are traced to the edit that wrote each line, and only tool edits are recorded. Commands that generate files, such as formatters, code generators, and lockfile updates, are fine.",
     `- Before a \`done\` report, leave the worktree clean (\`git status --porcelain\` prints nothing) and make \`git diff --check ${checkFrom}..HEAD\` pass: commit what belongs in the change, delete scratch files, and fix whitespace errors in a new commit. The import refuses either and blocks the card.`,

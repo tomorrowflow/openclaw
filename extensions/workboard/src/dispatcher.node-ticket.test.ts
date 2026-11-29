@@ -56,6 +56,9 @@ describe("dispatchAndStartWorkboardCards node-claude target", () => {
       "They are already set in this session's environment",
     );
     expect(brief).toContain("```\nMODEL_URL=http://192.0.2.7:11434\nMODEL_NOTE=it's quoted\n```");
+    expect(brief?.split("## Turn contract")[1]).toContain(
+      "read the repository's AGENTS.md in full",
+    );
   });
 
   it("creates the node worktree and starts a Claude session in it", async () => {
