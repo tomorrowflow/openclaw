@@ -6,7 +6,7 @@ import type {
 } from "@openclaw/workboard-contract";
 import { grillEndFromLog } from "./node-ticket-grill.js";
 import { cutReportText, REPORT_FENCE } from "./node-ticket-report.js";
-import { nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
+import { nodeTicketBaseRef, nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
 import { reviewVerdictOf } from "./review-readiness.js";
 
 // Comments are capped at 8000 chars on write, so this bounds the brief's feedback section.
@@ -177,6 +177,11 @@ export function buildNodeTicketMessage(params: {
           `## Review rework, round ${rework.round}`,
           `This ticket already has a draft PR: ${rework.pullRequestUrl}. The worktree starts at the PR branch tip, including commits a reviewer pushed. Address the review feedback ${feedback.length > 0 ? "below" : "in the recent comments below"} with new commits on top; never rewrite or drop existing commits.`,
           "Address every finding and ask in it, not only the first line or the verdict's headline. In the report's `summary`, list each one with the commit that addresses it, or why you left it.",
+          ...(rework.baseConflict
+            ? [
+                `The draft PR ${rework.pullRequestUrl} no longer merges into its base branch ${nodeTicketBaseRef(nodeTicketTarget(params.card) ?? {})}. Merge it into this branch as a new merge commit first, resolve the conflicts keeping both sides' intent, and re-run the ticket's proof on the merged result.`,
+              ]
+            : []),
           "",
           ...(feedback.length > 0
             ? [

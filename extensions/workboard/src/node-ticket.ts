@@ -195,15 +195,17 @@ export async function requireHostGit(
   return result.stdout.trim();
 }
 
-/** Runs one argv on the node through `system.run` and returns its trimmed stdout. */
-export async function runNodeCommand(
+type NodeCommandOptions = { cwd?: string; timeoutMs?: number; env?: Record<string, string> };
+
+/** The node's `system.run` result as is, for a caller that reads its exit code. */
+async function invokeNodeCommand(
   runtime: WorkboardNodeTicketRuntime,
   nodeId: string,
   argv: string[],
-  options: { cwd?: string; timeoutMs?: number; env?: Record<string, string> } = {},
-): Promise<string> {
+  options: NodeCommandOptions = {},
+): Promise<Record<string, unknown>> {
   const { cwd, env, timeoutMs = NODE_COMMAND_TIMEOUT_MS } = options;
-  const payload = nodeInvokePayload(
+  return nodeInvokePayload(
     await runtime.request(
       "node.invoke",
       {
@@ -216,6 +218,16 @@ export async function runNodeCommand(
       { scopes: ["operator.admin"] },
     ),
   );
+}
+
+/** Runs one argv on the node through `system.run` and returns its trimmed stdout. */
+export async function runNodeCommand(
+  runtime: WorkboardNodeTicketRuntime,
+  nodeId: string,
+  argv: string[],
+  options: NodeCommandOptions = {},
+): Promise<string> {
+  const payload = await invokeNodeCommand(runtime, nodeId, argv, options);
   if (payload.success !== true) {
     const detail = [payload.stderr, payload.error, payload.stdout].find(
       (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -363,6 +375,22 @@ export async function createNodeTicketWorktree(params: {
         ...(previous.rework?.unchangedRounds ?? []),
         ...(published.conflictReworkAt !== undefined ? [round] : []),
       ];
+      // The PR state sync reopens only a card still in done, so an operator who
+      // reopens first would get a round that never hears of the conflict.
+      // merge-tree exits 1 on conflicts; any other exit, such as a git older
+      // than 2.38, leaves the round without the ask. A pinned commit baseRef
+      // never reports one.
+      const merge = await invokeNodeCommand(runtime, target.nodeId, [
+        "git",
+        "-C",
+        target.repoPath,
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        nodeTicketBaseRef(target),
+        start,
+      ]);
       rework = {
         round,
         pullRequestUrl: published.pullRequestUrl,
@@ -370,6 +398,7 @@ export async function createNodeTicketWorktree(params: {
         outsideCommits: (previous.rework?.outsideCommits ?? 0) + outside,
         startCommit: start,
         ...(unchangedRounds.length > 0 ? { unchangedRounds } : {}),
+        ...(merge.exitCode === 1 ? { baseConflict: true } : {}),
       };
     } else {
       const baseRef = nodeTicketBaseRef(target);

@@ -43,6 +43,8 @@ describe("node ticket rework from review", () => {
     expect(message).toContain("Review rework, round 1");
     expect(message).toContain("Rename the flag to --strict.");
     expect(message.split("## Turn contract")[0]).not.toContain("Draft PR failed");
+    // The PR branch still merges cleanly, so the round is not asked to merge the base.
+    expect(message).not.toContain("no longer merges");
   });
   it("briefs the rework with the round's full verdict when the operator only points at it", async () => {
     const { store, card, repos, handoffs, warn, github, gateway } = await finishNodeTicket({});

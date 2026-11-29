@@ -139,7 +139,12 @@ export function createLocalNodeGateway() {
         env: { ...process.env, ...nodeParams?.env },
       });
       return {
-        payload: { success: result.status === 0, stdout: result.stdout, stderr: result.stderr },
+        payload: {
+          success: result.status === 0,
+          exitCode: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+        },
       };
     }
     if (method === "node.invoke" && params?.command === "file.fetch") {

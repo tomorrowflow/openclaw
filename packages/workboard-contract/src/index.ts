@@ -2,7 +2,11 @@ import type { WorkboardBoardInfo } from "./board-info.js";
 import type { WorkboardCardSession } from "./card-sessions.js";
 import type { WorkboardCardKind, WorkboardPriority, WorkboardStatus } from "./card-vocabulary.js";
 import type { WorkboardBoardFeed } from "./feed.js";
-import type { WorkboardNodeReusedWorktree, WorkboardNodeRound } from "./node-rounds.js";
+import type {
+  WorkboardNodeReusedWorktree,
+  WorkboardNodeRework,
+  WorkboardNodeRound,
+} from "./node-rounds.js";
 import type { WorkboardNodePreview, WorkboardPreviewSettings } from "./preview.js";
 import type { WorkboardProbe } from "./probes.js";
 import type { WorkboardSessionsBoardSpec } from "./sessions-board.js";
@@ -503,28 +507,6 @@ export type WorkboardMergeRegression = {
 
 /** A node ticket PR's state on GitHub; `draft` is an open draft. */
 export type WorkboardPullRequestState = "open" | "draft" | "merged" | "closed";
-
-/**
- * Review rework on a published ticket (D54): the worktree restarts at the
- * draft PR branch tip. `round` counts rework rounds so far; `outsideCommits`
- * counts commits others pushed to the branch between rounds. `acceptedAt` is
- * the first publish, which stays the ticket's acceptance through rework.
- * `startCommit` is the branch tip the round started from, so the import check
- * covers only the round's own commits.
- */
-export type WorkboardNodeRework = {
-  round: number;
-  pullRequestUrl: string;
-  acceptedAt: number;
-  outsideCommits: number;
-  startCommit?: string;
-  /**
-   * Rework rounds whose import added no commit besides merges (a base-branch
-   * merge to clear a conflict, or nothing). Ascending, unique. Trust KPIs do
-   * not count them as rework.
-   */
-  unchangedRounds?: number[];
-};
 
 /**
  * Question rounds a node ticket asked and got answered. `operatorAnswers`
