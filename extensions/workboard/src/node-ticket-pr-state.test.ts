@@ -1,4 +1,6 @@
 // Workboard tests cover syncing a published node ticket PR's GitHub state onto its card.
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
@@ -116,6 +118,32 @@ describe("node ticket PR state sync", () => {
     await ticket.store.move(ticket.card.id, "done", undefined);
     await ticket.syncPass();
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("done");
+  });
+
+  it("briefs an operator-reopened rework to merge the base its PR branch conflicts with", async () => {
+    const ticket = await publishedTicket();
+    // A sibling PR changed the same file on main after the publish.
+    writeFileSync(path.join(ticket.repos.origin, "parser.py"), "sibling\n");
+    git(ticket.repos.origin, "add", "-A");
+    git(ticket.repos.origin, "commit", "-q", "-m", "sibling");
+
+    // The operator reopens it before the PR state sync noticed the conflict,
+    // with feedback that does not mention the merge.
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+
+    const started = await ticket.store.get(ticket.card.id);
+    expect(started?.status).toBe("running");
+    expect(started?.metadata?.automation?.target?.worktree?.rework).toMatchObject({
+      round: 1,
+      baseConflict: true,
+    });
+    const message = String(
+      ticket.gateway.respond.mock.calls.findLast(([method]) => method === "sessions.create")?.[1]
+        ?.message,
+    );
+    expect(message).toContain(`${PR} no longer merges into its base branch origin/HEAD`);
   });
 
   it("keeps a conflict round that re-ran the proof out of the rework count", async () => {
