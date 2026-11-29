@@ -75,3 +75,30 @@ export type WorkboardNodeReusedWorktree = {
   dirtyPaths: string[];
   dirtyCount: number;
 };
+
+/**
+ * Review rework on a published ticket (D54): the worktree restarts at the
+ * draft PR branch tip. `round` counts rework rounds so far; `outsideCommits`
+ * counts commits others pushed to the branch between rounds. `acceptedAt` is
+ * the first publish, which stays the ticket's acceptance through rework.
+ * `startCommit` is the branch tip the round started from, so the import check
+ * covers only the round's own commits.
+ */
+export type WorkboardNodeRework = {
+  round: number;
+  pullRequestUrl: string;
+  acceptedAt: number;
+  outsideCommits: number;
+  startCommit?: string;
+  /**
+   * Rework rounds whose import added no commit besides merges (a base-branch
+   * merge to clear a conflict, or nothing). Ascending, unique. Trust KPIs do
+   * not count them as rework.
+   */
+  unchangedRounds?: number[];
+  /**
+   * The PR branch tip did not merge into the base when the round started, so
+   * its brief asks for the base merge first, whoever reopened the card.
+   */
+  baseConflict?: true;
+};

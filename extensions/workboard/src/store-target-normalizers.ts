@@ -232,6 +232,7 @@ function normalizeNodeRework(value: unknown): WorkboardNodeRework | undefined {
         outsideCommits,
         ...(startCommit ? { startCommit } : {}),
         ...(unchangedRounds.length > 0 ? { unchangedRounds } : {}),
+        ...(value.baseConflict === true ? { baseConflict: true } : {}),
       };
 }
 
