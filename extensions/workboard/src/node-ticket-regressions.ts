@@ -71,13 +71,16 @@ function watchedMerge(card: WorkboardCard, now: number): WatchedMerge | undefine
 /**
  * A commit on the base branch with its own and its first parent's combined
  * check state. `checks` is absent while GitHub reports the commit red and
- * none of its checks failed, as after a cancelled job.
+ * none of its checks failed, as after a cancelled job. `checksUnread` marks a
+ * red commit whose check runs the token may not read: a fine-grained token
+ * gets no Checks permission, which a private repository's check runs need.
  */
 export type BaseBranchCommit = {
   oid: string;
   message: string;
   checks?: string;
   parentChecks?: string;
+  checksUnread?: true;
 };
 
 const BASE_HISTORY_QUERY = `query($owner: String!, $name: String!, $since: GitTimestamp!, $after: String) {
@@ -117,8 +120,9 @@ function rollupState(value: unknown): string | undefined {
  * when a job was cancelled, which says nothing about the commit, so a red
  * rollup counts only when one of its checks failed. A rollup listed without
  * its checks, or with more than one page of them, stands as GitHub reports it.
+ * GitHub lists a check run the token may not read as null.
  */
-function ownChecks(rollup: unknown): string | undefined {
+function ownChecks(rollup: unknown): Pick<BaseBranchCommit, "checks" | "checksUnread"> {
   const state = rollupState(rollup);
   const contexts = isRecord(rollup) && isRecord(rollup.contexts) ? rollup.contexts.nodes : [];
   if (
@@ -127,13 +131,54 @@ function ownChecks(rollup: unknown): string | undefined {
     contexts.length === 0 ||
     contexts.length >= CHECKS_PER_COMMIT
   ) {
-    return state;
+    return state ? { checks: state } : {};
   }
-  return contexts.some(
-    (context) =>
-      isRecord(context) && FAILED_CHECK_OUTCOMES.has(context.conclusion ?? context.state),
+  if (
+    contexts.some(
+      (context) =>
+        isRecord(context) && FAILED_CHECK_OUTCOMES.has(context.conclusion ?? context.state),
+    )
+  ) {
+    return { checks: state };
+  }
+  return contexts.includes(null) ? { checksUnread: true } : {};
+}
+
+/** A check run hidden from the token: GitHub answers the rest of the query and lists it as null. */
+function hiddenCheckRun(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    error.type === "FORBIDDEN" &&
+    Array.isArray(error.path) &&
+    error.path.includes("contexts")
+  );
+}
+
+/**
+ * A red commit's verdict from its GitHub Actions runs, for a token that may not
+ * read its check runs. Checks from other apps and commit statuses are not
+ * read; a red from those alone goes unseen (accepted).
+ */
+async function actionsChecks(
+  github: WorkboardGitHubAccess,
+  token: string,
+  repo: string,
+  oid: string,
+): Promise<string | undefined> {
+  const reply = await githubApi(
+    github,
+    token,
+    "GET",
+    `/repos/${repo}/actions/runs?head_sha=${oid}&per_page=100`,
+  );
+  const runs = isRecord(reply) && Array.isArray(reply.workflow_runs) ? reply.workflow_runs : [];
+  return runs.some(
+    (run) =>
+      isRecord(run) &&
+      typeof run.conclusion === "string" &&
+      FAILED_CHECK_OUTCOMES.has(run.conclusion.toUpperCase()),
   )
-    ? state
+    ? "FAILURE"
     : undefined;
 }
 
@@ -143,12 +188,11 @@ function baseBranchCommit(node: unknown): BaseBranchCommit | undefined {
   }
   const parents =
     isRecord(node.parents) && Array.isArray(node.parents.nodes) ? node.parents.nodes : [];
-  const checks = ownChecks(node.statusCheckRollup);
   const parentChecks = isRecord(parents[0]) ? rollupState(parents[0].statusCheckRollup) : undefined;
   return {
     oid: node.oid,
     message: node.message,
-    ...(checks ? { checks } : {}),
+    ...ownChecks(node.statusCheckRollup),
     ...(parentChecks ? { parentChecks } : {}),
   };
 }
@@ -169,8 +213,9 @@ async function baseBranchHistory(
       variables: { owner, name, since: new Date(since).toISOString(), after },
     });
     const errors = isRecord(reply) && Array.isArray(reply.errors) ? reply.errors : [];
-    if (errors.length > 0) {
-      throw new Error(`GitHub GraphQL: ${JSON.stringify(errors[0]).slice(0, 300)}`);
+    const failure = errors.find((error) => !hiddenCheckRun(error));
+    if (failure) {
+      throw new Error(`GitHub GraphQL: ${JSON.stringify(failure).slice(0, 300)}`);
     }
     const repository = isRecord(reply) && isRecord(reply.data) ? reply.data.repository : undefined;
     const branch = isRecord(repository) ? repository.defaultBranchRef : undefined;
@@ -285,6 +330,15 @@ export async function watchMergeRegressions(params: {
     try {
       const since = Math.min(...merges.map((merge) => merge.mergedAt));
       commits = await baseBranchHistory(params.github, token, repo, since);
+      const watchedCommits = new Set(merges.map((merge) => merge.mergeCommit));
+      for (const commit of commits) {
+        if (commit.checksUnread && watchedCommits.has(commit.oid)) {
+          const checks = await actionsChecks(params.github, token, repo, commit.oid);
+          if (checks) {
+            commit.checks = checks;
+          }
+        }
+      }
     } catch (error) {
       params.warn(`workboard regression watch failed for ${repo}: ${formatErrorMessage(error)}`);
       continue;

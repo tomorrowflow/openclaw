@@ -263,8 +263,11 @@ export function createFakeGitHub(remote: string) {
   const closedPulls: Array<{ html_url: string; sha: string; merged: boolean; mergedAt?: number }> =
     [];
   // The default branch's commits, newest first, for the regression watch.
-  // `checkOutcomes` lists each of the commit's own checks as GitHub reports it.
-  const baseHistory: Array<BaseBranchCommit & { checkOutcomes?: string[] }> = [];
+  // `checkOutcomes` lists each of the commit's own checks as GitHub reports it;
+  // null is a check run the token may not read, which GitHub reports as FORBIDDEN.
+  const baseHistory: Array<BaseBranchCommit & { checkOutcomes?: Array<string | null> }> = [];
+  // Each commit's Actions workflow run conclusions, by commit.
+  const actionsRuns = new Map<string, Array<string | null>>();
   // The rung c merge queue's view: the base branch head's checks, and each open
   // PR's head, checks, and changed files. `pullChangedFiles` overrides the count
   // GraphQL reports, to show a list shorter than the PR; `failFiles` fails the list.
@@ -399,14 +402,43 @@ export function createFakeGitHub(remote: string) {
           ? {
               state: checks,
               ...(checkOutcomes
-                ? { contexts: { nodes: checkOutcomes.map((conclusion) => ({ conclusion })) } }
+                ? {
+                    contexts: {
+                      nodes: checkOutcomes.map((conclusion) => conclusion && { conclusion }),
+                    },
+                  }
                 : {}),
             }
           : null,
         parents: { nodes: [{ statusCheckRollup: parentChecks ? { state: parentChecks } : null }] },
       }));
+      const forbidden = baseHistory.flatMap(({ checkOutcomes }, commit) =>
+        (checkOutcomes ?? []).flatMap((outcome, check) =>
+          outcome === null
+            ? [
+                {
+                  type: "FORBIDDEN",
+                  path: [
+                    "repository",
+                    "defaultBranchRef",
+                    "target",
+                    "history",
+                    "nodes",
+                    commit,
+                    "statusCheckRollup",
+                    "contexts",
+                    "nodes",
+                    check,
+                  ],
+                  message: "Resource not accessible by personal access token",
+                },
+              ]
+            : [],
+        ),
+      );
       return new Response(
         JSON.stringify({
+          ...(forbidden.length > 0 ? { errors: forbidden } : {}),
           data: {
             repository: {
               defaultBranchRef: {
@@ -417,6 +449,16 @@ export function createFakeGitHub(remote: string) {
         }),
         { status: 200 },
       );
+    }
+    const runsFor = /\/actions\/runs\?head_sha=([0-9a-z]+)/.exec(url)?.[1];
+    if (runsFor) {
+      const runs = (actionsRuns.get(runsFor) ?? []).map((conclusion) => ({
+        status: conclusion ? "completed" : "in_progress",
+        conclusion,
+      }));
+      return new Response(JSON.stringify({ total_count: runs.length, workflow_runs: runs }), {
+        status: 200,
+      });
     }
     if (url.endsWith("/graphql")) {
       const ready = failReady.value
@@ -479,6 +521,7 @@ export function createFakeGitHub(remote: string) {
     pullTexts,
     closedPulls,
     baseHistory,
+    actionsRuns,
     queue,
     merges,
     rejectCreate,

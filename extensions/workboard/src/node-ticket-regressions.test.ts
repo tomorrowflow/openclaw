@@ -174,6 +174,30 @@ describe("merge regression watch", () => {
     expect((await ticket.docsRung())?.rung).toBe("b");
   });
 
+  it("judges a red merge by its Actions runs when the token may not read its check runs", async () => {
+    // A fine-grained token has no Checks permission, which a private repository's check runs need.
+    const ticket = await mergedTicket("b");
+    ticket.github.baseHistory.push({
+      oid: MERGE,
+      message: "fix parser (#7)",
+      checks: "FAILURE",
+      parentChecks: "SUCCESS",
+      checkOutcomes: [null, null],
+    });
+    ticket.github.actionsRuns.set(MERGE, ["success", "cancelled"]);
+    await ticket.syncPass();
+    expect((await ticket.pullRequest())?.regression).toBeUndefined();
+
+    ticket.github.actionsRuns.set(MERGE, ["success", "failure"]);
+    await ticket.syncPass();
+    expect((await ticket.pullRequest())?.regression).toEqual({
+      kind: "red_main",
+      commit: MERGE,
+      at: expect.any(Number),
+    });
+    expect(ticket.warn).not.toHaveBeenCalledWith(expect.stringContaining("regression watch"));
+  });
+
   it("stops watching a merge 7 days after it merged", async () => {
     const ticket = await mergedTicket("c");
     // The merge's own pass already read the history once, finding nothing.
