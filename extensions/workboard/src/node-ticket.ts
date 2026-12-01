@@ -26,6 +26,7 @@ import {
   reportComments,
 } from "./node-ticket-report.js";
 import { isBlockReason, reviewVerdictOf } from "./review-readiness.js";
+import { cardRunId, cardSessionKey } from "./store-card-helpers.js";
 import {
   MAX_BLOCK_REASON_CHARS,
   MAX_COMMENT_BODY_CHARS,
@@ -530,6 +531,43 @@ export async function startNodeTicketSession(params: {
   };
 }
 
+/**
+ * Moves a node ticket whose turn ended to review and closes that turn's run and
+ * attempt. A report's own move must close them: the agent_end lifecycle write
+ * is dated before the report's writes, so this move fences it out.
+ */
+export async function moveEndedNodeRoundToReview(
+  store: WorkboardStore,
+  card: WorkboardCard,
+  now: number,
+): Promise<void> {
+  const sessionKey = cardSessionKey(card);
+  const runId = cardRunId(card);
+  await store.syncLifecycle(card.id, {
+    targetStatus: "review",
+    executionStatus: "review",
+    sourceUpdatedAt: now,
+    stale: undefined,
+    now,
+    ...(sessionKey
+      ? {
+          association: {
+            expectedSessionKey: sessionKey,
+            ...(runId ? { expectedRunId: runId, runId } : {}),
+            sessionKey,
+          },
+        }
+      : {}),
+  });
+  // The claim fenced the node turn, which is over. Holding it through review
+  // would refuse a rework start until it expires (D54).
+  const claim = card.metadata?.claim;
+  const current = claim ? await store.get(card.id) : undefined;
+  if (current?.status === "review" && current.metadata?.claim?.token === claim?.token) {
+    await store.releaseClaim(card.id, { ownerId: claim?.ownerId, token: claim?.token });
+  }
+}
+
 function blockReason(report: NodeTicketStopReport): string {
   return [
     `Blocked: ${report.summary || "no summary given"}`,
@@ -622,7 +660,7 @@ export async function applyNodeTicketReport(params: {
       );
       return;
     }
-    await store.releaseClaim(card.id, { ...scope, status: "review" });
+    await moveEndedNodeRoundToReview(store, card, Date.now());
     return;
   }
   if (report.outcome === "needs_input" && worktree) {
@@ -646,7 +684,7 @@ export async function applyNodeTicketReport(params: {
       { worktreePath: worktree.path, handoff: { phase: "questions", askedAt: Date.now() } },
       scope,
     );
-    await store.releaseClaim(card.id, { ...scope, status: "review" });
+    await moveEndedNodeRoundToReview(store, card, Date.now());
     return;
   }
   if (report.outcome !== "done") {
