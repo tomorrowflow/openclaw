@@ -146,16 +146,14 @@ describe("Workboard node ticket lifecycle", () => {
     expect(stored?.metadata?.comments?.at(-1)?.body).toBe(comment);
   });
 
+  const stillFinishing = async (options: { sessionKey?: string }) => ({
+    sessions: options.sessionKey
+      ? [{ key: options.sessionKey, hasActiveRun: true, updatedAt: Date.now() }]
+      : [],
+    complete: true,
+  });
   it.each([
-    {
-      name: "while the session is still finishing",
-      readSessions: async (options: { sessionKey?: string }) => ({
-        sessions: options.sessionKey
-          ? [{ key: options.sessionKey, hasActiveRun: true, updatedAt: Date.now() }]
-          : [],
-        complete: true,
-      }),
-    },
+    { name: "while the session is still finishing", readSessions: stillFinishing },
     { name: "after the session ended", readSessions: endedSession() },
   ])("wakes the board automation once for a question round $name", async ({ readSessions }) => {
     const store = createWorkboardSqliteTestStore();
@@ -182,6 +180,36 @@ describe("Workboard node ticket lifecycle", () => {
       sessionKey,
     });
   });
+
+  it.each([
+    { outcome: "needs_input", session: "ended", readSessions: endedSession() },
+    { outcome: "grill", session: "still finishing", readSessions: stillFinishing },
+  ])(
+    "closes the run of a $outcome round that waits in review (session $session)",
+    async ({ outcome, readSessions }) => {
+      const store = createWorkboardSqliteTestStore();
+      const { card, sessionKey, runId } = await startNodeCard(store);
+
+      await syncWorkboardAgentEnded({
+        store,
+        event: {
+          runId,
+          success: true,
+          messages: report({ outcome, summary: "Two schemas fit", questions: ["Q1"] }),
+        },
+        context: { runId, sessionKey },
+        readSessions,
+      });
+
+      const stored = await store.get(card.id);
+      expect(stored?.status).toBe("review");
+      expect(stored?.metadata?.claim).toBeUndefined();
+      expect(stored?.execution?.status).toBe("review");
+      expect(stored?.metadata?.attempts).toEqual([
+        expect.objectContaining({ runId, status: "succeeded", endedAt: expect.any(Number) }),
+      ]);
+    },
+  );
 
   it("leaves a done report's wake-up to its bundle import", async () => {
     const store = createWorkboardSqliteTestStore();
