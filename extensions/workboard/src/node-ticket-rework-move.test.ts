@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { finishNodeTicket, git, postVerdict, removeTempRoots } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 
 afterEach(() => {
   removeTempRoots();
@@ -34,7 +35,7 @@ describe("node ticket rework from review", () => {
     const stored = await store.get(card.id);
     expect(stored?.status).toBe("running");
     expect(stored?.metadata?.automation?.target?.worktree?.rework).toMatchObject({ round: 1 });
-    expect(stored?.metadata?.automation?.target?.worktree?.reviews?.at(-1)).toMatchObject({
+    expect(publishedReviewRounds(stored).at(-1)).toMatchObject({
       verdict: "rework",
     });
     const message = String(

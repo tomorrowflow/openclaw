@@ -15,7 +15,7 @@ import { definedFields } from "../record-fields.js";
 import { withImportedNodeTicketMove } from "./node-ticket-acceptance.js";
 import { assertAgentMayMoveCard } from "./node-ticket-probe.js";
 import type { PersistedWorkboardCard } from "./persistence-types.js";
-import { reviewVerdictOf, withVerdictSession } from "./review-readiness.js";
+import { verdictCommentPatch } from "./review-decisions.js";
 import { sessionCaptureCardId } from "./session-capture-id.js";
 import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-automation.js";
 import { WorkboardBoardStore } from "./store-boards.js";
@@ -514,6 +514,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           ? existing.position
           : resolveNonNegativeIntegerOption(effectivePatch.position, existing.position),
       updatedAt: now,
+      reviewDecisions: options.reviewDecisions ?? existing.reviewDecisions,
       ...(startedAt ? { startedAt } : {}),
       ...(completedAt ? { completedAt } : {}),
     });
@@ -661,23 +662,20 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const comment = { id: randomUUID(), body, createdAt: now, ...(source ? { source } : {}) };
     // Best-effort: a key the worktree record cannot hold is skipped, so the verdict still lands.
     const verdictSession =
-      sessionKey && sessionKey.length <= MAX_NODE_SESSION_KEY_CHARS && reviewVerdictOf(comment)
-        ? sessionKey
-        : undefined;
+      sessionKey && sessionKey.length <= MAX_NODE_SESSION_KEY_CHARS ? sessionKey : undefined;
     return await this.enqueueMutation(async () => {
       const result = await this.updateLatestCard(
         id,
         (existing) => {
           assertCanMutateClaimedCard(existing, scope);
-          const automation = verdictSession
-            ? withVerdictSession(existing, verdictSession)
-            : undefined;
+          const verdict = verdictCommentPatch(existing, comment, verdictSession);
           return {
             metadata: {
               ...existing.metadata,
               comments: [...(existing.metadata?.comments ?? []), comment].slice(-MAX_CARD_COMMENTS),
-              ...(automation ? { automation } : {}),
+              ...(verdict.automation ? { automation: verdict.automation } : {}),
             },
+            ownedReviewDecisions: verdict.reviewDecisions,
           };
         },
         { allowAutomationLaunch: verdictSession !== undefined },

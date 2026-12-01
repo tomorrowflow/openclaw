@@ -2,7 +2,6 @@ import type {
   WorkboardCard,
   WorkboardCommentSource,
   WorkboardNodeHandoff,
-  WorkboardNodeReviewVerdict,
   WorkboardNodeVerification,
   WorkboardOrchestrationSettings,
   WorkboardPullRequestState,
@@ -10,6 +9,7 @@ import type {
   WorkboardVerificationVerdict,
 } from "@openclaw/workboard-contract";
 import { definedFields } from "../record-fields.js";
+import { type PublishedReviewRound, publishedReviewRounds } from "./review-decisions.js";
 
 /** One agent's finished verification as the feed last posted it. */
 type FeedVerdict = {
@@ -39,7 +39,7 @@ export type WorkboardFeedFacts = {
   };
   verification?: FeedVerdict;
   crossVerification?: FeedVerdict;
-  review?: { count: number; round: number; verdict: WorkboardNodeReviewVerdict["verdict"] };
+  review?: { count: number; round: number; verdict: PublishedReviewRound["verdict"] };
   reworkRound?: number;
   commentsThrough: number;
 };
@@ -72,7 +72,7 @@ type FeedEventFields = {
     verdict: WorkboardVerificationVerdict;
     summary: string;
   };
-  review: { round: number; verdict: WorkboardNodeReviewVerdict["verdict"] };
+  review: { round: number; verdict: PublishedReviewRound["verdict"] };
   pr_opened: { url: string };
   pr_held: { paths: string[]; headCommit: string };
   pr_merged: { url: string; auto: boolean };
@@ -157,7 +157,8 @@ export function collectFeedFacts(card: WorkboardCard): WorkboardFeedFacts {
   const handoff = worktree?.handoff;
   const published = handoff?.phase === "published" ? handoff : undefined;
   const wait = published?.pullRequest?.autoMergeWait;
-  const review = worktree?.reviews?.at(-1);
+  const reviews = publishedReviewRounds(card);
+  const review = reviews.at(-1);
   const newestComment = Math.max(0, ...(card.metadata?.comments ?? []).map((c) => c.createdAt));
   return definedFields<WorkboardFeedFacts>({
     status: card.status,
@@ -177,7 +178,7 @@ export function collectFeedFacts(card: WorkboardCard): WorkboardFeedFacts {
     verification: feedVerdict(worktree?.verification),
     crossVerification: feedVerdict(worktree?.crossVerification),
     review: review
-      ? { count: worktree?.reviews?.length ?? 0, round: review.round, verdict: review.verdict }
+      ? { count: reviews.length, round: review.round, verdict: review.verdict }
       : undefined,
     reworkRound: worktree?.rework?.round,
     commentsThrough: newestComment,

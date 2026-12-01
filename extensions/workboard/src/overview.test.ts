@@ -7,8 +7,9 @@ import type {
 } from "@openclaw/workboard-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { redactOperatorCard } from "./card-redaction.js";
-import { NODE_TARGET } from "./node-ticket.test-support.js";
+import { NODE_TARGET, publishedRounds } from "./node-ticket.test-support.js";
 import { projectWorkboardOverview } from "./overview.js";
+import type { PublishedReviewRound } from "./review-decisions.js";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -19,18 +20,19 @@ type CardInput = Partial<Omit<WorkboardCard, "metadata">> & {
   boardId?: string;
   summary?: string;
   archivedAt?: number;
-  worktree?: Partial<WorkboardNodeWorktree>;
+  worktree?: Partial<WorkboardNodeWorktree> & { reviews?: PublishedReviewRound[] };
   node?: boolean;
   metadata?: WorkboardCard["metadata"];
 };
 
 function card(id: string, input: CardInput = {}): WorkboardCard {
-  const { boardId, summary, archivedAt, worktree, node, metadata, ...fields } = input;
+  const { boardId, summary, archivedAt, worktree: stored, node, metadata, ...fields } = input;
+  const { reviews = [], ...worktree } = stored ?? {};
   const target =
-    node || worktree
+    node || stored
       ? {
           ...NODE_TARGET,
-          ...(worktree
+          ...(stored
             ? {
                 worktree: {
                   path: `/wt/${id}`,
@@ -51,6 +53,7 @@ function card(id: string, input: CardInput = {}): WorkboardCard {
     position: 0,
     createdAt: NOW - DAY,
     updatedAt: NOW - DAY,
+    reviewDecisions: publishedRounds(reviews, worktree.rework?.round),
     ...fields,
     metadata: {
       ...metadata,
@@ -75,7 +78,7 @@ function imported(at: number): Partial<WorkboardNodeWorktree> {
 
 function published(
   at: number,
-  review: NonNullable<WorkboardNodeWorktree["reviews"]>[number],
+  review: PublishedReviewRound,
   pullRequest?: {
     state: WorkboardPullRequestState;
     checkedAt: number;

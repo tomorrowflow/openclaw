@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const WORKBOARD_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS workboard_schema_migrations (
@@ -130,6 +130,22 @@ export const WORKBOARD_SCHEMA_SQL = `
       ON workboard_start_requests(card_id) WHERE closed_at IS NULL;
     CREATE INDEX IF NOT EXISTS workboard_start_requests_card_idx
       ON workboard_start_requests(card_id, closed_at);
+
+    CREATE TABLE IF NOT EXISTS workboard_review_decisions (
+      id TEXT PRIMARY KEY,
+      card_id TEXT NOT NULL REFERENCES workboard_cards(id) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL,
+      round INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      session_key TEXT,
+      comment_id TEXT,
+      decided_at INTEGER,
+      detail_json TEXT
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS workboard_review_decisions_card_idx
+      ON workboard_review_decisions(card_id, ordinal);
 
     CREATE TABLE IF NOT EXISTS workboard_card_comments (
       id TEXT PRIMARY KEY,

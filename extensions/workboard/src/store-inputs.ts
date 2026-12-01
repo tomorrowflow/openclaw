@@ -6,6 +6,7 @@ import type {
   WorkboardExecutionTarget,
   WorkboardLaunchState,
   WorkboardResultEvidence,
+  WorkboardReviewDecision,
   WorkboardStartRequest,
   WorkboardWorkspace,
   WorkboardWorkspaceAccess,
@@ -55,16 +56,18 @@ export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
   ownedEvidence?: WorkboardResultEvidence[];
   ownedStartRequest?: WorkboardStartRequest;
+  ownedReviewDecisions?: WorkboardReviewDecision[];
 };
 /** Splits a trusted builder's patch into the public patch and the options that carry its owned parts. */
 export function splitOwnedCardPatch(owned: WorkboardOwnedCardPatch) {
-  const { ownedLaunch, ownedEvidence, ownedStartRequest, ...patch } = owned;
+  const { ownedLaunch, ownedEvidence, ownedStartRequest, ownedReviewDecisions, ...patch } = owned;
   return {
     patch,
     owned: {
       automationLaunch: ownedLaunch,
       automationEvidence: ownedEvidence,
       startRequest: ownedStartRequest,
+      reviewDecisions: ownedReviewDecisions,
     },
   };
 }
@@ -77,6 +80,8 @@ export type WorkboardUpdateCardOptions = {
   allowAutomationLaunch?: boolean;
   /** Queues the card's start; built only by Workboard's start paths. */
   startRequest?: WorkboardStartRequest;
+  /** Replaces the card's review decisions; built only where Workboard records one. */
+  reviewDecisions?: WorkboardReviewDecision[];
   automationLaunch?: WorkboardLaunchState;
   /** Replaces automation.evidence; built only by Workboard's evidence writers. */
   automationEvidence?: WorkboardResultEvidence[];

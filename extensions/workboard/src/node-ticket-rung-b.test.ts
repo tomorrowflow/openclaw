@@ -24,6 +24,7 @@ import {
   NODE_TARGET,
   startNodeCard,
 } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import type { WorkboardStore } from "./store.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
@@ -835,8 +836,7 @@ describe("Workboard rung b", () => {
           string,
           unknown
         >,
-        reviews: nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree
-          ?.reviews,
+        reviews: publishedReviewRounds(await store.get(card.id)),
       };
     };
 
@@ -939,7 +939,7 @@ describe("Workboard rung b", () => {
     );
     expect(github.draftPulls.has(refusedPull)).toBe(true);
     expect(refused.status).toBe("done");
-    expect(nodeTicketTarget(refused)?.worktree?.reviews).toEqual([
+    expect(publishedReviewRounds(refused)).toEqual([
       expect.objectContaining({ verdict: "accept", decidedBy: "agent", sampled: true }),
     ]);
     expect(refused.metadata?.comments?.at(-1)?.body).toContain(
@@ -971,8 +971,7 @@ describe("Workboard rung b", () => {
       "publish candidate",
     );
     await publishNodeTicket({ store, github: github.access, item, now: Date.now });
-    const latestReview = async () =>
-      nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree?.reviews?.at(-1);
+    const latestReview = async () => publishedReviewRounds(await store.get(card.id)).at(-1);
     expect((await store.overview(undefined)).needsYou).toEqual([
       expect.objectContaining({ cardId: card.id, reason: "sampled" }),
     ]);
@@ -996,20 +995,24 @@ describe("Workboard rung b", () => {
       nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree,
       "worktree",
     );
+    const imported = { headCommit: head, importedAt: Date.now() };
+    await store.setNodeHandoff(card.id, {
+      worktreePath: worktree.path,
+      handoff: { phase: "imported", ...imported, decidedBy: "agent:dev", sampled: true },
+    });
     await store.setNodeHandoff(card.id, {
       worktreePath: worktree.path,
       handoff: {
         phase: "published",
-        headCommit: head,
-        importedAt: Date.now(),
+        ...imported,
         publishedAt: Date.now(),
         pullRequestUrl: "https://github.com/acme/app/pull/2",
       },
-      review: { round: 1, verdict: "accept", decidedBy: "agent", sampled: true },
     });
-    expect(
-      nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree?.reviews,
-    ).toEqual([first, expect.not.objectContaining({ readAt: expect.anything() })]);
+    expect(publishedReviewRounds(await store.get(card.id))).toEqual([
+      first,
+      expect.not.objectContaining({ readAt: expect.anything() }),
+    ]);
     expect((await store.overview(undefined)).needsYou).toEqual([
       expect.objectContaining({ cardId: card.id, reason: "sampled" }),
     ]);

@@ -1,7 +1,8 @@
 // Workboard tests cover the trust KPI projection's weekly buckets and class grouping.
 import type { WorkboardCard, WorkboardNodeWorktree } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
-import { NODE_TARGET } from "./node-ticket.test-support.js";
+import { NODE_TARGET, publishedRounds } from "./node-ticket.test-support.js";
+import type { PublishedReviewRound } from "./review-decisions.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
 
 const HOUR = 60 * 60 * 1000;
@@ -13,10 +14,11 @@ function ticket(
   params: {
     createdAt: number;
     labels?: string[];
-    worktree?: Partial<WorkboardNodeWorktree>;
+    worktree?: Partial<WorkboardNodeWorktree> & { reviews?: PublishedReviewRound[] };
     blocked?: boolean;
   },
 ): WorkboardCard {
+  const { reviews = [], ...worktree } = params.worktree ?? {};
   return {
     id,
     title: id,
@@ -37,11 +39,12 @@ function ticket(
             path: `/wt/${id}`,
             branch: `factory/${id}`,
             baseCommit: "a",
-            ...params.worktree,
+            ...worktree,
           },
         },
       },
     },
+    reviewDecisions: publishedRounds(reviews, worktree.rework?.round),
   };
 }
 

@@ -11,6 +11,7 @@ import {
   type Row,
   type WorkboardCardDatabase,
 } from "./sqlite-store-records.js";
+import { reviewDecisionDetailJson } from "./sqlite-store-review-decisions.js";
 import type { WorkboardSqlConnection } from "./sqlite-store-schema.js";
 import { syncStartRequest } from "./sqlite-store-start-requests.js";
 
@@ -269,6 +270,18 @@ export function insertCard(
     created_at: (entry) => entry.createdAt,
     session_key: (entry) => bindNull(entry.sessionKey),
     run_id: (entry) => bindNull(entry.runId),
+  });
+  insertChildren(db, "workboard_review_decisions", card.id, card.reviewDecisions, {
+    id: (entry) => entry.id,
+    card_id: () => card.id,
+    round: (entry) => entry.round,
+    kind: (entry) => entry.kind,
+    outcome: (entry) => entry.outcome,
+    actor: (entry) => entry.actor,
+    session_key: (entry) => bindNull(entry.sessionKey),
+    comment_id: (entry) => bindNull(entry.commentId),
+    decided_at: (entry) => bindNull(entry.decidedAt),
+    detail_json: (entry) => reviewDecisionDetailJson(entry),
   });
   const protocolDelete = compileSqliteQueryBindings<void>((p) =>
     query.deleteFrom("workboard_worker_protocol").where(

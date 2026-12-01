@@ -1,7 +1,6 @@
 import {
   workboardAgentDecides,
   type WorkboardCard,
-  type WorkboardNodeReviewVerdict,
   type WorkboardNodeRework,
   type WorkboardOrchestrationSettings,
   type WorkboardRung,
@@ -11,6 +10,7 @@ import {
   type WorkboardTrustWeek,
 } from "@openclaw/workboard-contract";
 import { nodeTicketTarget } from "./node-ticket.js";
+import { type PublishedReviewRound, publishedReviewRounds } from "./review-decisions.js";
 import { SMART_ZONE_TOKENS, workboardClassRung, workboardTaskClass } from "./store-constants.js";
 
 const TRUST_WEEKS = 8;
@@ -36,7 +36,7 @@ type TicketFacts = {
   attempts: number;
   /** Turn-end context of each run that recorded one, with when it ended. */
   contexts: ReadonlyArray<{ contextTokens: number; endedAt: number }>;
-  reviews: readonly WorkboardNodeReviewVerdict[];
+  reviews: readonly PublishedReviewRound[];
   /** The merged PR regressed (not dismissed); it carries the ticket's last published round. */
   regressed: boolean;
 };
@@ -93,7 +93,7 @@ function ticketFacts(card: WorkboardCard): TicketFacts | undefined {
     contexts: (card.metadata?.attempts ?? []).flatMap(({ contextTokens, endedAt, startedAt }) =>
       contextTokens === undefined ? [] : [{ contextTokens, endedAt: endedAt ?? startedAt }],
     ),
-    reviews: worktree?.reviews ?? [],
+    reviews: publishedReviewRounds(card),
     regressed:
       handoff?.phase === "published" &&
       handoff.pullRequest?.regression !== undefined &&
@@ -126,17 +126,17 @@ function countedReworkRounds(rework: WorkboardNodeRework | undefined): number[] 
 // A person reworked a published round when the round right after it is a counted
 // rework round. A later one corrects what came after, such as a commit a merge-only
 // conflict round added, not this round.
-function reworkedAfter(ticket: TicketFacts, review: WorkboardNodeReviewVerdict): boolean {
+function reworkedAfter(ticket: TicketFacts, review: PublishedReviewRound): boolean {
   return ticket.reworkRounds.includes(review.round + 1);
 }
 
-function verdictAgrees(ticket: TicketFacts, review: WorkboardNodeReviewVerdict): boolean {
+function verdictAgrees(ticket: TicketFacts, review: PublishedReviewRound): boolean {
   return (review.verdict === "rework") === reworkedAfter(ticket, review);
 }
 
 // An agent decides a round at the rung it ran at (b before rung c existed);
 // at rung a the operator decides every one.
-function roundRung(review: WorkboardNodeReviewVerdict): WorkboardRung {
+function roundRung(review: PublishedReviewRound): WorkboardRung {
   return review.decidedBy === "agent" ? (review.rung ?? "b") : "a";
 }
 
@@ -146,7 +146,7 @@ function roundRung(review: WorkboardNodeReviewVerdict): WorkboardRung {
  */
 function scopeRounds(
   ticket: TicketFacts,
-  keep: (review: WorkboardNodeReviewVerdict, publishedAt: number) => boolean,
+  keep: (review: PublishedReviewRound, publishedAt: number) => boolean,
 ): TicketFacts | undefined {
   const reviews = ticket.reviews.filter(
     (review) => review.publishedAt !== undefined && keep(review, review.publishedAt),
@@ -191,13 +191,13 @@ function isClean(ticket: TicketFacts): boolean {
 }
 
 // An agent's own accept at rung b; a later rework round means a person disagreed.
-function isAgentAccept(review: WorkboardNodeReviewVerdict): boolean {
+function isAgentAccept(review: PublishedReviewRound): boolean {
   return review.decidedBy === "agent" && review.verdict === "accept";
 }
 
 // A person decided the round without the verification in view: the operator on
 // a rung a round (a rung b round shows it), or the reader of a sampled agent accept.
-function decidedBlindToVerification(review: WorkboardNodeReviewVerdict): boolean {
+function decidedBlindToVerification(review: PublishedReviewRound): boolean {
   return (
     (review.decidedBy === undefined && !workboardAgentDecides(review.rung)) ||
     (isAgentAccept(review) && review.sampled === true)
@@ -205,7 +205,7 @@ function decidedBlindToVerification(review: WorkboardNodeReviewVerdict): boolean
 }
 
 // A verification agrees when `pass` met no rework of its round; `fail` and `error` count as not pass.
-function verificationAgrees(ticket: TicketFacts, review: WorkboardNodeReviewVerdict): boolean {
+function verificationAgrees(ticket: TicketFacts, review: PublishedReviewRound): boolean {
   return (review.verification?.verdict !== "pass") === reworkedAfter(ticket, review);
 }
 

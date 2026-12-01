@@ -5,7 +5,6 @@ import type {
   WorkboardNodeHandoff,
   WorkboardNodeVerification,
   WorkboardNodeWorktree,
-  WorkboardRoundReviewTimes,
 } from "@openclaw/workboard-contract";
 
 // Not in node-ticket.ts: card-stage.ts reads this, and importing node-ticket.ts
@@ -237,55 +236,4 @@ export function nodeReviewReadiness(
   return noVerification
     ? { kind: "verifying", since: handoff.importedAt }
     : { kind: "reviewing", since: verifiedAt ?? handoff.importedAt };
-}
-
-/**
- * Each round's verification span and verdict time, oldest first: published
- * rounds from their `reviews` entry, the imported round from the live record.
- * An entry published before the times were recorded falls back to the
- * comments for its verdict and has no verification span.
- */
-export function nodeRoundReviewTimes(
-  card: WorkboardCard,
-  worktree: WorkboardNodeWorktree,
-): WorkboardRoundReviewTimes[] {
-  const published = (worktree.reviews ?? []).flatMap((entry): WorkboardRoundReviewTimes[] => {
-    if (entry.importedAt === undefined) {
-      return [];
-    }
-    const { startedAt, endedAt } = entry.verification ?? {};
-    const verdictAt = entry.verdictAt ?? firstVerdictAt(card, entry.importedAt, entry.publishedAt);
-    return [
-      {
-        round: entry.round,
-        importedAt: entry.importedAt,
-        ...(startedAt === undefined
-          ? {}
-          : { verification: { startedAt, ...(endedAt === undefined ? {} : { endedAt }) } }),
-        ...(verdictAt === undefined ? {} : { verdictAt }),
-      },
-    ];
-  });
-  const handoff = worktree.handoff;
-  if (handoff?.phase !== "imported") {
-    return published;
-  }
-  const verification = currentNodeVerification(worktree, handoff);
-  const verdictAt = firstVerdictAt(card, handoff.importedAt);
-  return [
-    ...published,
-    {
-      round: worktree.rework?.round ?? 0,
-      importedAt: handoff.importedAt,
-      ...(verification
-        ? {
-            verification: {
-              startedAt: verification.startedAt,
-              ...(verification.phase === "done" ? { endedAt: verification.endedAt } : {}),
-            },
-          }
-        : {}),
-      ...(verdictAt === undefined ? {} : { verdictAt }),
-    },
-  ];
 }

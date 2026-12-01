@@ -1,7 +1,9 @@
 // Workboard tests cover the digest of PRs merged at rung c, per class, with a revert command each.
-import type { WorkboardCard, WorkboardNodeReviewVerdict } from "@openclaw/workboard-contract";
+import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
 import { projectWorkboardMergeDigest } from "./merge-digest.js";
+import { publishedRounds } from "./node-ticket.test-support.js";
+import type { PublishedReviewRound } from "./review-decisions.js";
 
 const HOUR = 60 * 60_000;
 const NOW = Date.parse("2026-10-30T12:00:00Z");
@@ -10,7 +12,7 @@ function mergedCard(
   number: number,
   taskClass: string,
   merged: { at: number; autoMerged?: true; regression?: true },
-  review: Partial<WorkboardNodeReviewVerdict>,
+  review: Partial<PublishedReviewRound>,
 ): WorkboardCard {
   const url = `https://github.com/acme/app/pull/${number}`;
   return {
@@ -51,22 +53,25 @@ function mergedCard(
                   : {}),
               },
             },
-            reviews: [
-              { round: 0, verdict: "rework", decidedBy: "agent", rung: "c" },
-              { round: 1, verdict: "accept", decidedBy: "agent", rung: "c", ...review },
-            ],
           },
         },
       },
     },
+    reviewDecisions: publishedRounds([
+      { round: 0, verdict: "rework", decidedBy: "agent", rung: "c" },
+      { round: 1, verdict: "accept", decidedBy: "agent", rung: "c", ...review },
+    ]),
   } satisfies WorkboardCard;
 }
 
 /** The card with its last round decided by the operator instead. */
 function operatorRound(card: WorkboardCard): WorkboardCard {
-  const last = card.metadata?.automation?.target?.worktree?.reviews?.at(-1);
-  delete last?.decidedBy;
-  return card;
+  return {
+    ...card,
+    reviewDecisions: card.reviewDecisions?.map((row, index, rows) =>
+      index === rows.length - 1 ? { ...row, actor: "operator" } : row,
+    ),
+  };
 }
 
 describe("projectWorkboardMergeDigest", () => {

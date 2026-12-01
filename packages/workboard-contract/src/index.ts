@@ -14,16 +14,14 @@ import type { WorkboardTrustWeek } from "./trust.js";
 import type {
   WorkboardNodeVerification,
   WorkboardNodeVisualCheck,
-  WorkboardNodeVisualRead,
-  WorkboardVerificationVerdict,
   WorkboardVerifierSettings,
-  WorkboardVisualVerdict,
 } from "./verification.js";
 
 export * from "./card-vocabulary.js";
 export * from "./node-files.js";
 export type * from "./node-rounds.js";
 export * from "./start-request.js";
+export type * from "./review-decision.js";
 export type * from "./preview.js";
 export type * from "./verification.js";
 export type * from "./card-sessions.js";
@@ -549,60 +547,6 @@ export type WorkboardNodeGrill = {
   pending?: { kind: "end"; at: number };
 };
 
-/**
- * An agent's verdict on one published review round: the `Verdict:
- * accept|rework` comment it left before the round moved to done, or `missed`
- * when none came first. Advisory (shadow acceptance) when the operator moved
- * it; `decidedBy: "agent"` when the agent itself accepted it at rung b, with
- * `sampled` set for an accept verdict. `round`
- * is the rework round the publish closed (0 for the first publish); the
- * operator reworked it when the ticket later reached rework round `round + 1`.
- * `importedAt` and `publishedAt` bound the round's wait for the operator;
- * entries recorded before they existed lack them. `readAt` is when the
- * operator marked a sampled round's PR as read.
- */
-export type WorkboardNodeReviewVerdict = {
-  round: number;
-  verdict: "accept" | "rework" | "missed";
-  importedAt?: number;
-  publishedAt?: number;
-  decidedBy?: "agent";
-  sampled?: boolean;
-  readAt?: number;
-  /** When the board automation's first verdict comment on the round arrived. */
-  verdictAt?: number;
-  /** The session that posted the verdict; absent on `missed` and on rounds published before it was recorded. */
-  verdictSessionKey?: string;
-  /** The round's cross-verification result, when the board ran one before the publish. */
-  crossVerification?: {
-    verdict: WorkboardVerificationVerdict;
-    model?: string;
-    startedAt?: number;
-    endedAt?: number;
-    sessionKey?: string;
-  };
-  /** The round's verification result, when the board ran one before the publish. */
-  verification?: {
-    verdict: WorkboardVerificationVerdict;
-    model?: string;
-    startedAt?: number;
-    endedAt?: number;
-    sessionKey?: string;
-    /**
-     * The round's visual check, copied in only when the operator recorded one
-     * before the publish: the verifier's visual verdict beside the operator's.
-     * A round decided without a visual check keeps the verifier's read out of
-     * the agreement data.
-     */
-    visual?: { verifier: WorkboardNodeVisualRead["verdict"]; operator: WorkboardVisualVerdict };
-  };
-  /**
-   * The round ran at rung b or c (`WorkboardNodeWorktree.rung`), so its
-   * verification was visible to whoever decided it. Absent = rung a.
-   */
-  rung?: WorkboardAgentRung;
-};
-
 /** A ticket worktree the dispatcher created on a paired node. */
 export type WorkboardNodeWorktree = {
   path: string;
@@ -613,8 +557,6 @@ export type WorkboardNodeWorktree = {
   questions?: WorkboardNodeQuestions;
   feedback?: WorkboardNodeFeedback;
   grill?: WorkboardNodeGrill;
-  /** One entry per publish, oldest first; kept across rework rounds. */
-  reviews?: WorkboardNodeReviewVerdict[];
   /** Recent rounds, oldest first; kept across rework rounds. */
   rounds?: WorkboardNodeRound[];
   verification?: WorkboardNodeVerification;
@@ -911,6 +853,8 @@ export type WorkboardCard = {
   metadata?: WorkboardMetadata;
   /** Host-owned: only Workboard's own start paths set it; card updates, agent tools, and creates cannot. */
   startRequest?: import("./start-request.js").WorkboardStartRequest;
+  /** Host-owned: the card's review decisions, oldest first, written only where Workboard records one. */
+  reviewDecisions?: import("./review-decision.js").WorkboardReviewDecision[];
 };
 
 /**

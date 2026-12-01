@@ -14,6 +14,7 @@ import {
   postVerdict,
   removeTempRoots,
 } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
 
 afterEach(() => {
@@ -81,7 +82,7 @@ describe("node ticket PR state sync", () => {
       pullRequestState: "merged",
     });
     // The merge is a GitHub fact; the round's accept verdict stays as recorded.
-    expect(merged?.metadata?.automation?.target?.worktree?.reviews?.at(-1)).toMatchObject({
+    expect(publishedReviewRounds(merged).at(-1)).toMatchObject({
       verdict: "accept",
     });
 

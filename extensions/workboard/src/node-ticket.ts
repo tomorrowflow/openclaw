@@ -330,7 +330,6 @@ export async function createNodeTicketWorktree(params: {
     ...(questions ? { questions } : {}),
     ...(feedback ? { feedback } : {}),
     ...(previous?.grill ? { grill: previous.grill } : {}),
-    ...(previous?.reviews ? { reviews: previous.reviews } : {}),
     ...(previous?.rounds ? { rounds: previous.rounds } : {}),
     // The previous round's verifiers may still run on the node; the handoff
     // pass settles it from this record once its session ends.

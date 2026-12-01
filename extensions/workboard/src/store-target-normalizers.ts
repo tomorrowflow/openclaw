@@ -8,7 +8,6 @@ import type {
   WorkboardNodePreview,
   WorkboardNodeQuestions,
   WorkboardNodeReusedWorktree,
-  WorkboardNodeReviewVerdict,
   WorkboardNodeRework,
   WorkboardNodeVerification,
   WorkboardNodeWorktree,
@@ -22,10 +21,8 @@ import {
   normalizeNodeVisualCheck,
   normalizeNodeVisualRead,
   normalizeVerificationFindings,
-  visualCheckVerdict,
-  visualReadVerdict,
 } from "./node-ticket-rounds.js";
-import { MAX_NODE_REVIEW_VERDICTS, MAX_NODE_SESSION_KEY_CHARS } from "./store-constants.js";
+import { MAX_NODE_SESSION_KEY_CHARS } from "./store-constants.js";
 import { normalizeBoundedString, normalizeCommentSource } from "./store-value-normalizers.js";
 import { isAbsoluteWorkspacePath, relativeRepoPath } from "./workspace-path.js";
 
@@ -290,102 +287,12 @@ function normalizeNodeGrill(value: unknown): WorkboardNodeGrill | undefined {
   };
 }
 
-function normalizeNodeReviews(value: unknown): WorkboardNodeReviewVerdict[] {
-  return (Array.isArray(value) ? value : [])
-    .flatMap((entry): WorkboardNodeReviewVerdict[] => {
-      const round = isRecord(entry)
-        ? resolveOptionalIntegerOption(entry.round, { min: 0 })
-        : undefined;
-      const verdict = isRecord(entry) ? entry.verdict : undefined;
-      if (
-        round === undefined ||
-        (verdict !== "accept" && verdict !== "rework" && verdict !== "missed")
-      ) {
-        return [];
-      }
-      const importedAt = resolveOptionalIntegerOption(entry.importedAt, { min: 0 });
-      const publishedAt = resolveOptionalIntegerOption(entry.publishedAt, { min: 0 });
-      const readAt = resolveOptionalIntegerOption(entry.readAt, { min: 0 });
-      const verdictAt = resolveOptionalIntegerOption(entry.verdictAt, { min: 0 });
-      const verdictSessionKey = normalizeSessionKey(entry.verdictSessionKey);
-      const verification = isRecord(entry.verification)
-        ? verificationVerdict(entry.verification.verdict)
-        : undefined;
-      const visual = isRecord(entry.verification)
-        ? reviewVisual(entry.verification.visual)
-        : undefined;
-      const crossVerification = isRecord(entry.crossVerification)
-        ? verificationVerdict(entry.crossVerification.verdict)
-        : undefined;
-      return [
-        {
-          round,
-          verdict,
-          ...(importedAt === undefined ? {} : { importedAt }),
-          ...(publishedAt === undefined ? {} : { publishedAt }),
-          ...(entry.decidedBy === "agent" ? { decidedBy: "agent" as const } : {}),
-          ...(typeof entry.sampled === "boolean" ? { sampled: entry.sampled } : {}),
-          ...(readAt === undefined ? {} : { readAt }),
-          ...(verdictAt === undefined ? {} : { verdictAt }),
-          ...(verdictSessionKey ? { verdictSessionKey } : {}),
-          ...(entry.rung === "b" || entry.rung === "c" ? { rung: entry.rung } : {}),
-          ...(verification && isRecord(entry.verification)
-            ? {
-                verification: {
-                  verdict: verification,
-                  ...verificationModel(entry.verification.model),
-                  ...verificationSpan(entry.verification),
-                  ...verificationSession(entry.verification),
-                  ...(visual ? { visual } : {}),
-                },
-              }
-            : {}),
-          ...(crossVerification && isRecord(entry.crossVerification)
-            ? {
-                crossVerification: {
-                  verdict: crossVerification,
-                  ...verificationModel(entry.crossVerification.model),
-                  ...verificationSpan(entry.crossVerification),
-                  ...verificationSession(entry.crossVerification),
-                },
-              }
-            : {}),
-        },
-      ];
-    })
-    .slice(-MAX_NODE_REVIEW_VERDICTS);
-}
-
-function reviewVisual(
-  value: unknown,
-): NonNullable<WorkboardNodeReviewVerdict["verification"]>["visual"] {
-  const verifier = isRecord(value) ? visualReadVerdict(value.verifier) : undefined;
-  const operator = isRecord(value) ? visualCheckVerdict(value.operator) : undefined;
-  return verifier && operator ? { verifier, operator } : undefined;
-}
-
 function verificationVerdict(value: unknown): WorkboardVerificationVerdict | undefined {
   return value === "pass" || value === "fail" || value === "error" ? value : undefined;
 }
 
-function verificationSpan(value: Record<string, unknown>): {
-  startedAt?: number;
-  endedAt?: number;
-} {
-  const startedAt = resolveOptionalIntegerOption(value.startedAt, { min: 0 });
-  const endedAt = resolveOptionalIntegerOption(value.endedAt, { min: 0 });
-  return startedAt === undefined
-    ? {}
-    : { startedAt, ...(endedAt === undefined ? {} : { endedAt }) };
-}
-
 function normalizeSessionKey(value: unknown): string | undefined {
   return normalizeBoundedString(value, undefined, MAX_NODE_SESSION_KEY_CHARS, "node session key");
-}
-
-function verificationSession(value: Record<string, unknown>): { sessionKey?: string } {
-  const sessionKey = normalizeSessionKey(value.sessionKey);
-  return sessionKey ? { sessionKey } : {};
 }
 
 function verificationModel(value: unknown): { model?: string } {
@@ -516,7 +423,6 @@ function normalizeNodeWorktree(value: unknown): WorkboardNodeWorktree | undefine
   const questions = normalizeNodeQuestions(value.questions);
   const feedback = normalizeNodeFeedback(value.feedback);
   const grill = normalizeNodeGrill(value.grill);
-  const reviews = normalizeNodeReviews(value.reviews);
   const rounds = normalizeNodeRounds(value.rounds);
   const verification = normalizeNodeVerification(value.verification);
   const crossVerification = normalizeNodeVerification(value.crossVerification);
@@ -533,7 +439,6 @@ function normalizeNodeWorktree(value: unknown): WorkboardNodeWorktree | undefine
         ...(questions ? { questions } : {}),
         ...(feedback ? { feedback } : {}),
         ...(grill ? { grill } : {}),
-        ...(reviews.length > 0 ? { reviews } : {}),
         ...(rounds.length > 0 ? { rounds } : {}),
         ...(verification ? { verification } : {}),
         ...(crossVerification ? { crossVerification } : {}),
@@ -611,8 +516,6 @@ export type WorkboardNodeHandoffInput = {
   worktreePath: string;
   /** Absent clears the handoff: a report-only round left nothing to import. */
   handoff?: WorkboardNodeHandoff;
-  /** The shadow verdict on the round a publish closes; appended to the worktree's reviews. */
-  review?: WorkboardNodeReviewVerdict;
   /** A done report's headline; replaces the card's `automation.summary` in the same write. */
   summary?: string;
   /** The imported rework round added no commit besides merges; recorded in `rework.unchangedRounds`. */
@@ -623,9 +526,6 @@ export function withNodeHandoff(
   worktree: WorkboardNodeWorktree,
   input: WorkboardNodeHandoffInput,
 ): WorkboardNodeWorktree {
-  const reviews = input.review
-    ? [...(worktree.reviews ?? []), input.review].slice(-MAX_NODE_REVIEW_VERDICTS)
-    : worktree.reviews;
   const rework = worktree.rework;
   const unchanged =
     input.reworkUnchanged && rework && !rework.unchangedRounds?.includes(rework.round)
@@ -636,7 +536,6 @@ export function withNodeHandoff(
     ...kept,
     ...(input.handoff ? { handoff: input.handoff } : {}),
     ...(unchanged ? { rework: unchanged } : {}),
-    ...(reviews ? { reviews } : {}),
   };
 }
 

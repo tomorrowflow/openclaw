@@ -15,6 +15,7 @@ import {
   moveDoneAfterReviewDeadline,
   removeTempRoots,
 } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardTools } from "./tools.js";
 
@@ -183,7 +184,7 @@ describe("node ticket visual check", () => {
       github.tokens.set("acme/app", "token-app");
       await moveDoneAfterReviewDeadline(store, card.id);
       await handoffs.resume(warn);
-      return worktreeOf(await store.get(card.id)).reviews?.[0]?.verification;
+      return publishedReviewRounds(await store.get(card.id))[0]?.verification;
     };
 
     await expect(publish(true)).resolves.toMatchObject({

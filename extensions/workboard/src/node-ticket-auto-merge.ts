@@ -14,6 +14,7 @@ import {
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
 import { nodeTicketTarget } from "./node-ticket.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import type { WorkboardStore } from "./store.js";
 
@@ -51,7 +52,7 @@ function autoMergeCandidate(
   const target = nodeTicketTarget(card);
   const worktree = target?.worktree;
   const handoff = worktree?.handoff;
-  const latest = worktree?.reviews?.at(-1);
+  const latest = publishedReviewRounds(card).at(-1);
   if (
     !target ||
     handoff?.phase !== "published" ||

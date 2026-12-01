@@ -13,6 +13,7 @@ import {
   removeTempRoots,
   startNodeCard,
 } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { workboardCardConsumesNodeTicketSlot } from "./store-constants.js";
 
 afterEach(() => {
@@ -439,7 +440,7 @@ describe("node ticket verification", () => {
     github.tokens.set("acme/app", "token-app");
     await moveDoneAfterReviewDeadline(store, card.id);
     await handoffs.resume(warn);
-    expect((await store.get(card.id))?.metadata?.automation?.target?.worktree?.reviews).toEqual([
+    expect(publishedReviewRounds(await store.get(card.id))).toEqual([
       expect.objectContaining({
         round: 0,
         verdict: "missed",
@@ -570,9 +571,7 @@ describe("node ticket verification", () => {
     // The publish went ahead without the verification, which still holds the node slot.
     const published = (await decided.store.get(decided.card.id))!;
     expect(published.metadata?.automation?.target?.worktree?.handoff?.phase).toBe("published");
-    expect(published.metadata?.automation?.target?.worktree?.reviews?.[0]).not.toHaveProperty(
-      "verification",
-    );
+    expect(publishedReviewRounds(published)[0]).not.toHaveProperty("verification");
     expect(workboardCardConsumesNodeTicketSlot(published, Date.now())).toBe(true);
     await expect(decided.verificationOf()).resolves.toMatchObject({ phase: "running" });
 

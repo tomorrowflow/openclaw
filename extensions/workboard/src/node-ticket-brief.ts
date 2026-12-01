@@ -7,6 +7,7 @@ import type {
 import { grillEndFromLog } from "./node-ticket-grill.js";
 import { cutReportText, REPORT_FENCE } from "./node-ticket-report.js";
 import { nodeTicketBaseRef, nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { reviewVerdictOf } from "./review-readiness.js";
 
 // Comments are capped at 8000 chars on write, so this bounds the brief's feedback section.
@@ -52,8 +53,8 @@ function grillSection(grill: WorkboardNodeGrill, log: string | undefined): strin
  * The published round's rework verdict in full. The review feedback leaves verdicts out,
  * yet an operator's rework comment often only points at it ("rework as recommended").
  */
-function reworkVerdictSection(card: WorkboardCard, worktree: WorkboardNodeWorktree): string[] {
-  const verdictAt = worktree.reviews?.at(-1)?.verdictAt;
+function reworkVerdictSection(card: WorkboardCard): string[] {
+  const verdictAt = publishedReviewRounds(card).at(-1)?.verdictAt;
   const verdict = card.metadata?.comments?.find(
     (comment) => comment.createdAt === verdictAt && reviewVerdictOf(comment) === "rework",
   );
@@ -192,7 +193,7 @@ export function buildNodeTicketMessage(params: {
                 "",
               ]
             : []),
-          ...reworkVerdictSection(params.card, params.worktree),
+          ...reworkVerdictSection(params.card),
         ]
       : []),
     ...previousAttemptSection(params.card, params.worktree),

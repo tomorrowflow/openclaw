@@ -20,6 +20,7 @@ import {
   startNodeCard,
   endedSession,
 } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { cardRunId, cardSessionKey } from "./store-card-helpers.js";
 import { createWorkboardTools } from "./tools.js";
 
@@ -568,7 +569,7 @@ describe("node ticket draft PR", () => {
 
     expect(warn).not.toHaveBeenCalled();
     expect(onReview).toHaveBeenCalledOnce();
-    const reviews = (await store.get(card.id))?.metadata?.automation?.target?.worktree?.reviews;
+    const reviews = publishedReviewRounds(await store.get(card.id));
     expect(reviews).toEqual([
       {
         round: 0,
@@ -578,7 +579,7 @@ describe("node ticket draft PR", () => {
         verdictAt: expect.any(Number),
       },
     ]);
-    const review = reviews![0]!;
+    const review = reviews[0]!;
     const accepted = await store.trust({});
     expect(accepted.weeks.findLast((week) => week.accepted > 0)?.medianReviewWaitMs).toBe(
       review.publishedAt! - review.importedAt!,
@@ -778,10 +779,6 @@ describe("node ticket draft PR", () => {
     expect((await store.get(card.id))?.metadata?.automation?.target?.worktree).toMatchObject({
       handoff: { phase: "published", headCommit: reworked, pullRequestUrl },
       rework: { round: 1, outsideCommits: 1 },
-      reviews: [
-        { round: 0, verdict: "rework" },
-        { round: 1, verdict: "missed" },
-      ],
       // Round 1 answers for its own commit, not the reviewer's parser.py fixup.
       rounds: [
         { round: 0, changes: { files: [{ path: "parser.py", added: 1, deleted: 0 }] } },

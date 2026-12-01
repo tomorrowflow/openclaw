@@ -89,7 +89,7 @@ it("drops the recorded worktree when the target moves to another node", () => {
   ).not.toHaveProperty("worktree");
 });
 
-it("keeps a round's verification record and a review's verification, dropping malformed ones", () => {
+it("keeps a round's verification record, dropping malformed ones", () => {
   const base = {
     path: "/Users/factory/worktrees/c1",
     branch: "factory/c1",
@@ -138,23 +138,6 @@ it("keeps a round's verification record and a review's verification, dropping ma
   ]) {
     expect(normalize({ verification: broken })).not.toHaveProperty("verification");
   }
-  expect(
-    normalize({
-      reviews: [
-        {
-          round: 0,
-          verdict: "accept",
-          verification: { verdict: "pass", model: "openai/gpt-6-sol" },
-        },
-        { round: 1, verdict: "rework", verification: { verdict: "nope" }, rung: "b" },
-        { round: 2, verdict: "accept", rung: "a" },
-      ],
-    })?.reviews,
-  ).toEqual([
-    { round: 0, verdict: "accept", verification: { verdict: "pass", model: "openai/gpt-6-sol" } },
-    { round: 1, verdict: "rework", rung: "b" },
-    { round: 2, verdict: "accept" },
-  ]);
 });
 
 it("keeps the sessions recorded for a round's verdict and verifications", () => {
@@ -168,15 +151,6 @@ it("keeps the sessions recorded for a round's verdict and verifications", () => 
       importedAt: 30,
       verdictSessionKey: "agent:dev:review-c1-r1",
     },
-    reviews: [
-      {
-        round: 0,
-        verdict: "accept",
-        verdictSessionKey: "agent:dev:review-c1-r0",
-        verification: { verdict: "pass", sessionKey: "agent:verifier:verify-c1-r0" },
-        crossVerification: { verdict: "pass", sessionKey: "agent:cross:verify-c1-r0" },
-      },
-    ],
   };
   const normalize = (value: unknown) =>
     normalizeExecutionTarget({ ...NODE_TARGET, worktree: value }, undefined, {

@@ -7,6 +7,7 @@ import type {
   WorkboardNodeVerification,
   WorkboardNodeWorktree,
   WorkboardPullRequestState,
+  WorkboardReviewDecision,
   WorkboardVisualVerdict,
 } from "@openclaw/workboard-contract";
 import {
@@ -15,6 +16,12 @@ import {
   type WorkboardNodeRoundFacts,
   withNodeRound,
 } from "./node-ticket-rounds.js";
+import {
+  withoutVerificationDecisions,
+  withPublishedDecision,
+  withVerificationDecision,
+  withVisualCheckDecision,
+} from "./review-decisions.js";
 import { type VerificationSlot, visualCheckVerification } from "./review-readiness.js";
 import { appendComment, assertCanMutateClaimedCard } from "./store-card-helpers.js";
 import type { WorkboardMutationScope } from "./store-inputs.js";
@@ -32,7 +39,11 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
     input: WorkboardNodeHandoffInput,
     scope?: WorkboardMutationScope,
   ): Promise<WorkboardCard | undefined> {
-    return await this.updateNodeWorktree(id, input, scope, withNodeHandoff);
+    return await this.updateNodeWorktree(id, input, scope, withNodeHandoff, (card) =>
+      input.handoff?.phase === "published"
+        ? withPublishedDecision(card, input.handoff.publishedAt)
+        : undefined,
+    );
   }
 
   /**
@@ -331,6 +342,10 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
         ...worktree,
         [slot]: verification,
       }),
+      (card) =>
+        input.verification.phase === "done"
+          ? withVerificationDecision(card, input.slot ?? "verification", input.verification)
+          : undefined,
     );
   }
 
@@ -373,6 +388,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
               ...card.metadata,
               automation: { ...card.metadata?.automation, target: { ...target, worktree: rest } },
             },
+            ownedReviewDecisions: withoutVerificationDecisions(card),
           };
         },
         { allowAutomationLaunch: true },
@@ -428,6 +444,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
                 },
               },
             },
+            ownedReviewDecisions: withVisualCheckDecision(card, verification, input.verdict),
           };
         },
         { allowAutomationLaunch: true },
@@ -528,6 +545,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
     input: T,
     scope: WorkboardMutationScope | undefined,
     update: (worktree: WorkboardNodeWorktree, input: T) => WorkboardNodeWorktree,
+    decisions?: (card: WorkboardCard) => WorkboardReviewDecision[] | undefined,
   ): Promise<WorkboardCard | undefined> {
     return await this.enqueueMutation(async () => {
       const result = await this.updateLatestCard(
@@ -547,6 +565,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
                 target: { ...target, worktree: update(target.worktree, input) },
               },
             },
+            ownedReviewDecisions: decisions?.(card),
           };
         },
         { allowAutomationLaunch: true },
