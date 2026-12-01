@@ -34,6 +34,7 @@ import {
   COMMIT_ID,
   HandoffSupersededError,
   hostGit,
+  moveEndedNodeRoundToReview,
   nodeTicketBaseRef,
   nodeTicketReopen,
   nodeTicketTarget,
@@ -41,7 +42,7 @@ import {
   runNodeCommand,
   type WorkboardNodeTicketRuntime,
 } from "./node-ticket.js";
-import { cardBoardId, cardRunId, cardSessionKey } from "./store-card-helpers.js";
+import { cardBoardId } from "./store-card-helpers.js";
 import { MAX_BLOCK_REASON_CHARS, MAX_PROOF_NOTE_CHARS } from "./store-constants.js";
 import { capText } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
@@ -422,31 +423,7 @@ async function runNodeTicketHandoff(params: {
       scope,
     );
   }
-  const sessionKey = cardSessionKey(card);
-  const runId = cardRunId(card);
-  const now = params.now();
-  await store.syncLifecycle(card.id, {
-    targetStatus: "review",
-    executionStatus: "review",
-    sourceUpdatedAt: now,
-    stale: undefined,
-    now,
-    ...(sessionKey
-      ? {
-          association: {
-            expectedSessionKey: sessionKey,
-            ...(runId ? { expectedRunId: runId, runId } : {}),
-            sessionKey,
-          },
-        }
-      : {}),
-  });
-  // The claim fenced the node turn, which is over. Holding it through review
-  // would refuse a rework start until it expires (D54).
-  const current = claim ? await store.get(card.id) : undefined;
-  if (current?.status === "review" && current.metadata?.claim?.token === claim?.token) {
-    await store.releaseClaim(card.id, { ownerId: claim?.ownerId, token: claim?.token });
-  }
+  await moveEndedNodeRoundToReview(store, card, params.now());
 }
 
 /**
