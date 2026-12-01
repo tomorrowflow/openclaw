@@ -14,6 +14,7 @@ import {
   postVerdict,
   removeTempRoots,
 } from "./node-ticket.test-support.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { MAX_NODE_SESSION_KEY_CHARS } from "./store-constants.js";
 import type { WorkboardStore } from "./store.js";
 import { createWorkboardTools } from "./tools.js";
@@ -58,7 +59,7 @@ it("records the session that posted the verdict, hidden from the operator until 
   await store.move(card.id, "done", undefined);
   await handoffs.resume(warn);
   const published = expectDefined(await store.get(card.id), "card");
-  expect(published.metadata?.automation?.target?.worktree?.reviews).toEqual([
+  expect(publishedReviewRounds(published)).toEqual([
     expect.objectContaining({ verdict: "accept", verdictSessionKey: reviewSession }),
   ]);
   expect(redactOperatorCard(published).sessions).toContainEqual({
@@ -148,5 +149,5 @@ it("starts a rework round's import without the previous round's verdict session"
   expect(reworkedTree?.rework?.round).toBe(1);
   expect(reworkedTree?.handoff).toMatchObject({ phase: "imported" });
   expect(reworkedTree?.handoff).not.toHaveProperty("verdictSessionKey");
-  expect(reworkedTree?.reviews?.[0]).toMatchObject({ verdictSessionKey: "agent:dev:r0" });
+  expect(publishedReviewRounds(reworked)[0]).toMatchObject({ verdictSessionKey: "agent:dev:r0" });
 });

@@ -206,6 +206,21 @@ CREATE TABLE "workboard_notification_subscriptions" (
   PRIMARY KEY ("id")
 );
 
+CREATE TABLE "workboard_review_decisions" (
+  "id" text COLLATE "C" NOT NULL,
+  "card_id" text COLLATE "C" NOT NULL,
+  "ordinal" bigint NOT NULL,
+  "round" bigint NOT NULL,
+  "kind" text COLLATE "C" NOT NULL,
+  "outcome" text COLLATE "C" NOT NULL,
+  "actor" text COLLATE "C" NOT NULL,
+  "session_key" text COLLATE "C",
+  "comment_id" text COLLATE "C",
+  "decided_at" bigint,
+  "detail_json" text COLLATE "C",
+  PRIMARY KEY ("id")
+);
+
 CREATE TABLE "workboard_schema_migrations" (
   "id" text COLLATE "C" NOT NULL,
   "applied_at" bigint NOT NULL,
@@ -277,6 +292,8 @@ CREATE INDEX "workboard_cards_board_status_idx" ON "workboard_cards" (("board_id
 
 CREATE INDEX "workboard_cards_session_idx" ON "workboard_cards" (("session_key") ASC NULLS FIRST, ("run_id") ASC NULLS FIRST);
 
+CREATE INDEX "workboard_review_decisions_card_idx" ON "workboard_review_decisions" (("card_id") ASC, ("ordinal") ASC);
+
 CREATE INDEX "workboard_start_requests_card_idx" ON "workboard_start_requests" (("card_id") ASC, ("closed_at") ASC NULLS FIRST);
 
 CREATE UNIQUE INDEX "workboard_start_requests_open_idx" ON "workboard_start_requests" (("card_id") ASC) WHERE "closed_at" IS NULL;
@@ -302,6 +319,8 @@ ALTER TABLE "workboard_card_links" ADD FOREIGN KEY ("card_id") REFERENCES "workb
 ALTER TABLE "workboard_card_notifications" ADD FOREIGN KEY ("card_id") REFERENCES "workboard_cards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "workboard_card_proof" ADD FOREIGN KEY ("card_id") REFERENCES "workboard_cards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
+
+ALTER TABLE "workboard_review_decisions" ADD FOREIGN KEY ("card_id") REFERENCES "workboard_cards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "workboard_session_placements" ADD FOREIGN KEY ("board_id") REFERENCES "workboard_boards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 

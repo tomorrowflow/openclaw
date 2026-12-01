@@ -5,6 +5,7 @@ import type {
 } from "@openclaw/workboard-contract";
 import { GITHUB_PULL_URL_PATTERN } from "./node-ticket-publish.js";
 import { nodeTicketTarget } from "./node-ticket.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { workboardTaskClass } from "./store-constants.js";
 
 /** How far back a digest reaches when the caller names no start: one daily packet. */
@@ -21,7 +22,7 @@ function digestEntry(
     return undefined;
   }
   const { pullRequest } = handoff;
-  const merged = worktree?.reviews?.at(-1);
+  const merged = publishedReviewRounds(card).at(-1);
   const repo = GITHUB_PULL_URL_PATTERN.exec(handoff.pullRequestUrl)?.[1];
   if (
     !repo ||

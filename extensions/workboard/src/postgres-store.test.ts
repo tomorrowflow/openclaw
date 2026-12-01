@@ -410,6 +410,269 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     await (await openDatabase(dbPath)).close();
   });
 
+  it("upgrades version 5: adds the review decision table and moves JSON review rounds to rows", async () => {
+    const dbPath = databasePath();
+    const head = "c".repeat(40);
+    const worktree = { path: "/wt/card", branch: "factory/card", baseCommit: "a" };
+    const target = { kind: "node-claude", nodeId: "node" };
+    const schema = withEngineStoreAdmission(() => {
+      using anchor = new DatabaseSync(dbPath);
+      const db = openEngineStore({
+        anchor,
+        input: postgresInput,
+        schema: {
+          ...workboardEngineSchema,
+          ...workboardEngineSchema.postgresMigrations![2]!.fromSchema,
+          version: 5,
+        },
+        prepareAnchor: () => {},
+        inspectSqlite: () => ({ hasEngineAnchor: false, hasExistingData: false }),
+        openSqlite: () => {},
+      });
+      try {
+        const insertCard = db.prepare(
+          `INSERT INTO workboard_cards
+             (id, board_id, title, status, priority, position, created_at, updated_at, automation_json)
+           VALUES (?, 'default', ?, 'todo', 'normal', 1, 1, 2, ?)`,
+        );
+        insertCard.run(
+          "shipped",
+          "Shipped",
+          JSON.stringify({
+            target: {
+              ...target,
+              worktree: {
+                ...worktree,
+                rework: { round: 2 },
+                reviews: [
+                  { round: 0, verdict: "missed" },
+                  {
+                    round: 1,
+                    verdict: "accept",
+                    importedAt: 10,
+                    publishedAt: 50,
+                    verdictAt: 40,
+                    verdictSessionKey: "agent:dev:review-r1",
+                    verification: {
+                      verdict: "pass",
+                      model: "openai/gpt-6-sol",
+                      startedAt: 20,
+                      endedAt: 30,
+                      sessionKey: "agent:verifier:verify-r1",
+                      visual: { verifier: "looks_right", operator: "problem" },
+                    },
+                    crossVerification: { verdict: "fail", model: "openai/gpt-6-sol" },
+                  },
+                  {
+                    round: 2,
+                    verdict: "accept",
+                    importedAt: 60,
+                    publishedAt: 70,
+                    decidedBy: "agent",
+                    sampled: true,
+                    readAt: 80,
+                    rung: "c",
+                  },
+                ],
+              },
+            },
+          }),
+        );
+        insertCard.run(
+          "waiting",
+          "Waiting",
+          JSON.stringify({
+            target: {
+              ...target,
+              worktree: {
+                ...worktree,
+                handoff: {
+                  phase: "imported",
+                  headCommit: head,
+                  importedAt: 5,
+                  verdictSessionKey: "agent:dev:review-waiting",
+                },
+                verification: {
+                  phase: "done",
+                  round: 0,
+                  headCommit: head,
+                  startedAt: 6,
+                  endedAt: 7,
+                  sessionKey: "agent:verifier:verify-r0",
+                  verdict: "fail",
+                  summary: "pytest fails",
+                  findings: [],
+                },
+                // A record of another head is stale.
+                crossVerification: {
+                  phase: "done",
+                  round: 0,
+                  headCommit: "d".repeat(40),
+                  startedAt: 6,
+                  endedAt: 7,
+                  verdict: "pass",
+                  summary: "",
+                  findings: [],
+                },
+              },
+            },
+          }),
+        );
+        insertCard.run("plain", "Plain", '{"boardId":"default"}');
+        const insertComment = db.prepare(
+          `INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at, source)
+           VALUES (?, 'waiting', ?, ?, ?, ?)`,
+        );
+        insertComment.run("early", 0, "Verdict: accept", 4, "agent:dev");
+        insertComment.run("first", 1, "__Verdict: rework__: empty input", 8, "agent:dev");
+        insertComment.run("operator", 2, "Verdict: accept", 9, "operator");
+        insertComment.run("note", 3, "The verdict: acceptable", 10, "agent:dev");
+        insertComment.run("newest", 4, " Verdict: **accept**\n", 11, "agent:dev");
+        return String(anchor.prepare("SELECT schema FROM openclaw_engine_anchor").get()?.schema);
+      } finally {
+        db.close();
+      }
+    });
+    schemas.add(schema);
+
+    const upgraded = await openDatabase(dbPath);
+    await upgraded.close();
+
+    const namespace = quoteIdentifier(schema);
+    const decisions = await rows(
+      `SELECT card_id, round::integer, kind, outcome, actor, session_key, comment_id,
+         decided_at::integer, detail_json::jsonb AS detail
+       FROM ${namespace}.workboard_review_decisions ORDER BY card_id, ordinal`,
+    );
+    const none = { session_key: null, comment_id: null, decided_at: null, detail: null };
+    expect(decisions).toEqual([
+      {
+        ...none,
+        card_id: "shipped",
+        round: 0,
+        kind: "operator_decision",
+        outcome: "rework",
+        actor: "operator",
+        detail: { published: true },
+      },
+      {
+        ...none,
+        card_id: "shipped",
+        round: 1,
+        kind: "verification",
+        outcome: "pass",
+        actor: "agent:verifier",
+        session_key: "agent:verifier:verify-r1",
+        decided_at: 30,
+        detail: {
+          model: "openai/gpt-6-sol",
+          startedAt: 20,
+          visual: { verifier: "looks_right", operator: "problem" },
+        },
+      },
+      {
+        ...none,
+        card_id: "shipped",
+        round: 1,
+        kind: "cross_verification",
+        outcome: "fail",
+        actor: "agent:verifier",
+        detail: { model: "openai/gpt-6-sol" },
+      },
+      {
+        ...none,
+        card_id: "shipped",
+        round: 1,
+        kind: "verdict",
+        outcome: "accept",
+        actor: "agent:dev",
+        session_key: "agent:dev:review-r1",
+        decided_at: 40,
+      },
+      {
+        ...none,
+        card_id: "shipped",
+        round: 1,
+        kind: "operator_decision",
+        outcome: "rework",
+        actor: "operator",
+        decided_at: 50,
+        detail: { published: true, importedAt: 10, publishedAt: 50 },
+      },
+      {
+        ...none,
+        card_id: "shipped",
+        round: 2,
+        kind: "verdict",
+        outcome: "accept",
+        actor: "agent:unknown",
+      },
+      {
+        ...none,
+        card_id: "shipped",
+        round: 2,
+        kind: "operator_decision",
+        outcome: "accept",
+        actor: "agent:unknown",
+        decided_at: 70,
+        detail: {
+          published: true,
+          importedAt: 60,
+          publishedAt: 70,
+          sampled: true,
+          readAt: 80,
+          rung: "c",
+        },
+      },
+      {
+        ...none,
+        card_id: "waiting",
+        round: 0,
+        kind: "verification",
+        outcome: "fail",
+        actor: "agent:verifier",
+        session_key: "agent:verifier:verify-r0",
+        decided_at: 7,
+        detail: { startedAt: 6 },
+      },
+      {
+        ...none,
+        card_id: "waiting",
+        round: 0,
+        kind: "verdict",
+        outcome: "rework",
+        actor: "agent:dev",
+        comment_id: "first",
+        decided_at: 8,
+      },
+      {
+        ...none,
+        card_id: "waiting",
+        round: 0,
+        kind: "verdict",
+        outcome: "accept",
+        actor: "agent:dev",
+        session_key: "agent:dev:review-waiting",
+        comment_id: "newest",
+        decided_at: 11,
+      },
+    ]);
+    expect(
+      await rows(
+        `SELECT id, jsonb_exists(automation_json::jsonb #> '{target,worktree}', 'reviews') AS reviews
+         FROM ${namespace}.workboard_cards ORDER BY id`,
+      ),
+    ).toEqual([
+      { id: "plain", reviews: null },
+      { id: "shipped", reviews: false },
+      { id: "waiting", reviews: false },
+    ]);
+    expect(await rows(`SELECT version::integer FROM ${namespace}.openclaw_schema_meta`)).toEqual([
+      { version: SCHEMA_VERSION },
+    ]);
+    await (await openDatabase(dbPath)).close();
+  });
+
   it("refuses a PostgreSQL schema version mismatch without migrating it", async () => {
     const dbPath = databasePath();
     const opened = await openDatabase(dbPath);

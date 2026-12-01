@@ -6,6 +6,7 @@ import type {
 } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
 import { redactOperatorCard } from "./card-redaction.js";
+import { publishedRounds } from "./node-ticket.test-support.js";
 
 const IMPLEMENTER = "agent:dev:subagent:workboard-default-card-1";
 const VERIFIER_R0 = "agent:verifier:verify-card-1-r0-v0";
@@ -52,6 +53,19 @@ function reworkedCard(
     createdAt: 1,
     updatedAt: 1,
     sessionKey: IMPLEMENTER,
+    reviewDecisions: publishedRounds(
+      [
+        {
+          round: 0,
+          verdict: "accept",
+          importedAt: 50,
+          publishedAt: 100,
+          verdictSessionKey: VERDICT_R0,
+          verification: { verdict: "pass", sessionKey: VERIFIER_R0 },
+        },
+      ],
+      1,
+    ),
     ...card,
     metadata: {
       attempts: [attempt("a1", 10, "succeeded"), attempt("a2", 105, "succeeded")],
@@ -72,16 +86,6 @@ function reworkedCard(
               acceptedAt: 100,
               outsideCommits: 0,
             },
-            reviews: [
-              {
-                round: 0,
-                verdict: "accept",
-                importedAt: 50,
-                publishedAt: 100,
-                verdictSessionKey: VERDICT_R0,
-                verification: { verdict: "pass", sessionKey: VERIFIER_R0 },
-              },
-            ],
             handoff: {
               phase: "imported",
               headCommit: "c".repeat(40),

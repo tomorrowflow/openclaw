@@ -3,6 +3,7 @@ import type {
   WorkboardCardSession,
   WorkboardNodeWorktree,
 } from "@openclaw/workboard-contract";
+import { type PublishedReviewRound, publishedReviewRounds } from "./review-decisions.js";
 import { type VerificationSlot, undecidedImportedRound } from "./review-readiness.js";
 
 type SessionRole = WorkboardCardSession["role"];
@@ -21,8 +22,8 @@ const ROLE_ORDER: Record<SessionRole, number> = {
  * one published before it, as a rework round only starts from a publish.
  * Rounds published before `publishedAt` was recorded fall into the next one.
  */
-function roundAt(worktree: WorkboardNodeWorktree | undefined, at: number): number {
-  const published = worktree?.reviews?.findLast(
+function roundAt(reviews: readonly PublishedReviewRound[], at: number): number {
+  const published = reviews.findLast(
     (review) => review.publishedAt !== undefined && review.publishedAt <= at,
   );
   return published ? published.round + 1 : 0;
@@ -30,14 +31,14 @@ function roundAt(worktree: WorkboardNodeWorktree | undefined, at: number): numbe
 
 function implementerSessions(
   card: WorkboardCard,
-  worktree: WorkboardNodeWorktree | undefined,
+  reviews: readonly PublishedReviewRound[],
   currentRound: number,
 ): WorkboardCardSession[] {
   // Keyed by round and session, so a retried run updates its round's row.
   const rows = new Map<string, WorkboardCardSession>();
   for (const attempt of card.metadata?.attempts ?? []) {
     if (attempt.sessionKey) {
-      const round = roundAt(worktree, attempt.startedAt);
+      const round = roundAt(reviews, attempt.startedAt);
       rows.set(`${round}\n${attempt.sessionKey}`, {
         role: "implementer",
         round,
@@ -77,11 +78,12 @@ function session(
 
 function verifierSessions(
   worktree: WorkboardNodeWorktree,
+  reviews: readonly PublishedReviewRound[],
   role: "verifier" | "cross_verifier",
   slot: VerificationSlot,
   blindRound: number | undefined,
 ): WorkboardCardSession[] {
-  const published = (worktree.reviews ?? []).flatMap((review) =>
+  const published = reviews.flatMap((review) =>
     session(role, review.round, "finished", review[slot]?.sessionKey, blindRound),
   );
   const current = worktree[slot];
@@ -102,10 +104,11 @@ function verifierSessions(
 
 function verdictSessions(
   worktree: WorkboardNodeWorktree,
+  reviews: readonly PublishedReviewRound[],
   currentRound: number,
   blindRound: number | undefined,
 ): WorkboardCardSession[] {
-  const published = (worktree.reviews ?? []).flatMap((review) =>
+  const published = reviews.flatMap((review) =>
     session("verdict", review.round, "finished", review.verdictSessionKey, blindRound),
   );
   const handoff = worktree.handoff;
@@ -130,8 +133,9 @@ export function workboardCardSessions(card: WorkboardCard): WorkboardCardSession
   const currentRound = worktree?.rework?.round ?? 0;
   const blindRound = undecidedImportedRound(card)?.round;
   const grill = worktree?.grill;
+  const reviews = publishedReviewRounds(card);
   const sessions = [
-    ...implementerSessions(card, worktree, currentRound),
+    ...implementerSessions(card, reviews, currentRound),
     // The grill record keeps only its latest session and not the round it ran
     // in, so it lists under the current round.
     ...(grill?.sessionKey
@@ -146,9 +150,9 @@ export function workboardCardSessions(card: WorkboardCard): WorkboardCardSession
       : []),
     ...(worktree
       ? [
-          ...verifierSessions(worktree, "verifier", "verification", blindRound),
-          ...verifierSessions(worktree, "cross_verifier", "crossVerification", blindRound),
-          ...verdictSessions(worktree, currentRound, blindRound),
+          ...verifierSessions(worktree, reviews, "verifier", "verification", blindRound),
+          ...verifierSessions(worktree, reviews, "cross_verifier", "crossVerification", blindRound),
+          ...verdictSessions(worktree, reviews, currentRound, blindRound),
         ]
       : []),
   ];

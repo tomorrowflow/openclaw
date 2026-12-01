@@ -8,6 +8,7 @@ import {
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
 import { nodeTicketTarget } from "./node-ticket.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import { workboardTaskClass } from "./store-constants.js";
 import type { WorkboardStore } from "./store.js";
@@ -294,7 +295,7 @@ export async function watchMergeRegressions(params: {
         continue;
       }
       const { card } = merge;
-      const merged = nodeTicketTarget(card)?.worktree?.reviews?.at(-1);
+      const merged = publishedReviewRounds(card).at(-1);
       const taskClass = workboardTaskClass(card.labels);
       const demoted =
         merged?.decidedBy === "agent" &&

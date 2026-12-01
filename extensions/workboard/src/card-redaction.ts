@@ -10,8 +10,8 @@ import { workboardCardSessions } from "./card-sessions.js";
 import { workboardCardPullRequest, workboardCardStage } from "./card-stage.js";
 import { blindVisualCheckComment, isVisualCheckComment } from "./node-ticket-rounds.js";
 import { isVerificationComment, nodeTicketTarget } from "./node-ticket.js";
+import { nodeRoundReviewTimes } from "./review-decisions.js";
 import {
-  nodeRoundReviewTimes,
   reviewVerdictOf,
   undecidedImportedRound,
   visualCheckVerification,
@@ -186,8 +186,13 @@ function hidePendingVerdicts(redacted: WorkboardCard, card: WorkboardCard): Work
     ...withoutRecords
   } = worktree;
   const { verdictSessionKey: _verdictSession, ...blindHandoff } = handoff;
+  // The round's verdict and verification decisions would give the same away.
+  const reviewDecisions = redacted.reviewDecisions?.filter(
+    (row) => row.round !== pending.round || row.kind === "operator_decision",
+  );
   return {
     ...redacted,
+    ...(reviewDecisions ? { reviewDecisions } : {}),
     metadata: {
       ...redacted.metadata,
       ...(comments

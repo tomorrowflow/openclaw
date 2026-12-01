@@ -16,6 +16,7 @@ import {
   finishNodeTicket,
   git,
   postVerdict,
+  publishedRounds,
   removeTempRoots,
 } from "./node-ticket.test-support.js";
 import { projectWorkboardOverview } from "./overview.js";
@@ -136,12 +137,12 @@ describe("rung c auto-merge", () => {
 
     // A sampled rung c PR stays on Needs you after its merge until it is read.
     const card = expectDefined(await ticket.store.get(ticket.card.id), "card");
-    const reviews = card.metadata?.automation?.target?.worktree?.reviews ?? [];
-    const sampled: WorkboardCard = structuredClone(card);
-    sampled.metadata!.automation!.target!.worktree!.reviews = [
-      ...reviews.slice(0, -1),
-      { ...reviews.at(-1)!, sampled: true },
-    ];
+    const sampled: WorkboardCard = {
+      ...card,
+      reviewDecisions: card.reviewDecisions?.map((row) =>
+        row.kind === "operator_decision" ? { ...row, sampled: true } : row,
+      ),
+    };
     expect(
       projectWorkboardOverview(
         [redactOperatorCard(sampled)],
@@ -221,11 +222,13 @@ function acmeQueue() {
                   ...(options.wait ? { autoMergeWait: options.wait } : {}),
                 },
               },
-              reviews: [{ round: 0, verdict: "accept", decidedBy: "agent", rung: "c" }],
             },
           },
         },
       },
+      reviewDecisions: publishedRounds([
+        { round: 0, verdict: "accept", decidedBy: "agent", rung: "c" },
+      ]),
     };
   };
   const run = (cards: WorkboardCard[], heldPaths?: string[]) =>

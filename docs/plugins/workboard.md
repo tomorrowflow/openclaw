@@ -436,10 +436,9 @@ Operator reads of a node ticket also add a derived `reviewTimes`, oldest round
 first: each round's `importedAt`, its verification's `startedAt` and `endedAt`,
 and its `verdictAt`. The Control UI lists them in the card's **Activity** tab as
 how long the verification took and how long after it the verdict arrived. They
-carry times only, so blind review hides nothing they show. A publish records
-both in the round's `reviews` entry (`verdictAt`, `verification.startedAt`,
-`verification.endedAt`); rounds published before that show no verification
-time.
+carry times only, so blind review hides nothing they show. A published round's
+times are read from its [review decisions](#review-decisions); rounds published
+before the times were recorded show no verification time.
 
 Cards also carry compact metadata:
 
@@ -1382,8 +1381,8 @@ model on its own, so a verdict always comes from a model the board names
    `agent:<agentId>:verify-<card8>-r<round>-x<n>`), writing its record to
    `crossVerification` and its comment from its own agent. The automation is
    nudged only after it settles; a verification that did not pass nudges it
-   at once, with no cross-verification. The publish copies its verdict, model,
-   and times into the round's `reviews` entry as `crossVerification`. It has
+   at once, with no cross-verification. Its finish is recorded as the round's
+   `cross_verification` [review decision](#review-decisions). It has
    no visual read and no trust KPI yet.
    `workboard.cards.verify {id}` (`operator.write`) drops a finished
    verification of a card in review on an imported round, and its
@@ -1423,10 +1422,11 @@ model on its own, so a verdict always comes from a model the board names
    `revealed when you decide this round`; once decided, the whole comment
    shows. At rung b it always shows whole. `dev` reads the comment whole, so
    at rung a it sees the operator's check before its shadow verdict; this is
-   accepted, as a free-form operator comment has the same effect. A publish copies
-   `visual: {verifier, operator}` into the round's `reviews` entry only when
-   both exist; a round decided without a check carries no visual, the next
-   import replaces the record, and the verifier's read is never revealed.
+   accepted, as a free-form operator comment has the same effect. Recording the
+   check writes `visual: {verifier, operator}` on the round's `verification`
+   [review decision](#review-decisions); a round decided without a check carries
+   no visual, the next import replaces the record, and the verifier's read is
+   never revealed.
 4. **Accept:** moving the card from `review` to `done` pushes the imported
    commit from the host clone to its GitHub origin and opens a draft PR, or
    reuses an open one for the branch. When the branch has no open PR but a
@@ -1548,7 +1548,7 @@ read comes 10 minutes after the Gateway starts. The repository and token come
 from the host clone's origin, as for the publish. A missing token, a GitHub
 error such as a rate limit, or a network failure keeps the last known state and
 logs a warning; the next read catches up. A merge is a GitHub fact, not the
-card's verdict: the round's `reviews` entry is unchanged. Archived cards and
+card's verdict: the round's review decisions are unchanged. Archived cards and
 rework rounds in progress are not read; the next publish records the state
 again. A merge read this way also records `mergedAt` and `mergeCommit`, the
 commit GitHub put on the base branch.
@@ -1579,7 +1579,7 @@ existed are not watched.
 
 **Auto-merge at rung c:** in the same pass, between the state read and the
 regression watch, Workboard merges the PRs of done tickets whose last round an
-agent accepted at rung c (`reviews` entry with `decidedBy: "agent"`,
+agent accepted at rung c (its last published round has `decidedBy: "agent"`,
 `verdict: "accept"`, `rung: "c"`) and whose PR is open. The accept gate already
 required the verdict and the passed verifications. Per repository it reads,
 in one GraphQL query, the default branch head's combined checks and the oldest
@@ -1837,9 +1837,9 @@ change; the verdict is advisory.
 The verdict is blind: Gateway and CLI card reads hide it until the operator
 moves the card to `done`, so it cannot prime that decision. Agent tools still
 see it.
-Each accept (the publish) records the newest agent verdict since the import
-and up to the move to `done`, or `missed` when none came first, in the node
-worktree's `reviews` (the last 20 rounds). A round agrees when the verdict was
+Each published round carries the newest agent verdict since the import and up
+to the move that decided it, or `missed` when none came first. The rounds are
+read from the card's [review decisions](#review-decisions). A round agrees when the verdict was
 `accept` and the round right after it was not a counted rework round, or
 `rework` and it was. A later counted round reworks the round before it only:
 an accept that held through a merge-only conflict round stays agreed when a
@@ -1851,16 +1851,16 @@ for those among the newest 10 rounds by publish time. A round accepted and then
 reopened later counts as reworked once its rework round starts. These counts
 cover only rounds the operator moved to `done`.
 
-**Agent acceptance:** rounds an agent accepted at rung b record
-`decidedBy: "agent"` and `sampled` in `reviews`. The counts report
+**Agent acceptance:** rounds an agent accepted at rung b read
+`decidedBy: "agent"` and `sampled`. The counts report
 `agentAccepts`, `reworkedAccepts` (accepted, then the next round was a
 counted rework round: a person disagreed), `sampledRounds`, and `sampledAgreed` (sampled and never
 reworked). Whether a person merged an unsampled PR without reading it needs
 GitHub state that the projection does not have. On a one-board projection
 (`boardId` set), each class row carries the board's `rung` for that class.
 
-**Verification:** a publish copies the round's finished verification into its
-`reviews` entry as `verification: {verdict, model}`, and the round's rung as
+**Verification:** a published round carries its finished verification as
+`verification: {verdict, model}`, and its rung as
 `rung: "b"` or `rung: "c"` when it ran there. The counts report `verifiedRounds` and
 `verifierFailed` (verdict `fail`), then score the verifier against the person
 who decided without seeing it: `verifierScoredRounds` are verified rounds an
@@ -1875,8 +1875,8 @@ then reworked. These flow through `blind` and `sinceRung` like every other
 count, so a class's verifier agreement at its current rung is read from
 `sinceRung`.
 
-**Visual agreement:** `visualRounds` counts published rounds whose `reviews`
-entry carries a visual check with a verifier read other than `not_checked`,
+**Visual agreement:** `visualRounds` counts published rounds whose
+verification carries a visual check with a verifier read other than `not_checked`,
 and `visualAgreedRounds` those where the verifier's visual verdict matched
 the operator's. Rounds decided without a visual check count in neither.
 
@@ -1997,6 +1997,46 @@ database moves each request stored in the `metadata.automation.startRequest`
 field to an open row and removes the field. A moved request has the source
 `migrated`, or `usage_limit_retry` when it named a reset. See
 [Storage](#storage) for what a rollback does to queued starts.
+
+#### Review decisions
+
+Each decision on a node ticket's review round is a row in the Workboard
+database's `workboard_review_decisions` table. Card reads return the rows,
+oldest first, as the card's `reviewDecisions`. A row is written when the
+decision is made:
+
+| `kind`               | Written when                                            | `outcome`               | `actor`                             |
+| -------------------- | ------------------------------------------------------- | ----------------------- | ----------------------------------- |
+| `verification`       | the board's verifier finishes                           | `pass`, `fail`, `error` | `agent:<verifier id>`               |
+| `cross_verification` | the board's cross-verifier finishes                     | `pass`, `fail`, `error` | `agent:<verifier id>`               |
+| `verdict`            | an agent posts `Verdict: accept\|rework` on the round   | `accept`, `rework`      | `agent:<id>`                        |
+| `operator_decision`  | a move decides the imported round (done, or todo/ready) | `accept`, `rework`      | `operator`, or `agent:<id>` at b, c |
+
+Every row has the `round`, `decidedAt`, and where recorded the actor's
+`sessionKey` and the `commentId` of the comment that carries the decision. A
+verification row adds `model`, `startedAt` and, once the operator recorded a
+visual check, `visual`. A decision row adds `importedAt`, `rung`, `sampled`
+for an agent's accept, and `readAt`; its `published` turns true with
+`publishedAt` when the round's draft PR is pushed. A decision whose publish
+failed stays unpublished, and a retry with the same outcome records no second
+row. Only Workboard writes these rows; card updates, agent tools, and creates
+cannot. Operator reads leave out the verdict and verification rows of a round
+that waits for the operator's decision, as they hide its verdict comment. A
+card keeps its newest 200 rows.
+
+A published round, as the trust KPIs, the overview, the merge digest, the
+auto-merge and the regression watch read it, is a published decision with the
+newest verdict and verification recorded for its round before it. A verdict or
+a verification that arrives after the decision is not part of the round.
+
+The table arrived with Workboard schema 6. The first open of an earlier
+database moves each round stored in the node worktree's `reviews` field to its
+rows and removes the field. That field named no agent: a moved verdict's actor
+is read from its recorded session (`agent:unknown` without one), a moved agent
+decision is `agent:unknown`, and a moved operator decision reads `rework` when
+the ticket later reached the next rework round. A round that waits in review
+at that time gets rows for its finished verifications and posted verdicts. See
+[Storage](#storage) for what a rollback does.
 
 #### Probes
 
@@ -2264,7 +2304,7 @@ not follow. A sampled PR stays in **Needs you** until you press **Mark read**
 on its row, the [PR state sync](#pr-state-sync) sees it closed or merged (a
 PR merged at rung c merged without your read, so it stays until you read it),
 or for 7 days after its publish. **Mark read** calls `workboard.cards.sampleRead {id}`
-(`operator.write`), which records `readAt` on the round's entry in `reviews`;
+(`operator.write`), which records `readAt` on the round's published decision;
 the first read of a round stands, and a rework round's next publish waits for
 its own read. The method refuses a card whose latest published round is not an
 agent accept in the sample.
@@ -2466,6 +2506,15 @@ were queued are no longer queued there, and a start queued there is not
 carried forward. Start those tickets again after a rollback. When the newer
 release runs again, it cancels a queued start whose card left `todo` and
 `ready` in the meantime.
+
+Workboard schema 6 adds the `workboard_review_decisions` table and moves each
+node ticket's published review rounds into it when an earlier database opens.
+A PostgreSQL store upgrades through its registered version 6 migration, and an
+earlier release refuses a version 6 PostgreSQL store. An earlier release opens
+a version 6 SQLite database without an error but does not read the table: it
+shows no published rounds for existing tickets, so its trust KPIs lose their
+verdict and verifier counts, and a round it publishes is not carried forward
+when the newer release runs again.
 
 SQLite opening, queries, and transactions run in a background database worker.
 Disabling or reloading the plugin drains admitted storage work before closing

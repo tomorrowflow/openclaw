@@ -7,6 +7,7 @@ import type {
   WorkboardCard,
   WorkboardClassRung,
   WorkboardExecutionTarget,
+  WorkboardReviewDecision,
 } from "@openclaw/workboard-contract";
 import { expect, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
@@ -15,11 +16,20 @@ import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import type { BaseBranchCommit } from "./node-ticket-regressions.js";
 import type { WorkboardNodeTicketRuntime } from "./node-ticket.js";
+import { type PublishedReviewRound, publishedRoundDecisions } from "./review-decisions.js";
 import { REVIEW_READINESS_DEADLINE_MS } from "./review-readiness.js";
 import type { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
 export const BASE_COMMIT = "a".repeat(40);
+
+/** A fixture card's review decisions, given as the published rounds they read back as. */
+export function publishedRounds(
+  rounds: PublishedReviewRound[],
+  reworkRound = 0,
+): WorkboardReviewDecision[] {
+  return rounds.flatMap((round) => publishedRoundDecisions(round, reworkRound));
+}
 export const NODE_TARGET = {
   kind: "node-claude",
   nodeId: "mac-factory",

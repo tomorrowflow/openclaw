@@ -32,7 +32,6 @@ export const MAX_WORKER_CONTEXT_RECENT_CARDS = 5;
 export const MAX_ATTACHMENT_BYTES = 256 * 1024;
 export const MAX_CARD_DIAGNOSTICS = 12;
 export const MAX_CARD_NOTIFICATIONS = 20;
-export const MAX_NODE_REVIEW_VERDICTS = 20;
 export const MAX_NODE_SESSION_KEY_CHARS = 500;
 export const MAX_RUN_ID_LENGTH = 512;
 // Every card rides in one cards.list frame (MAX_PAYLOAD_BYTES, 25 MiB): 247

@@ -8,6 +8,7 @@ import type {
   WorkboardMetadata,
   WorkboardNotification,
   WorkboardProof,
+  WorkboardReviewDecision,
   WorkboardRunAttempt,
   WorkboardStartRequest,
   WorkboardWorkerLog,
@@ -95,6 +96,7 @@ export const CARD_CHILD_TABLES = [
   "workboard_worker_logs",
   "workboard_card_diagnostics",
   "workboard_card_notifications",
+  "workboard_review_decisions",
 ] as const;
 
 export type WorkboardCardDatabase = Record<
@@ -225,6 +227,29 @@ function readEvents(
     });
   });
   return events.length > 0 ? events : undefined;
+}
+
+function readReviewDecisions(
+  db: WorkboardSqlConnection,
+  cardId: string,
+  preloaded?: CardChildRows,
+): WorkboardReviewDecision[] | undefined {
+  const decisions = childRows(db, "workboard_review_decisions", cardId, preloaded).map(
+    (row) =>
+      // SAFETY: insertCard persists a WorkboardReviewDecision as these columns, with its kind's other fields in detail_json.
+      definedFields({
+        id: requiredString(row, "id"),
+        round: requiredNumber(row, "round"),
+        kind: requiredString(row, "kind"),
+        outcome: requiredString(row, "outcome"),
+        actor: requiredString(row, "actor"),
+        sessionKey: stringValue(row, "session_key"),
+        commentId: stringValue(row, "comment_id"),
+        decidedAt: numberValue(row, "decided_at"),
+        ...(parseJson(row.detail_json) as object | undefined),
+      }) as WorkboardReviewDecision,
+  );
+  return decisions.length > 0 ? decisions : undefined;
 }
 
 function readExecution(row: Row): WorkboardExecution | undefined {
@@ -436,5 +461,6 @@ export function readCard(
     events,
     metadata,
     startRequest: (preloaded?.startRequests ?? loadOpenStartRequests(db, [card.id])).get(card.id),
+    reviewDecisions: readReviewDecisions(db, card.id, preloaded),
   });
 }

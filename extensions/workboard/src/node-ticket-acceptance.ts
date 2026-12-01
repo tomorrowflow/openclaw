@@ -13,6 +13,7 @@ import {
   nodeTicketTarget,
   requireHostGit,
 } from "./node-ticket.js";
+import { withMoveDecision } from "./review-decisions.js";
 import {
   currentNodeVerification,
   type ImportedHandoff,
@@ -164,7 +165,8 @@ async function pullRequestFlowReports(
  * move to todo or ready (rework), which the handoff publishes first because
  * the rework session starts from the PR branch. Agents rework via done. An
  * agent's accept of a pull request that changes a flow report is refused: the
- * operator decides those at every rung.
+ * operator decides those at every rung. A deciding move records its review
+ * decision.
  */
 export async function withImportedNodeTicketMove(params: {
   existing: WorkboardCard;
@@ -244,7 +246,7 @@ export async function withImportedNodeTicketMove(params: {
       );
     }
   }
-  return {
+  const decided = {
     ...next,
     metadata: {
       ...next.metadata,
@@ -254,4 +256,6 @@ export async function withImportedNodeTicketMove(params: {
       },
     },
   };
+  const reviewDecisions = withMoveDecision(decided, params.now);
+  return reviewDecisions ? { ...decided, reviewDecisions } : decided;
 }

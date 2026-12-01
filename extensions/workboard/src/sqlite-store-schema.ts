@@ -19,6 +19,7 @@ import {
   getAdmittedSqliteSchemaFacts,
   type SqliteDatabaseAdmissionKey,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { migrateReviewDecisionsFromAutomationJson } from "./sqlite-store-review-decisions.js";
 import {
   cancelStaleStartRequests,
   migrateStartRequestsFromAutomationJson,
@@ -102,6 +103,7 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
     .get(migrationId);
   if (!current) {
     migrateStartRequestsFromAutomationJson(db);
+    migrateReviewDecisionsFromAutomationJson(db);
     migrateSqliteSchemaToStrict(db, WORKBOARD_SCHEMA_SQL, {
       databaseLabel: "workboard database",
     });

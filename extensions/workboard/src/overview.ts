@@ -10,6 +10,7 @@ import {
   type WorkboardOverviewWaitReason,
 } from "@openclaw/workboard-contract";
 import { nodeTicketTarget } from "./node-ticket.js";
+import { publishedReviewRounds } from "./review-decisions.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import { workboardClassRung } from "./store-constants.js";
 import { projectWorkboardTrustWeek } from "./trust-kpis.js";
@@ -69,7 +70,7 @@ function shippedTicket(
   pullRequestUrl: string,
 ): WorkboardOverviewShipped {
   const worktree = nodeTicketTarget(card)?.worktree;
-  const latest = worktree?.reviews?.at(-1);
+  const latest = publishedReviewRounds(card).at(-1);
   const byAgent = latest?.decidedBy === "agent";
   return {
     ...overviewCard(card),
@@ -155,7 +156,7 @@ function place(
     case "published": {
       // An agent's rework verdict publishes a draft before it reopens the ticket.
       const worktree = nodeTicketTarget(card)?.worktree;
-      const latest = worktree?.reviews?.at(-1);
+      const latest = publishedReviewRounds(card).at(-1);
       if (latest?.decidedBy === "agent" && latest.verdict === "rework") {
         result.inFlight.push(inFlight(card));
         return;

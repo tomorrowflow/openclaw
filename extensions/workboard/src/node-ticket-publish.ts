@@ -1,7 +1,6 @@
 import type {
   WorkboardAgentRung,
   WorkboardCard,
-  WorkboardNodeReviewVerdict,
   WorkboardNodeRework,
 } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -14,7 +13,7 @@ import {
   requireHostGit,
   STANDARDS_REVIEW_LABEL,
 } from "./node-ticket.js";
-import { currentNodeVerification, firstVerdictAt, reviewVerdictOf } from "./review-readiness.js";
+import { reviewVerdictOf } from "./review-readiness.js";
 import type { WorkboardStore } from "./store.js";
 
 const GITHUB_API_URL = "https://api.github.com";
@@ -52,14 +51,8 @@ type PublishCard = {
   /** An agent accepted the round at rung b or c; `sampled` is set for its accept verdict. */
   decidedByAgent: boolean;
   sampled?: boolean;
-  /** The round's finished verification, copied into its review entry. */
-  verification?: NonNullable<WorkboardNodeReviewVerdict["verification"]>;
-  /** The round's finished cross-verification, copied into its review entry. */
-  crossVerification?: WorkboardNodeReviewVerdict["crossVerification"];
-  /** The round ran at rung b or c; copied into its review entry. */
+  /** The round ran at rung b or c. */
   rung?: WorkboardAgentRung;
-  /** The session of the round's verdict, copied into its review entry. */
-  verdictSessionKey?: string;
 };
 
 /** The operator moved an imported round to todo or ready: rework, published first. */
@@ -92,8 +85,6 @@ export function publishCandidate(card: WorkboardCard): PublishCard | undefined {
   ) {
     return undefined;
   }
-  const verification = currentNodeVerification(worktree, handoff);
-  const cross = currentNodeVerification(worktree, handoff, "crossVerification");
   return {
     card,
     hostRepoPath: target.hostRepoPath,
@@ -105,65 +96,6 @@ export function publishCandidate(card: WorkboardCard): PublishCard | undefined {
     decidedByAgent: handoff.decidedBy !== undefined,
     ...(handoff.sampled === undefined ? {} : { sampled: handoff.sampled }),
     ...(worktree.rung ? { rung: worktree.rung } : {}),
-    ...(handoff.verdictSessionKey ? { verdictSessionKey: handoff.verdictSessionKey } : {}),
-    ...(verification?.phase === "done"
-      ? {
-          verification: {
-            verdict: verification.verdict,
-            ...(verification.model ? { model: verification.model } : {}),
-            startedAt: verification.startedAt,
-            endedAt: verification.endedAt,
-            ...(verification.sessionKey ? { sessionKey: verification.sessionKey } : {}),
-            ...(verification.visual && verification.visualCheck
-              ? {
-                  visual: {
-                    verifier: verification.visual.verdict,
-                    operator: verification.visualCheck.verdict,
-                  },
-                }
-              : {}),
-          },
-        }
-      : {}),
-    ...(cross?.phase === "done"
-      ? {
-          crossVerification: {
-            verdict: cross.verdict,
-            ...(cross.model ? { model: cross.model } : {}),
-            startedAt: cross.startedAt,
-            endedAt: cross.endedAt,
-            ...(cross.sessionKey ? { sessionKey: cross.sessionKey } : {}),
-          },
-        }
-      : {}),
-  };
-}
-
-/**
- * The verdict on the round being published: the newest agent comment
- * starting with `Verdict:` since the import and no later than the move to
- * done, so a verdict that arrives after the decision counts as missed.
- */
-function reviewVerdict(item: PublishCard): WorkboardNodeReviewVerdict {
-  const { card } = item;
-  const decidedAt =
-    card.events?.findLast((event) => event.toStatus === card.status)?.at ??
-    Number.POSITIVE_INFINITY;
-  const verdict = (card.metadata?.comments ?? [])
-    .filter((comment) => comment.createdAt >= item.importedAt && comment.createdAt <= decidedAt)
-    .flatMap((comment) => reviewVerdictOf(comment) ?? [])
-    .at(-1);
-  const verdictAt = firstVerdictAt(card, item.importedAt, decidedAt);
-  return {
-    round: item.rework?.round ?? 0,
-    verdict: verdict ?? "missed",
-    ...(verdictAt === undefined ? {} : { verdictAt }),
-    ...(verdict && item.verdictSessionKey ? { verdictSessionKey: item.verdictSessionKey } : {}),
-    ...(item.decidedByAgent ? { decidedBy: "agent" as const } : {}),
-    ...(item.sampled === undefined ? {} : { sampled: item.sampled }),
-    ...(item.verification ? { verification: item.verification } : {}),
-    ...(item.crossVerification ? { crossVerification: item.crossVerification } : {}),
-    ...(item.rung ? { rung: item.rung } : {}),
   };
 }
 
@@ -628,7 +560,6 @@ export async function publishNodeTicket(params: {
           checkedAt: publishedAt,
         },
       },
-      review: { ...reviewVerdict(item), importedAt: item.importedAt, publishedAt },
     },
     scope,
   );
@@ -667,9 +598,7 @@ export async function publishNodeTicket(params: {
   // A rework decision (the operator's move to todo, or an agent's rework
   // verdict) publishes before it reopens the ticket, and that reopen marks the
   // PR again, so its publish leaves the marker alone.
-  const verdict = reviewVerdict(item);
-  const reworking =
-    reworkDecided(card) || (verdict.decidedBy === "agent" && verdict.verdict === "rework");
+  const reworking = reworkDecided(card) || (item.decidedByAgent && item.sampled === undefined);
   if (reused && marked && !reworking) {
     try {
       await githubApi(
