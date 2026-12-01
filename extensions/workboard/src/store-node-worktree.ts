@@ -17,6 +17,7 @@ import {
   withNodeRound,
 } from "./node-ticket-rounds.js";
 import {
+  withoutVerificationDecisions,
   withPublishedDecision,
   withVerificationDecision,
   withVisualCheckDecision,
@@ -387,6 +388,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
               ...card.metadata,
               automation: { ...card.metadata?.automation, target: { ...target, worktree: rest } },
             },
+            ownedReviewDecisions: withoutVerificationDecisions(card),
           };
         },
         { allowAutomationLaunch: true },

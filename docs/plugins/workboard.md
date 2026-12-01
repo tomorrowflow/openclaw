@@ -2017,9 +2017,7 @@ Every row has the `round`, `decidedAt`, and where recorded the actor's
 verification row adds `model`, `startedAt` and, once the operator recorded a
 visual check, `visual`. A decision row adds `importedAt`, `rung`, `sampled`
 for an agent's accept, and `readAt`; its `published` turns true with
-`publishedAt` when the round's draft PR is pushed. A decision whose publish
-failed stays unpublished, and a retry with the same outcome records no second
-row. Only Workboard writes these rows; card updates, agent tools, and creates
+`publishedAt` when the round's draft PR is pushed. A decision whose publish failed stays unpublished, and a retry with the same outcome replaces it. A re-run (`workboard.cards.verify`) removes the round's verification rows. Only Workboard writes these rows; card updates, agent tools, and creates
 cannot. Operator reads leave out the verdict and verification rows of a round
 that waits for the operator's decision, as they hide its verdict comment. A
 card keeps its newest 200 rows.

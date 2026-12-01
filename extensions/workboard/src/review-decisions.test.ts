@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
+import type { WorkboardCard, WorkboardReviewDecision } from "@openclaw/workboard-contract";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, expect, it } from "vitest";
 import { redactOperatorCard } from "./card-redaction.js";
@@ -15,7 +16,14 @@ import {
   NODE_TARGET,
   removeTempRoots,
 } from "./node-ticket.test-support.js";
-import { publishedReviewRounds } from "./review-decisions.js";
+import {
+  publishedReviewRounds,
+  withMoveDecision,
+  withoutVerificationDecisions,
+  withPublishedDecision,
+  withVerdictDecision,
+  withVerificationDecision,
+} from "./review-decisions.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteStores } from "./test/database-config.js";
@@ -125,6 +133,56 @@ it("records a reworked round and its accepted rework as four ordered rows with t
       verdictAt: at,
       verdictSessionKey: "agent:dev:r1",
     },
+  ]);
+});
+
+it("counts a verdict posted before a retried decision, and drops a re-run verification", () => {
+  const worktree = {
+    path: "/wt/card",
+    branch: "factory/card",
+    baseCommit: "a",
+    handoff: { phase: "imported" as const, headCommit: "c".repeat(40), importedAt: 10 },
+  };
+  const decided = (reviewDecisions?: WorkboardReviewDecision[]): WorkboardCard => ({
+    id: "card",
+    title: "Card",
+    status: "done",
+    priority: "normal",
+    labels: [],
+    position: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    metadata: { automation: { target: { ...NODE_TARGET, worktree } } },
+    reviewDecisions,
+  });
+  const verdict = (id: string, outcome: "accept" | "rework", createdAt: number) =>
+    ({ id, body: `Verdict: ${outcome}`, createdAt, source: "agent:dev" }) as const;
+  const verified = withVerificationDecision(decided(), "verification", {
+    phase: "done",
+    round: 0,
+    headCommit: worktree.handoff.headCommit,
+    startedAt: 11,
+    endedAt: 12,
+    verdict: "error",
+    summary: "",
+    findings: [],
+  });
+  const first = withMoveDecision(
+    decided(withVerdictDecision(decided(verified), verdict("v1", "rework", 20), undefined)),
+    30,
+  );
+  // The publish failed; a new verdict lands and the operator makes the same move again.
+  const late = withVerdictDecision(decided(first), verdict("v2", "accept", 40), undefined);
+  const retried = withMoveDecision(decided(late), 50);
+  expect(retried.map((row) => [row.kind, row.decidedAt])).toEqual([
+    ["verification", 12],
+    ["verdict", 20],
+    ["verdict", 40],
+    ["operator_decision", 50],
+  ]);
+  const rerun = decided(withoutVerificationDecisions(decided(retried)));
+  expect(publishedReviewRounds(decided(withPublishedDecision(rerun, 60)))).toEqual([
+    { round: 0, verdict: "accept", importedAt: 10, publishedAt: 60, verdictAt: 20 },
   ]);
 });
 

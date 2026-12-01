@@ -256,6 +256,8 @@ export async function withImportedNodeTicketMove(params: {
       },
     },
   };
-  const reviewDecisions = withMoveDecision(decided, params.now);
-  return reviewDecisions ? { ...decided, reviewDecisions } : decided;
+  // A write that leaves the status alone decides nothing, as on a card that waits for its publish.
+  return next.status === existing.status
+    ? decided
+    : { ...decided, reviewDecisions: withMoveDecision(decided, params.now) };
 }

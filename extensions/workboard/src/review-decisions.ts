@@ -342,28 +342,36 @@ function reworkDecided(card: WorkboardCard): boolean {
 
 /**
  * The card's rows with the decision its move made on its imported round,
- * `card` being the card as moved. A repeat of the round's pending decision
- * adds nothing, so a write to a card that waits for its publish records no
- * second one.
+ * `card` being the card as moved. A repeat of the round's pending decision,
+ * such as the retry after a failed publish, replaces it at the end, so a
+ * verdict posted in between counts for the round.
  */
-export function withMoveDecision(
-  card: WorkboardCard,
-  now: number,
-): WorkboardReviewDecision[] | undefined {
+export function withMoveDecision(card: WorkboardCard, now: number): WorkboardReviewDecision[] {
   const imported = importedRound(card);
   if (!imported) {
-    return undefined;
+    return card.reviewDecisions ?? [];
   }
   const decision = moveDecision(imported.worktree, imported.handoff, reworkDecided(card), now);
-  const pending = card.reviewDecisions?.findLast((row) => row.kind === "operator_decision");
-  return pending &&
-    !pending.published &&
-    pending.round === decision.round &&
-    pending.importedAt === decision.importedAt &&
-    pending.outcome === decision.outcome &&
-    pending.actor === decision.actor
-    ? undefined
-    : appended(card, decision);
+  const rows = (card.reviewDecisions ?? []).filter(
+    (row) =>
+      row.kind !== "operator_decision" ||
+      row.published ||
+      row.round !== decision.round ||
+      row.outcome !== decision.outcome ||
+      row.actor !== decision.actor,
+  );
+  return appended({ reviewDecisions: rows }, decision);
+}
+
+/**
+ * The card's rows without its imported round's verifications: the operator
+ * re-runs them, and a dropped run is not the round's result.
+ */
+export function withoutVerificationDecisions(card: WorkboardCard): WorkboardReviewDecision[] {
+  const round = importedRound(card)?.round;
+  return (card.reviewDecisions ?? []).filter(
+    (row) => row.kind === "verdict" || row.kind === "operator_decision" || row.round !== round,
+  );
 }
 
 /**
