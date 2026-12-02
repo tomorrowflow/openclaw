@@ -513,10 +513,12 @@ active, the lifecycle sweep nudges the automation when it records the terminal
 outcome. An operator comment posted through the Gateway (`workboard.cards.comment`,
 the card page's comment box) nudges the board's automation the same way, so a
 decision written on a card does not wait for the next scheduled run; a comment
-from an automation run itself nudges nothing. A comment on a node ticket that
-handed off a round and is back in `todo`, `ready`, or `running` is rework
-feedback its own session reads, so it runs the automation only while a node
-ticket on the board waits on it, like the end of a ticket's turn. The
+from an automation run itself nudges nothing. A comment on a running node ticket, or
+on one that handed off a round and waits in `todo` or `ready`, runs the
+automation only while a node ticket on the board waits on it, like the end of a
+ticket's turn: the next round's brief carries feedback on a waiting ticket, and
+the automation reads a running ticket's comment as unanswered once its round
+ends. A request to the automation written there waits for its next run. The
 automation's schedule remains the backstop. Disabled and auto-disabled automations are never nudged. Deleting
 the board does not delete or otherwise mutate the
 operator-owned automation job.

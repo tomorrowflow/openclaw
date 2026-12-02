@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { nudgeContext } from "./lifecycle-sync.test-support.js";
-import { importNodeRound, postVerdict } from "./node-ticket.test-support.js";
+import { importNodeRound, startNodeCard } from "./node-ticket.test-support.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
@@ -56,7 +56,7 @@ describe("workboard.cards.comment automation nudge", () => {
     }
   });
 
-  it("leaves rework feedback to the node ticket unless a round waits on the board job", async () => {
+  it("leaves a comment on a running node ticket to the ticket unless a round waits on the board job", async () => {
     const store = createWorkboardSqliteTestStore();
     await store.upsertBoard({ id: "default", automationJobId: "job-review" });
     const request = vi.fn().mockResolvedValue({ ok: true, ran: true });
@@ -75,11 +75,9 @@ describe("workboard.cards.comment automation nudge", () => {
       (await invoke("workboard.cards.comment", { id, body: "rework as recommended" })).mock
         .calls[0]?.[0];
     try {
-      const reworked = await importNodeRound(store);
-      await postVerdict(store, reworked.id, "Verdict: rework: misses the empty case");
-      await store.move(reworked.id, "todo", undefined);
+      const { card: running } = await startNodeCard(store);
       await restart();
-      expect(await comment(reworked.id)).toBe(true);
+      expect(await comment(running.id)).toBe(true);
       expect(request).not.toHaveBeenCalled();
       expect(debug).toHaveBeenCalledWith(
         expect.stringContaining("nudge skipped for board default"),
@@ -88,7 +86,7 @@ describe("workboard.cards.comment automation nudge", () => {
       // A round waiting for its verdict still gets the run the comment asks for.
       await importNodeRound(store);
       await restart();
-      expect(await comment(reworked.id)).toBe(true);
+      expect(await comment(running.id)).toBe(true);
       expect(request.mock.calls).toEqual([["job-review", "if-enabled"]]);
     } finally {
       service.stop();
