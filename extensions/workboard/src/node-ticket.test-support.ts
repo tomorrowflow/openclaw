@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import type {
   WorkboardCard,
   WorkboardClassRung,
@@ -15,7 +16,7 @@ import type { WorkboardLifecycleSessionReader } from "./lifecycle-sessions.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import type { BaseBranchCommit } from "./node-ticket-regressions.js";
-import type { WorkboardNodeTicketRuntime } from "./node-ticket.js";
+import { nodeTicketTarget, type WorkboardNodeTicketRuntime } from "./node-ticket.js";
 import { type PublishedReviewRound, publishedRoundDecisions } from "./review-decisions.js";
 import { REVIEW_READINESS_DEADLINE_MS } from "./review-readiness.js";
 import type { WorkboardStore } from "./store.js";
@@ -583,6 +584,28 @@ export const questionsReport = reportMessages({
   summary: "Empty input handling is ambiguous",
   questions: ["Should empty input return [] or raise? Default: return []."],
 });
+
+/** A rung a node ticket whose imported round waits in review for the board automation's verdict. */
+export async function importNodeRound(store: WorkboardStore) {
+  const { card } = await startNodeCard(store);
+  const running = expectDefined(await store.get(card.id), "running card");
+  const claim = expectDefined(running.metadata?.claim, "claim");
+  const worktree = expectDefined(nodeTicketTarget(running)?.worktree, "worktree");
+  await store.setNodeHandoff(
+    card.id,
+    {
+      worktreePath: worktree.path,
+      handoff: { phase: "imported", headCommit: "b".repeat(40), importedAt: Date.now() },
+    },
+    claim,
+  );
+  await store.releaseClaim(card.id, {
+    ownerId: claim.ownerId,
+    token: claim.token,
+    status: "review",
+  });
+  return card;
+}
 
 /** The board automation's shadow verdict on the card's imported round, which an imported round waits for. */
 export async function postVerdict(store: WorkboardStore, cardId: string, body = "Verdict: accept") {

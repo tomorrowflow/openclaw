@@ -20,7 +20,10 @@ const WORKBOARD_AUTOMATION_SWEEP_INTERVAL_MS = 60 * 60_000;
 type WorkboardAutomationNudgeInput = {
   cards: readonly WorkboardCard[];
   sessionKey?: string;
-  /** An operator comment can ask anything of the automation, so it always runs it. */
+  /**
+   * An operator comment can ask anything of the automation, so it runs it,
+   * except rework feedback on a node ticket (see `isReworkFeedback`).
+   */
   operatorComment?: boolean;
 };
 
@@ -93,6 +96,19 @@ function nodeTicketNeedsAutomation(card: WorkboardCard): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Whether an operator comment on a node ticket is feedback for its next round:
+ * the ticket handed off a round and is back in todo, ready, or running, so the
+ * rework brief carries the comment to the ticket's session. Accepted edge case:
+ * a research request written there waits for the automation's next run.
+ */
+function isReworkFeedback(card: WorkboardCard): boolean {
+  return (
+    (card.status === "todo" || card.status === "ready" || card.status === "running") &&
+    nodeTicketTarget(card)?.worktree?.handoff !== undefined
+  );
 }
 
 export function createWorkboardAutomationNudgeService(params: {
@@ -275,12 +291,14 @@ export function createWorkboardAutomationNudgeService(params: {
       if (!owner || isCronOriginSession(input.sessionKey) || cards.length === 0) {
         return;
       }
-      // Only node ticket turn ends are gated: any other card's event may be what
-      // its board's automation (categorizing, triage) is for.
+      // Only node ticket turn ends and rework feedback are gated: any other card's
+      // event may be what its board's automation (categorizing, triage) is for.
       const gatedByBoard = new Map<string, boolean>();
       for (const card of cards) {
         const boardId = cardBoardId(card);
-        const gated = !input.operatorComment && nodeTicketTarget(card) !== undefined;
+        const gated = input.operatorComment
+          ? isReworkFeedback(card)
+          : nodeTicketTarget(card) !== undefined;
         gatedByBoard.set(boardId, (gatedByBoard.get(boardId) ?? true) && gated);
       }
       await nudgeBoards(gatedByBoard, owner, 0);
