@@ -325,7 +325,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // Gateway person principal and access-refresh classifier: +2 (#196276, #176886).
       // Fork +1: observeToolCallHumanInputWaits pauses Codex per-call watchdogs during plugin approvals.
       // Fork +1: provider usage-limit check with reset time (#267).
-      3890,
+      // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
+      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
+      3892,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -384,7 +386,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // Harness +2, transcript replay +1, binding inspection +1, Decisions +1 net, Gateway +2.
       // Fork +1: observeToolCallHumanInputWaits pauses Codex per-call watchdogs during plugin approvals.
       // Fork +1: provider usage-limit check with reset time (#267).
-      2245,
+      // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
+      // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
+      2247,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
