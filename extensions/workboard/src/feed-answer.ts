@@ -1,5 +1,6 @@
 import type { WorkboardCard, WorkboardComment } from "@openclaw/workboard-contract";
 import { asRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { HIDDEN_VERDICT_NOTICE } from "./card-redaction.js";
 import { reviewVerdictOf } from "./review-readiness.js";
 
 /** A thread answer that runs longer than this is reported as failed. */
@@ -57,7 +58,11 @@ export function finalAssistantText(messages: readonly unknown[]): string | undef
   return text && text !== "NO_REPLY" ? text : undefined;
 }
 
-/** The turn message: the card's state, the unanswered messages, and the rules of the thread. */
+/**
+ * The turn message: the card's state, the unanswered messages, and the rules
+ * of the thread. `card` is the operator's view, so a verdict the operator has
+ * not decided on yet stays hidden from the agent that talks to them.
+ */
 export function buildFeedAnswerMessage(params: {
   card: WorkboardCard;
   boardId: string;
@@ -65,7 +70,11 @@ export function buildFeedAnswerMessage(params: {
 }): string {
   const { card, unanswered } = params;
   const comments = card.metadata?.comments ?? [];
-  const verdict = comments.findLast((comment) => reviewVerdictOf(comment) !== undefined);
+  const verdict = comments.findLast(
+    (comment) =>
+      reviewVerdictOf(comment) !== undefined ||
+      (comment.source?.startsWith("agent:") && comment.body === HIDDEN_VERDICT_NOTICE),
+  );
   return [
     `The operator wrote in the chat thread of Workboard card ${card.id} on board ${params.boardId}.`,
     "",
@@ -84,7 +93,8 @@ export function buildFeedAnswerMessage(params: {
     "## How to answer",
     "- Your final reply is your answer: Workboard posts it on the card as your comment, and the thread shows it. Keep it short and plain. Do not answer with workboard_comment.",
     "- Act on a clear instruction with your Workboard tools: rework (move to todo; give the operator's reason in your answer), hold or block, unblock, priority, labels. Ask back only when the instruction is unclear.",
-    "- Move the card to done only when the last review verdict is accept, or when the operator explicitly says to ship it anyway.",
+    "- Move the card to done only when the last review verdict is accept, or when the operator explicitly says to ship it anyway. A hidden verdict is not an accept.",
+    "- A hidden verdict or verification stays hidden until the operator decides the round. Never look it up, guess it, or tell the operator what it says.",
     "- You cannot start cards. Say so and point to the Control UI.",
     "- Never interrupt a running round, and leave a card another agent has claimed unchanged. Say so in your answer; the worker reads card comments in its next round.",
     "- This conversation is recorded on the card. Do not edit MEMORY.md for it.",

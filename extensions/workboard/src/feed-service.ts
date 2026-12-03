@@ -17,6 +17,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { resolveFirstBoundAccountId } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginService } from "../api.js";
+import { redactOperatorCard } from "./card-redaction.js";
 import {
   buildFeedAnswerMessage,
   FEED_ANSWER_TIMEOUT_MS,
@@ -364,7 +365,11 @@ export function createWorkboardFeedService(params: {
       const run = await subagent.run({
         assertCurrent: () => lifetime.throwIfAborted(),
         sessionKey,
-        message: buildFeedAnswerMessage({ card, boardId: cardBoardId(card), unanswered }),
+        message: buildFeedAnswerMessage({
+          card: redactOperatorCard(card),
+          boardId: cardBoardId(card),
+          unanswered,
+        }),
         lane: `workboard-thread:${cardId}`,
         idempotencyKey: `workboard-feed-answer:${cardId}:${latest.id}`,
         deliver: false,
@@ -447,7 +452,10 @@ export function createWorkboardFeedService(params: {
     card: WorkboardCard,
     board: FeedBoard,
   ) => {
-    const next = collectFeedFacts(card);
+    // The operator's view: an undecided round's verdict and verification
+    // stay hidden here as on the card, until the operator decides the round.
+    const view = redactOperatorCard(card);
+    const next = collectFeedFacts(view);
     const active = !next.archived && next.status !== "done";
     let state = feeds.get(card.id);
     const agentId = board.feed.agentId;
@@ -482,13 +490,19 @@ export function createWorkboardFeedService(params: {
       openRetryPending ||= !threadId;
       return;
     }
-    const events = [...diffFeedFacts(state.seen, next), ...feedCommentEvents(card, state)];
-    if (events.length > 0) {
-      for (const event of events) {
-        await send(board.feed, state.threadId, event, card, board);
-      }
+    const comments = feedCommentEvents(card, view, state);
+    const events = [...diffFeedFacts(state.seen, next), ...comments.events];
+    for (const event of events) {
+      await send(board.feed, state.threadId, event, card, board);
     }
-    if (JSON.stringify(state.seen) === JSON.stringify(next) && !state.claimedCommentIds?.length) {
+    const hiddenCommentIds = comments.hiddenCommentIds.length
+      ? comments.hiddenCommentIds
+      : undefined;
+    if (
+      JSON.stringify(state.seen) === JSON.stringify(next) &&
+      !state.claimedCommentIds?.length &&
+      JSON.stringify(state.hiddenCommentIds) === JSON.stringify(hiddenCommentIds)
+    ) {
       return;
     }
     // A crash between the posts above and this write posts them again on the
@@ -496,6 +510,7 @@ export function createWorkboardFeedService(params: {
     const recorded: WorkboardCardFeed = {
       threadId: state.threadId,
       seen: next,
+      ...(hiddenCommentIds ? { hiddenCommentIds } : {}),
       ...(state.answerSession ? { answerSession: true } : {}),
     };
     await record(card.id, recorded);

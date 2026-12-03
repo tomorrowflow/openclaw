@@ -1,5 +1,6 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
+import { HIDDEN_VERDICT_NOTICE, redactOperatorCard } from "./card-redaction.js";
 import {
   collectFeedFacts,
   diffFeedFacts,
@@ -138,13 +139,41 @@ describe("collectFeedFacts and feedCommentEvents", () => {
   });
 
   it("posts comments after the watermark except the claimed ones, as one line", () => {
-    const events = feedCommentEvents(card, {
+    const { events } = feedCommentEvents(card, card, {
       seen: { ...base, commentsThrough: 10 },
       claimedCommentIds: ["c2"],
     });
     expect(events).toEqual([
       { kind: "comment", commentId: "c3", source: "agent:verifier", body: "Verdict: accept" },
     ]);
+  });
+
+  it("posts an undecided round's verdict as the notice, then in full once the operator decides", () => {
+    const feed = { seen: { ...base, commentsThrough: 10 }, claimedCommentIds: ["c2"] };
+    const pending = feedCommentEvents(card, redactOperatorCard(card), feed);
+    expect(pending).toEqual({
+      events: [
+        { kind: "comment", commentId: "c3", source: "agent:verifier", body: HIDDEN_VERDICT_NOTICE },
+      ],
+      hiddenCommentIds: ["c3"],
+    });
+
+    const later = { seen: { ...base, commentsThrough: 30 }, hiddenCommentIds: ["c3"] };
+    expect(feedCommentEvents(card, redactOperatorCard(card), later)).toEqual({
+      events: [],
+      hiddenCommentIds: ["c3"],
+    });
+    const decided: WorkboardCard = {
+      ...card,
+      status: "done",
+      events: [{ id: "e1", kind: "moved", at: 40, fromStatus: "review", toStatus: "done" }],
+    };
+    expect(feedCommentEvents(decided, redactOperatorCard(decided), later)).toEqual({
+      events: [
+        { kind: "comment", commentId: "c3", source: "agent:verifier", body: "Verdict: accept" },
+      ],
+      hiddenCommentIds: [],
+    });
   });
 
   it("caps thread names at 100 characters", () => {

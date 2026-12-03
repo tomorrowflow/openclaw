@@ -1,5 +1,6 @@
 import type {
   WorkboardCard,
+  WorkboardComment,
   WorkboardCommentSource,
   WorkboardNodeHandoff,
   WorkboardNodeVerification,
@@ -53,6 +54,11 @@ export type WorkboardCardFeed = {
   threadId?: string;
   seen: WorkboardFeedFacts;
   claimedCommentIds?: string[];
+  /**
+   * Posted comments the operator view still hid (a verdict or verification
+   * of an undecided round); each is posted again once the decision shows it.
+   */
+  hiddenCommentIds?: string[];
   /** When opening the thread last failed; it is tried again after a while. */
   openFailedAt?: number;
   /** The feed's agent has a session for this card, deleted when the card is archived. */
@@ -242,13 +248,26 @@ export function diffFeedFacts(prev: WorkboardFeedFacts, next: WorkboardFeedFacts
 }
 
 /**
- * Card comments newer than the feed's last post, oldest first, except the
- * ones the feed itself took from replies in the thread.
+ * The comments to post, oldest first, as `view` (the card as the operator
+ * sees it) shows them: those newer than the feed's last post except the ones
+ * the feed took from thread replies, and those it posted hidden that the
+ * operator's decision has shown since. `hiddenCommentIds` are the posted
+ * comments `view` still hides.
  */
-export function feedCommentEvents(card: WorkboardCard, feed: WorkboardCardFeed): FeedEvent[] {
+export function feedCommentEvents(
+  card: WorkboardCard,
+  view: WorkboardCard,
+  feed: WorkboardCardFeed,
+): { events: FeedEvent[]; hiddenCommentIds: string[] } {
+  const bodies = new Map((card.metadata?.comments ?? []).map((c) => [c.id, c.body]));
   const claimed = new Set(feed.claimedCommentIds);
-  return (card.metadata?.comments ?? [])
-    .filter((comment) => comment.createdAt > feed.seen.commentsThrough && !claimed.has(comment.id))
+  const wasHidden = new Set(feed.hiddenCommentIds);
+  const comments = view.metadata?.comments ?? [];
+  const isNew = (c: WorkboardComment) =>
+    c.createdAt > feed.seen.commentsThrough && !claimed.has(c.id);
+  const isHidden = (c: WorkboardComment) => bodies.get(c.id) !== c.body;
+  const events = comments
+    .filter((c) => isNew(c) || (wasHidden.has(c.id) && !isHidden(c)))
     .toSorted((a, b) => a.createdAt - b.createdAt)
     .map((comment) =>
       definedFields({
@@ -258,6 +277,10 @@ export function feedCommentEvents(card: WorkboardCard, feed: WorkboardCardFeed):
         body: oneLine(comment.body, COMMENT_CHARS),
       }),
     );
+  const hiddenCommentIds = comments
+    .filter((c) => isHidden(c) && (isNew(c) || wasHidden.has(c.id)))
+    .map((c) => c.id);
+  return { events, hiddenCommentIds };
 }
 
 // Webhook posts ping whatever they name, so text the feed did not write
