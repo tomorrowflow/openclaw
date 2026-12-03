@@ -83,7 +83,7 @@ describe("workboard.cards.comment automation nudge", () => {
         expect.stringContaining("nudge skipped for board default"),
       );
 
-      // A round waiting for its verdict still gets the run the comment asks for.
+      // Once a round on the board waits for its verdict, a comment runs the job.
       await importNodeRound(store);
       await restart();
       expect(await comment(running.id)).toBe(true);

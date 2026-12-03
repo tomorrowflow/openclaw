@@ -638,6 +638,8 @@ export async function finishNodeTicket(params: {
   docsRung?: WorkboardClassRung["rung"];
   /** Runs in the node worktree before the session commits its files, such as pulling main. */
   beforeCommit?: (worktree: string, repos: ReturnType<typeof createNodeRepos>) => void;
+  /** Runs while the session is running, such as an operator commenting on the card. */
+  duringRound?: (store: WorkboardStore, cardId: string) => Promise<void>;
 }) {
   const root = tempRoot("workboard-handoff-");
   const repos = createNodeRepos(root);
@@ -659,6 +661,7 @@ export async function finishNodeTicket(params: {
     params.docsRung ? ["class:docs"] : undefined,
   );
   const worktree = path.join(repos.target.worktreesRoot, `wb-${card.id}`);
+  await params.duringRound?.(store, card.id);
   params.beforeCommit?.(worktree, repos);
   const files = Object.entries(params.files ?? { "parser.py": "ok\n" });
   for (const [name, body] of files) {

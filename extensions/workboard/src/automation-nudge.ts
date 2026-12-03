@@ -100,12 +100,12 @@ function nodeTicketNeedsAutomation(card: WorkboardCard): boolean {
 
 /**
  * Whether an operator comment on a node ticket is left to the ticket rather
- * than to the board automation: the ticket is running, where the automation
- * has nothing to review until the round ends and then reads the comment as
- * unanswered, or it handed off a round and waits in todo or ready, where the
- * next round's brief carries the comment. Accepted edge case: a request to
- * the automation written there (research, a follow-up card) waits for its next
- * run.
+ * than to the board automation: the next round's brief carries it, whether
+ * the ticket is running (a round ending in review or questions) or handed off
+ * a round and waits in todo or ready. Accepted edge cases: a request to the
+ * automation written there (research, a follow-up card) waits for its next
+ * run, and a running round that ends blocked or grilling leaves the comment
+ * only in the brief's shortened recent comments.
  */
 function commentLeftToNodeTicket(card: WorkboardCard): boolean {
   const target = nodeTicketTarget(card);

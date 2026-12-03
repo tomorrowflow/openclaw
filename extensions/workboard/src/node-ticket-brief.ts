@@ -6,7 +6,12 @@ import type {
 } from "@openclaw/workboard-contract";
 import { grillEndFromLog } from "./node-ticket-grill.js";
 import { cutReportText, REPORT_FENCE } from "./node-ticket-report.js";
-import { nodeTicketBaseRef, nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
+import {
+  nodeTicketBaseRef,
+  nodeTicketMidRoundComments,
+  nodeTicketReviewComments,
+  nodeTicketTarget,
+} from "./node-ticket.js";
 import { publishedReviewRounds } from "./review-decisions.js";
 import { reviewVerdictOf } from "./review-readiness.js";
 
@@ -152,6 +157,10 @@ export function buildNodeTicketMessage(params: {
           )
         : [];
   const feedback = rework || answering ? comments.slice(-REWORK_FEEDBACK_MAX_ENTRIES) : [];
+  const midRound =
+    rework || answering
+      ? nodeTicketMidRoundComments(params.card).slice(-REWORK_FEEDBACK_MAX_ENTRIES)
+      : [];
   // Every code round reviews itself, whatever its rung; the import requires the
   // review only where an agent decides (rung b or c), so a rung a round
   // launched with an older brief is not blocked.
@@ -194,6 +203,15 @@ export function buildNodeTicketMessage(params: {
               ]
             : []),
           ...reworkVerdictSection(params.card),
+        ]
+      : []),
+    ...(midRound.length > 0
+      ? [
+          "### Operator comments from your previous round",
+          "The operator wrote these while your previous round ran, so it never saw them. Take them into account too.",
+          "",
+          midRound.map((comment) => comment.body.trim()).join("\n\n---\n\n"),
+          "",
         ]
       : []),
     ...previousAttemptSection(params.card, params.worktree),

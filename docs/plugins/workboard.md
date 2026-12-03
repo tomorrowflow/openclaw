@@ -516,9 +516,8 @@ decision written on a card does not wait for the next scheduled run; a comment
 from an automation run itself nudges nothing. A comment on a running node ticket, or
 on one that handed off a round and waits in `todo` or `ready`, runs the
 automation only while a node ticket on the board waits on it, like the end of a
-ticket's turn: the next round's brief carries feedback on a waiting ticket, and
-the automation reads a running ticket's comment as unanswered once its round
-ends. A request to the automation written there waits for its next run. The
+ticket's turn: the ticket's next round carries the comment in its brief.
+A request to the automation written there waits for its next run. The
 automation's schedule remains the backstop. Disabled and auto-disabled automations are never nudged. Deleting
 the board does not delete or otherwise mutate the
 operator-owned automation job.
@@ -1489,7 +1488,11 @@ model on its own, so a verdict always comes from a model the board names
    last verdict or verification comment goes back to `backlog` with a comment
    naming the next step, and Workboard's own comments never count as review
    feedback. Comments written between the verdict and an accept count too, so
-   decisions posted before the move to `done` reach the rework session in full. When every
+   decisions posted before the move to `done` reach the rework session in full.
+   An operator's comment written while the round ran, from its launch to its
+   import or its questions, never reached that session; the next round's
+   brief lists it in full under its own heading. It is not review feedback or
+   an answer, so it does not start a round by itself. When every
    [node ticket slot](#configuration) is busy, the card joins the
    [start queue](#queued-starts) in `todo` with one comment saying it waits.
    If the start is refused for another reason, the card is blocked with that

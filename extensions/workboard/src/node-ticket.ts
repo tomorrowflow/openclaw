@@ -107,6 +107,25 @@ export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[
   );
 }
 
+/**
+ * The operator's comments written while the handed-off round ran: that
+ * session never saw them and they are not the review or the answers, so the
+ * next round's brief lists them on their own. A retried launch lost the
+ * handoff that bounds them and goes without.
+ */
+export function nodeTicketMidRoundComments(card: WorkboardCard): WorkboardComment[] {
+  const handoff = nodeTicketTarget(card)?.worktree?.handoff;
+  if (handoff?.phase !== "published" && handoff?.phase !== "questions") {
+    return [];
+  }
+  const ended = handoff.phase === "published" ? handoff.importedAt : handoff.askedAt;
+  const launched = card.execution?.startedAt ?? ended;
+  return (card.metadata?.comments ?? []).filter(
+    (comment) =>
+      comment.source === "operator" && comment.createdAt >= launched && comment.createdAt <= ended,
+  );
+}
+
 export function nodeTicketReopen(card: WorkboardCard, now: number): NodeTicketReopen | undefined {
   const worktree = nodeTicketTarget(card)?.worktree;
   const handoff = worktree?.handoff;
