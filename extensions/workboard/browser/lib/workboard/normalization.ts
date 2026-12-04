@@ -18,6 +18,7 @@ import {
   WORKBOARD_NOTIFICATION_KINDS,
   WORKBOARD_PROOF_STATUSES,
   WORKBOARD_START_REQUEST_SOURCES,
+  WORKBOARD_SECURITY_SEVERITIES,
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
   WORKBOARD_DIAGNOSTIC_ACTION_KINDS,
@@ -126,6 +127,17 @@ const automationSchema = sparseObject({
   summary: optionalStringSchema,
   dispatchCount: automationNumberSchema,
   lastDispatchAt: automationNumberSchema,
+  security: sparseObject({
+    key: z.string(),
+    productId: z.number(),
+    scanner: z.string(),
+    rule: z.string(),
+    severity: z.enum(WORKBOARD_SECURITY_SEVERITIES),
+    locationsDigest: z.string(),
+    resolvedAt: optionalNumberSchema,
+  })
+    .optional()
+    .catch(undefined),
 })
   .transform((value) => (Object.keys(value).length ? value : undefined))
   .optional()

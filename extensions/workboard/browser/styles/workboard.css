@@ -3869,6 +3869,7 @@ workboard-inline-text {
 }
 
 .workboard-grilling__note,
+.workboard-security__note,
 .workboard-change__note {
   margin: 4px 0;
   color: var(--muted);
@@ -5773,4 +5774,58 @@ workboard-inline-text {
     width: 16px;
     height: 16px;
   }
+}
+
+.workboard-board-security {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.workboard-board-security--failed,
+.workboard-board-security--error {
+  color: var(--danger);
+}
+
+.workboard-board-security--passed {
+  color: var(--ok);
+}
+
+.workboard-security__finding {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 12px;
+}
+
+.workboard-security__finding dt {
+  color: var(--muted);
+}
+
+.workboard-security__finding dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.workboard-security__observations {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.workboard-security__observations li {
+  display: grid;
+  gap: 2px;
+}
+
+.workboard-security__observations span {
+  color: var(--muted);
+  font-size: 0.74rem;
 }
