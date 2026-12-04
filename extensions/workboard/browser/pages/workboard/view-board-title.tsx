@@ -2,20 +2,23 @@
 import { Show } from "solid-js";
 import { icons } from "../../components/icons.tsx";
 import { WorkboardBoardGlyph } from "../../components/workboard-board-glyph.tsx";
+import { workboardHost } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { openPortalTab } from "../../lib/portal.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
+import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import type { WorkboardBoardSummary } from "../../lib/workboard/types.ts";
+import { BoardChangelog } from "./view-board-changelog.tsx";
 import { BoardInfo, boardHasInfo } from "./view-board-info.tsx";
 import { BoardSecurityBadge } from "./view-card-security.tsx";
 import type { WorkboardProps } from "./view-helpers.tsx";
 
-/** The page title: the board's glyph and name, plus its architecture-map, project-info, and edit buttons. */
+/** The page title: the board's glyph and name, plus its architecture-map, project-info, changelog, and edit buttons. */
 export function BoardTitle(props: {
   board: WorkboardBoardSummary | null | undefined;
   /** The connection: write opens portals and edits, admin (the model-override scope) reveals secrets. */
-  access: Pick<WorkboardProps, "canWrite" | "canModelOverride" | "client"> | undefined;
+  access: Pick<WorkboardProps, "canWrite" | "canModelOverride" | "client" | "host"> | undefined;
   architectureViewerPort: number | null;
   onEdit: (board: WorkboardBoardSummary) => void;
   onError: (message: string) => void;
@@ -29,6 +32,9 @@ export function BoardTitle(props: {
       ? { client, port, boardId: board.id }
       : undefined;
   };
+  // Only project boards keep a changelog. It reads the Gateway, so it mounts while connected.
+  const changelogBoardId = () =>
+    props.access?.client && props.board?.orchestration?.defaultTarget ? props.board.id : undefined;
   return (
     <div class="page-title workboard-page-title">
       <Show when={props.board}>
@@ -75,6 +81,21 @@ export function BoardTitle(props: {
             client={props.access?.client}
             canAdmin={Boolean(props.access?.canModelOverride)}
             onError={props.onError}
+          />
+        )}
+      </Show>
+      <Show when={changelogBoardId()} keyed>
+        {(boardId) => (
+          <BoardChangelog
+            boardId={boardId}
+            client={props.access?.client}
+            canWrite={Boolean(props.access?.canWrite)}
+            onOpenHistory={() => {
+              if (props.access) {
+                getWorkboardState(props.access.host).overviewBoardId = boardId;
+                workboardHost().navigation.openPage({ id: "overview" });
+              }
+            }}
           />
         )}
       </Show>

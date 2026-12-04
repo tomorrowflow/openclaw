@@ -26,6 +26,7 @@ import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
   WorkboardCardStore,
+  WorkboardChangelogStore,
   WorkboardKeyedStore,
   WorkboardSessionPlacementWrite,
   WorkboardSessionsBoardStore,
@@ -63,6 +64,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   protected readonly boardStore: WorkboardKeyedStore<PersistedWorkboardBoard>;
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
   protected readonly attachmentStore: WorkboardKeyedStore<PersistedWorkboardAttachment>;
+  protected readonly changelogStore: WorkboardChangelogStore;
   private readonly sessionsBoardStore: WorkboardSessionsBoardStore;
   /** Installed by the plugin entry; tests without model policy leave it unset. */
   checkTargetModel?: WorkboardTargetModelCheck;
@@ -74,6 +76,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       sessionsBoard: WorkboardSessionsBoardStore;
       subscriptions: WorkboardSubscriptionStore;
       attachments: WorkboardKeyedStore<PersistedWorkboardAttachment>;
+      changelog: WorkboardChangelogStore;
       ready?: Promise<void>;
       close?: () => void | Promise<void>;
       runWithWriteAuthority?: WorkboardWriteAuthority;
@@ -92,6 +95,19 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       ...this.track(stores.attachments, { notifyChanges: false }),
       // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
+    };
+    const changelog = stores.changelog;
+    this.changelogStore = {
+      // An entry is board state the header shows, so its write announces a change.
+      register: (entry) =>
+        this.trackMutation(
+          () => changelog.register(entry),
+          () => true,
+        ),
+      lookup: (id) => this.runOperation(() => changelog.lookup(id)),
+      entries: (boardId, limit) => this.runOperation(() => changelog.entries(boardId, limit)),
+      latestConfirmedHealth: (boardId) =>
+        this.runOperation(() => changelog.latestConfirmedHealth(boardId)),
     };
   }
 

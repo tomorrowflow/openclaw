@@ -21,7 +21,6 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { definedFields } from "../record-fields.js";
 import type {
-  PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
   PersistedWorkboardCard,
   PersistedWorkboardNotificationSubscription,
@@ -33,13 +32,13 @@ import type {
   WorkboardPersistence,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
+import { WorkboardSqliteAttachmentStore } from "./sqlite-store-attachments.js";
+import { WorkboardSqliteChangelogStore } from "./sqlite-store-changelog.js";
 import {
-  blobToBase64,
   jsonValue,
   loadCardChildRows,
   numberValue,
   parseJson,
-  readAttachment,
   readCard,
   readLabels,
   requiredNumber,
@@ -687,68 +686,6 @@ class WorkboardSqliteSubscriptionStore implements SyncStore<WorkboardSubscriptio
   }
 }
 
-function readPersistedAttachment(row: Row): PersistedWorkboardAttachment {
-  return {
-    version: 1,
-    attachment: readAttachment(row),
-    contentBase64: blobToBase64(row.content),
-  };
-}
-
-class WorkboardSqliteAttachmentStore implements SyncStore<
-  WorkboardKeyedStore<PersistedWorkboardAttachment>
-> {
-  private readonly rowsQuery;
-
-  constructor(private readonly db: WorkboardSqlConnection) {
-    this.rowsQuery = getNodeSqliteKysely<{
-      workboard_card_attachments: Row;
-      workboard_attachment_blobs: Row;
-    }>(db)
-      .selectFrom("workboard_card_attachments as a")
-      .innerJoin("workboard_attachment_blobs as b", "b.attachment_id", "a.id")
-      .selectAll("a")
-      .select("b.content");
-  }
-
-  register(_key: string, value: PersistedWorkboardAttachment): void {
-    const attachment = value.attachment;
-    this.db
-      .prepare(
-        `
-          INSERT INTO workboard_attachment_blobs (attachment_id, content)
-          VALUES (?, ?)
-          ON CONFLICT(attachment_id) DO UPDATE SET content = excluded.content
-        `,
-      )
-      .run(attachment.id, Buffer.from(value.contentBase64, "base64"));
-  }
-
-  lookup(key: string): PersistedWorkboardAttachment | undefined {
-    const row = executeSqliteQueryTakeFirstSync(this.db, this.rowsQuery.where("a.id", "=", key));
-    return row ? readPersistedAttachment(row) : undefined;
-  }
-
-  delete(key: string): boolean {
-    const deleted = runSqliteImmediateTransactionSync(this.db, () => {
-      this.db.prepare("DELETE FROM workboard_attachment_blobs WHERE attachment_id = ?").run(key);
-      return this.db.prepare("DELETE FROM workboard_card_attachments WHERE id = ?").run(key);
-    });
-    return deleted.changes > 0;
-  }
-
-  entries(): Array<{ key: string; value: PersistedWorkboardAttachment }> {
-    // Decode each BLOB before advancing so the list never retains a second full raw payload copy.
-    return keyedEntries(
-      iterateSqliteQuerySync(
-        this.db,
-        this.rowsQuery.orderBy("a.created_at", "asc").orderBy("a.id", "asc"),
-      ),
-      readPersistedAttachment,
-    );
-  }
-}
-
 export function createWorkboardSqliteKernel(
   dbPath: string,
   retainClose?: (close: () => void) => void,
@@ -762,6 +699,7 @@ export function createWorkboardSqliteKernel(
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
+    changelog: new WorkboardSqliteChangelogStore(db),
     assertSettled() {
       // Handled operation errors must not leave a dead connection available for reuse.
       assertTransactionUsable(db);

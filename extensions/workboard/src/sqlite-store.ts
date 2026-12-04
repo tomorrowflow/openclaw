@@ -147,6 +147,12 @@ export function createWorkboardSqliteStores(options: {
       delete: bindOperation("attachments.delete", true),
       entries: bindOperation("attachments.entries"),
     },
+    changelog: {
+      register: bindOperation("changelog.register", true),
+      lookup: bindOperation("changelog.lookup"),
+      entries: bindOperation("changelog.entries"),
+      latestConfirmedHealth: bindOperation("changelog.latestConfirmedHealth"),
+    },
     close() {
       sealed = true;
       closing ??= Promise.resolve()

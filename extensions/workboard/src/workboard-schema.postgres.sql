@@ -189,6 +189,24 @@ CREATE TABLE "workboard_cards" (
   PRIMARY KEY ("id")
 );
 
+CREATE TABLE "workboard_changelog_entries" (
+  "id" text COLLATE "C" NOT NULL,
+  "board_id" text COLLATE "C" NOT NULL,
+  "kind" text COLLATE "C" NOT NULL,
+  "window_start" bigint NOT NULL,
+  "window_end" bigint NOT NULL,
+  "created_at" bigint NOT NULL,
+  "narrative" text COLLATE "C" NOT NULL,
+  "proposed_level" text COLLATE "C" NOT NULL,
+  "proposed_reason" text COLLATE "C" NOT NULL,
+  "confirmed_level" text COLLATE "C",
+  "confirmed_reason" text COLLATE "C",
+  "confirmed_at" bigint,
+  "reviewed_at" bigint,
+  "facts_json" text COLLATE "C" NOT NULL,
+  PRIMARY KEY ("id")
+);
+
 CREATE TABLE "workboard_notification_subscriptions" (
   "id" text COLLATE "C" NOT NULL,
   "board_id" text COLLATE "C" NOT NULL,
@@ -292,6 +310,8 @@ CREATE INDEX "workboard_cards_board_status_idx" ON "workboard_cards" (("board_id
 
 CREATE INDEX "workboard_cards_session_idx" ON "workboard_cards" (("session_key") ASC NULLS FIRST, ("run_id") ASC NULLS FIRST);
 
+CREATE INDEX "workboard_changelog_entries_board_idx" ON "workboard_changelog_entries" (("board_id") ASC, ("window_end") ASC);
+
 CREATE INDEX "workboard_review_decisions_card_idx" ON "workboard_review_decisions" (("card_id") ASC, ("ordinal") ASC);
 
 CREATE INDEX "workboard_start_requests_card_idx" ON "workboard_start_requests" (("card_id") ASC, ("closed_at") ASC NULLS FIRST);
@@ -319,6 +339,8 @@ ALTER TABLE "workboard_card_links" ADD FOREIGN KEY ("card_id") REFERENCES "workb
 ALTER TABLE "workboard_card_notifications" ADD FOREIGN KEY ("card_id") REFERENCES "workboard_cards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "workboard_card_proof" ADD FOREIGN KEY ("card_id") REFERENCES "workboard_cards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
+
+ALTER TABLE "workboard_changelog_entries" ADD FOREIGN KEY ("board_id") REFERENCES "workboard_boards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 
 ALTER TABLE "workboard_review_decisions" ADD FOREIGN KEY ("card_id") REFERENCES "workboard_cards" ("id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;
 

@@ -45,7 +45,7 @@ describe("start request rows", () => {
     legacy.run(JSON.stringify({ requestedAt: 50, usageLimitResetsAt: 90 }), limited.id);
     db.exec(
       `DROP TABLE workboard_start_requests;
-         UPDATE workboard_schema_migrations SET id = 'schema-4' WHERE id = 'schema-6';`,
+         UPDATE workboard_schema_migrations SET id = 'schema-4' WHERE id = 'schema-7';`,
     );
     db.close();
 
@@ -79,7 +79,7 @@ describe("start request rows", () => {
           .get("%startRequest%"),
       ).toEqual({ n: 0 });
       expect(
-        stored.prepare("SELECT id FROM workboard_schema_migrations WHERE id = 'schema-6'").all(),
+        stored.prepare("SELECT id FROM workboard_schema_migrations WHERE id = 'schema-7'").all(),
       ).toHaveLength(1);
     } finally {
       stored.close();

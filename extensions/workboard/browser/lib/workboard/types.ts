@@ -128,6 +128,8 @@ export type WorkboardUiState = {
   detailCardId: string | null;
   /** A card another page asked to open; the board page opens it once its card list has it. */
   revealCardId: string | null;
+  /** The board the Overview page is filtered to; null shows every board. */
+  overviewBoardId: string | null;
   detailTab:
     | "overview"
     | "grilling"

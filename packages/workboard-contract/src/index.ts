@@ -19,6 +19,7 @@ import type {
 } from "./verification.js";
 
 export * from "./card-vocabulary.js";
+export * from "./changelog.js";
 export * from "./node-files.js";
 export type * from "./node-rounds.js";
 export * from "./start-request.js";

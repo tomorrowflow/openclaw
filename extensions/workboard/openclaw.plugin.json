@@ -108,6 +108,7 @@
       "workboard_sessions_board_update",
       "workboard_sessions_board_move",
       "workboard_stats",
+      "workboard_changelog",
       "workboard_runs",
       "workboard_specify",
       "workboard_decompose",
@@ -190,6 +191,9 @@
       "optional": true
     },
     "workboard_stats": {
+      "optional": true
+    },
+    "workboard_changelog": {
       "optional": true
     },
     "workboard_runs": {

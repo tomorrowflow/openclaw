@@ -55,6 +55,12 @@ export function createSqliteWorkerBackend(
     "attachments.lookup": kernel.attachments.lookup.bind(kernel.attachments),
     "attachments.delete": kernel.attachments.delete.bind(kernel.attachments),
     "attachments.entries": kernel.attachments.entries.bind(kernel.attachments),
+    "changelog.register": kernel.changelog.register.bind(kernel.changelog),
+    "changelog.lookup": kernel.changelog.lookup.bind(kernel.changelog),
+    "changelog.entries": kernel.changelog.entries.bind(kernel.changelog),
+    "changelog.latestConfirmedHealth": kernel.changelog.latestConfirmedHealth.bind(
+      kernel.changelog,
+    ),
   };
   function execute<K extends keyof WorkboardSqliteOperations>(
     command: SqliteWorkerCommand<Pick<WorkboardSqliteOperations, K>>,
@@ -79,6 +85,9 @@ export function createSqliteWorkerBackend(
           "subscriptions.entries",
           "attachments.lookup",
           "attachments.entries",
+          "changelog.lookup",
+          "changelog.entries",
+          "changelog.latestConfirmedHealth",
         ].includes(command.type);
         const value = !readOnly
           ? runEngineWorkerWrite(

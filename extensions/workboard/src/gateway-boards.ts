@@ -1,11 +1,30 @@
 import { readStringParam } from "openclaw/plugin-sdk/core";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { resolveDefaultSecretProviderAlias } from "openclaw/plugin-sdk/secret-provider-alias";
+import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
+import {
+  changelogHealthLevelSchema,
+  changelogHealthReasonSchema,
+  changelogNarrativeSchema,
+} from "./changelog.js";
 import { normalizeBoardIdRequired } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
 
 type Request = Parameters<Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>[0];
+
+const changelogListParamsSchema = z.object({
+  boardId: z.string().trim().min(1),
+  limit: z.number().int().min(1).max(500).optional(),
+});
+const changelogUpdateParamsSchema = z.object({
+  id: z.string().trim().min(1),
+  narrative: changelogNarrativeSchema.optional(),
+  reviewed: z.literal(true).optional(),
+  confirmHealth: z
+    .object({ level: changelogHealthLevelSchema, reason: changelogHealthReasonSchema.optional() })
+    .optional(),
+});
 
 /**
  * The board methods. `hasAdmin` reads the caller's operator.admin; `authorizeUpsert`
@@ -34,6 +53,13 @@ export function registerWorkboardBoardMethods(options: {
   register("workboard.boards.delete", "operator.write", ({ params: input }) =>
     store.deleteBoard(input.id),
   );
+  register("workboard.changelog.list", "operator.read", ({ params: input }) =>
+    store.changelog(changelogListParamsSchema.parse(input)),
+  );
+  register("workboard.changelog.update", "operator.write", async ({ params: input }) => {
+    const { id, ...patch } = changelogUpdateParamsSchema.parse(input);
+    return { entry: await store.updateChangelogEntry(id, patch) };
+  });
   // Resolves only a name the board lists, with the Gateway's secret providers. The value goes
   // to the caller alone; the log line names the board, the secret, and the connection.
   register("workboard.boards.revealSecret", "operator.admin", async (request) => {
