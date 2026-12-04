@@ -3,6 +3,7 @@ import {
   billingSource,
   messageRows,
   failoverSignalRows,
+  patternsSource,
   reason,
   retrySource,
 } from "./failover-classification.corpus.test-support.js";
@@ -43,6 +44,23 @@ export const rateLimitOverloadCases = [
     {
       id: "claude-session-limit",
       message: "You've hit your session limit · resets 2:20am (Europe/Berlin)",
+    },
+  ]),
+  ...messageRows(patternsSource, reason("rate_limit"), [
+    {
+      id: "patterns-claude-cli-session-limit",
+      provider: "claude-cli",
+      message: "You've hit your session limit · resets 2:50pm (America/New_York)",
+    },
+    {
+      id: "patterns-claude-cli-plain-limit",
+      provider: "claude-cli",
+      message: "You've hit your limit · resets 5pm (Europe/Berlin)",
+    },
+    {
+      id: "patterns-claude-cli-five-hour-limit",
+      provider: "claude-cli",
+      message: "You've hit your 5-hour limit · resets 3pm (UTC)",
     },
   ]),
   {

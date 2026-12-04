@@ -63,6 +63,7 @@ esac
 source ${JSON.stringify(verifyPath)}
 ${functions}
 quiet_npm() { printf '%s\\n' "$FAKE_NPM_ROOT"; }
+global_package_root() { printf '%s/%s\\n' "$FAKE_NPM_ROOT" "$PACKAGE_NAME"; }
 run_with_heartbeat() { shift; "$@"; }
 print_install_audit() { :; }
 run_update_candidate "$BASELINE" applied --no-restart
@@ -126,6 +127,64 @@ posixIt.each(
   const result = runFixture({ ...novemberPair, ...fixture });
   expect(result.status).not.toBe(0);
   expect(result.stderr).not.toContain("fresh PATH and global install verified");
+});
+const stablePatchPair: Fixture = {
+  baseline: "2026.11.11",
+  beforeVersion: "2026.11.11",
+  expectVersion: "2026.11.12",
+  afterVersion: "2026.11.12",
+  manifestVersion: "2026.11.12",
+  freshVersion: "2026.11.12",
+  updateWarning: warning("2026.11.12", "2026.11.11"),
+};
+posixIt(
+  "accepts the exact old-process warning after a verified 2026.11.11 to 2026.11.12 update",
+  () => {
+    const result = runFixture(stablePatchPair);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("fresh PATH and global install verified as 2026.11.12");
+  },
+);
+posixIt.each(
+  Object.entries({
+    "a matching-version foreign PATH executable": { foreignPath: true },
+    "a duplicate old-process warning": {
+      updateWarning: [stablePatchPair.updateWarning, stablePatchPair.updateWarning].join("\n"),
+    },
+    "a fresh-process warning": { freshWarning: warning("2026.11.13", "2026.11.12") },
+    "a nonzero updater exit": { updateExit: 7 },
+    "an unverified later target": {
+      expectVersion: "2026.11.13",
+      afterVersion: "2026.11.13",
+      manifestVersion: "2026.11.13",
+      freshVersion: "2026.11.13",
+      updateWarning: warning("2026.11.13", "2026.11.11"),
+    },
+  } satisfies Record<string, Fixture>),
+)("rejects the 2026.11.11 updater warning with %s", (_name, fixture) => {
+  const result = runFixture({ ...stablePatchPair, ...fixture });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).not.toContain("fresh PATH and global install verified");
+});
+posixIt.each([
+  ["2026.11.13", true],
+  ["2026.11.14", false],
+] as const)("checks the exact 2026.11.12 updater warning for target %s", (target, accepted) => {
+  const result = runFixture({
+    baseline: "2026.11.12",
+    beforeVersion: "2026.11.12",
+    expectVersion: target,
+    afterVersion: target,
+    manifestVersion: target,
+    freshVersion: target,
+    updateWarning: warning(target, "2026.11.12"),
+  });
+  expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
+  expect(result.stderr).toContain(
+    accepted
+      ? "fresh PATH and global install verified as 2026.11.13"
+      : "ERROR: openclaw update emitted a self-update version-skew warning",
+  );
 });
 const negatives: Record<string, Fixture> = {
   "stale PATH executable": { freshVersion: "2026.9.4" },
