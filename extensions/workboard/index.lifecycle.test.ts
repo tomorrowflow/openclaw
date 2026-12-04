@@ -7,6 +7,7 @@ import { assert, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "./api.js";
 import plugin from "./index.js";
 import { registerWorkboardGatewayMethods } from "./runtime-api.js";
+import { importNodeRound } from "./src/node-ticket.test-support.js";
 import { WorkboardStore } from "./src/store.js";
 import { createGatewayMethodCapture } from "./src/test/gateway-method-capture.js";
 import {
@@ -208,3 +209,45 @@ it.each(["internal", "injected"] as const)(
       expect((await reopened.listBoards()).boards).toContainEqual(expect.objectContaining(board));
     }),
 );
+
+it("records the model that ran a verdict's session when its turn ends", () =>
+  withStateDirEnv("workboard-verdict-model-", async () => {
+    await using store = openStore();
+    using _ = vi.spyOn(WorkboardStore, "openSqlite").mockReturnValueOnce(store);
+    await using generation = registerGeneration();
+    const card = await importNodeRound(store);
+    const sessionKey = "agent:dev:cron:review:run:1";
+    await store.addComment(
+      card.id,
+      { body: "Verdict: accept" },
+      undefined,
+      "agent:dev",
+      sessionKey,
+    );
+    await store.addComment(
+      card.id,
+      { body: "Verdict: rework: the flag is wrong" },
+      undefined,
+      "agent:dev",
+      "agent:dev:cron:review:run:2",
+    );
+
+    await generation.agentEnd(
+      { messages: [], success: true },
+      { sessionKey, modelProviderId: "mistral", modelId: "mistral-large-latest" },
+    );
+    // A turn end that names no model forgets the session, so a later one stamps nothing.
+    const unnamed = "agent:dev:cron:review:run:2";
+    await generation.agentEnd({ messages: [], success: true }, { sessionKey: unnamed });
+    await generation.agentEnd(
+      { messages: [], success: true },
+      { sessionKey: unnamed, modelProviderId: "openai", modelId: "gpt-6.2-sol" },
+    );
+
+    expect(
+      (await store.get(card.id))?.reviewDecisions?.filter((row) => row.kind === "verdict"),
+    ).toEqual([
+      expect.objectContaining({ sessionKey, model: "mistral/mistral-large-latest" }),
+      expect.not.objectContaining({ model: expect.anything() }),
+    ]);
+  }));

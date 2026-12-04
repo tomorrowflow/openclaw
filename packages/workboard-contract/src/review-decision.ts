@@ -24,12 +24,15 @@ type ReviewDecisionBase = {
 /**
  * One decision on a node ticket's review round, a row of the store's review
  * decision table read onto the card, oldest first. A row is written when the
- * decision is made and is not rewritten by a later one:
+ * decision is made and is not rewritten by a later one, except a verdict's
+ * `model`:
  *
  * - `verification` and `cross_verification`: the board's verifier finished;
  *   `decidedAt` is when. `visual` pairs its visual read with the operator's
  *   visual check, once the operator recorded one.
  * - `verdict`: an agent posted `Verdict: accept|rework` on the imported round.
+ *   `model` is the `provider/model` that ran the posting session's turn,
+ *   filled in when that turn ends; absent when the turn's end was never seen.
  * - `operator_decision`: the move that decided the imported round, to done
  *   (`accept`) or back to todo (`rework`). The operator makes it, or the agent
  *   named in `actor` at rung b or c, whose `rework` is its own rework verdict.
@@ -46,7 +49,7 @@ export type WorkboardReviewDecision =
       startedAt?: number;
       visual?: { verifier: WorkboardNodeVisualRead["verdict"]; operator: WorkboardVisualVerdict };
     })
-  | (ReviewDecisionBase & { kind: "verdict"; outcome: "accept" | "rework" })
+  | (ReviewDecisionBase & { kind: "verdict"; outcome: "accept" | "rework"; model?: string })
   | (ReviewDecisionBase & {
       kind: "operator_decision";
       outcome: "accept" | "rework";

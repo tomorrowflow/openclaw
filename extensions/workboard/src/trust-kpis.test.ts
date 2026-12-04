@@ -253,14 +253,17 @@ describe("projectWorkboardTrust", () => {
           ...published(at),
           rework: reworked,
           reviews: [
-            { round: 0, verdict: "accept" },
-            { round: 1, verdict: "accept" },
+            { round: 0, verdict: "accept", verdictModel: "openai/gpt-6.2-sol" },
+            { round: 1, verdict: "accept", verdictModel: "mistral/mistral-large-latest" },
           ],
         },
       }),
       ticket("agreed", {
         createdAt: MONDAY,
-        worktree: { ...published(at), reviews: [{ round: 0, verdict: "accept" }] },
+        worktree: {
+          ...published(at),
+          reviews: [{ round: 0, verdict: "accept", verdictModel: "openai/gpt-6.2-sol" }],
+        },
       }),
       ticket("late", {
         createdAt: MONDAY,
@@ -268,13 +271,19 @@ describe("projectWorkboardTrust", () => {
       }),
     ];
 
-    expect(projectWorkboardTrust(cards, "app", MONDAY).total).toMatchObject({
+    const trust = projectWorkboardTrust(cards, "app", MONDAY);
+    expect(trust.total).toMatchObject({
       verdictRounds: 3,
       verdictAgreedRounds: 2,
       verdictCards: 2,
       verdictAgreedCards: 1,
       verdictMissed: 1,
     });
+    // A fallback model's verdicts are counted apart from the main model's.
+    expect(trust.verdictModels).toEqual([
+      { model: "openai/gpt-6.2-sol", rounds: 2, agreed: 1 },
+      { model: "mistral/mistral-large-latest", rounds: 1, agreed: 1 },
+    ]);
   });
 
   it("leaves rework rounds that added no commit besides merges out of rework and disagreement, reworking only the round before a counted one", () => {

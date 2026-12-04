@@ -346,6 +346,29 @@ function trustWeek(tickets: readonly TicketFacts[], start: number): WorkboardTru
   };
 }
 
+function countVerdictModels(
+  tickets: readonly TicketFacts[],
+): WorkboardTrustResult["verdictModels"] {
+  const byModel = new Map<string | undefined, { rounds: number; agreed: number }>();
+  for (const ticket of tickets) {
+    for (const review of ticket.reviews) {
+      // The same rounds as verdictRounds: operator-decided, with a verdict.
+      if (review.decidedBy !== undefined || review.verdict === "missed") {
+        continue;
+      }
+      const entry = byModel.get(review.verdictModel) ?? { rounds: 0, agreed: 0 };
+      entry.rounds += 1;
+      entry.agreed += verdictAgrees(ticket, review) ? 1 : 0;
+      byModel.set(review.verdictModel, entry);
+    }
+  }
+  return [...byModel]
+    .map(([model, { rounds, agreed }]) =>
+      model === undefined ? { rounds, agreed } : { model, rounds, agreed },
+    )
+    .toSorted((a, b) => b.rounds - a.rounds);
+}
+
 /** The current week of the trust KPIs alone, for a projection that shows only it. */
 export function projectWorkboardTrustWeek(
   cards: readonly WorkboardCard[],
@@ -408,5 +431,6 @@ export function projectWorkboardTrust(
       })
       .toSorted((a, b) => a.taskClass.localeCompare(b.taskClass)),
     weeks,
+    verdictModels: countVerdictModels(tickets),
   };
 }

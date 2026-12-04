@@ -285,6 +285,19 @@ export default definePluginEntry({
     );
     api.on("agent_end", async (event, context) => {
       await lifecycleSync.onAgentEnd(event, context);
+      if (context.sessionKey) {
+        // A runtime that names no model (the Claude CLI) leaves its verdicts without one.
+        await store
+          .recordVerdictModel(
+            context.sessionKey,
+            context.modelProviderId && context.modelId
+              ? `${context.modelProviderId}/${context.modelId}`
+              : undefined,
+          )
+          .catch((error: unknown) =>
+            api.logger.warn(`workboard: recording a verdict's model failed: ${String(error)}`),
+          );
+      }
       // Bundling and fetching outlast the agent_end hook budget; the sweep
       // resumes the handoff if the scheduled run dies with the Gateway.
       lifecycleSync.scheduleNodeHandoffs();

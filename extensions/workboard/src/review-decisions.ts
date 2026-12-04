@@ -31,6 +31,7 @@ type VerificationDecision = Extract<
   { kind: "verification" | "cross_verification" }
 >;
 type MoveDecision = Extract<WorkboardReviewDecision, { kind: "operator_decision" }>;
+type VerdictDecision = Extract<WorkboardReviewDecision, { kind: "verdict" }>;
 type DoneVerification = Extract<WorkboardNodeVerification, { phase: "done" }>;
 type ImportedHandoff = Extract<WorkboardNodeHandoff, { phase: "imported" }>;
 type CardDecisions = Pick<WorkboardCard, "reviewDecisions">;
@@ -68,6 +69,8 @@ export type PublishedReviewRound = {
   readAt?: number;
   verdictAt?: number;
   verdictSessionKey?: string;
+  /** The model that ran the newest verdict's session, when its turn's end was seen. */
+  verdictModel?: string;
   crossVerification?: PublishedVerification;
   /** `visual` is set only when the operator recorded a visual check on the round. */
   verification?: PublishedVerification & {
@@ -122,6 +125,7 @@ export function publishedReviewRounds(card: CardDecisions | undefined): Publishe
         readAt: row.readAt,
         verdictAt: verdicts[0]?.decidedAt,
         verdictSessionKey: verdicts.at(-1)?.sessionKey,
+        verdictModel: verdicts.at(-1)?.model,
         crossVerification: verification("cross_verification"),
         verification: verification("verification"),
         rung: row.rung,
@@ -192,6 +196,7 @@ export function publishedRoundDecisions(
               : ("agent:unknown" as const),
             sessionKey: entry.verdictSessionKey,
             decidedAt: entry.verdictAt,
+            model: entry.verdictModel,
           },
         ]),
     {
@@ -271,6 +276,23 @@ export function withVerdictDecision(
     commentId: comment.id,
     decidedAt: comment.createdAt,
   });
+}
+
+/**
+ * The card's rows with `model` on the session's newest verdict without one;
+ * undefined when there is none.
+ */
+export function withVerdictModel(
+  card: CardDecisions,
+  sessionKey: string,
+  model: string,
+): WorkboardReviewDecision[] | undefined {
+  return withLastReplaced(
+    card,
+    (row): row is VerdictDecision =>
+      row.kind === "verdict" && row.sessionKey === sessionKey && row.model === undefined,
+    (row) => ({ ...row, model }),
+  );
 }
 
 /** The agent a session key names; a verification that never got a session is the verifier's. */
