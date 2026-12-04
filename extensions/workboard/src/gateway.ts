@@ -57,7 +57,7 @@ class WorkboardUploadsDisabledError extends Error {
   }
 }
 
-function respondError(respond: GatewayRespond, error: unknown) {
+export function respondError(respond: GatewayRespond, error: unknown) {
   if (error instanceof WorkboardUploadsDisabledError) {
     respond(
       false,

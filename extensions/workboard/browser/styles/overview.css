@@ -150,3 +150,8 @@
     padding-inline: 12px;
   }
 }
+
+.workboard-overview__security--failed .workboard-overview__tag,
+.workboard-overview__security--error .workboard-overview__tag {
+  color: var(--danger);
+}

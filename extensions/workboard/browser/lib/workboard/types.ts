@@ -137,6 +137,7 @@ export type WorkboardUiState = {
     | "prototype"
     | "flows"
     | "preview"
+    | "security"
     | "session"
     | "details";
   detailCommentBody: string;

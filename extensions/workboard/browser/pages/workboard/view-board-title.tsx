@@ -8,6 +8,7 @@ import { openPortalTab } from "../../lib/portal.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import type { WorkboardBoardSummary } from "../../lib/workboard/types.ts";
 import { BoardInfo, boardHasInfo } from "./view-board-info.tsx";
+import { BoardSecurityBadge } from "./view-card-security.tsx";
 import type { WorkboardProps } from "./view-helpers.tsx";
 
 /** The page title: the board's glyph and name, plus its architecture-map, project-info, and edit buttons. */
@@ -40,6 +41,13 @@ export function BoardTitle(props: {
             ? t("workboard.allBoards")
             : "Workboard"}
       </span>
+      <Show when={props.board?.kind === "sessions" ? undefined : props.board}>
+        {(board) => (
+          <Show when={props.access?.client}>
+            {(client) => <BoardSecurityBadge client={client()} board={board()} />}
+          </Show>
+        )}
+      </Show>
       <Show when={architecture()}>
         {(target) => (
           <button

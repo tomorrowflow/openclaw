@@ -45,6 +45,7 @@ import {
 import { CardDiscardDialog } from "./view-card-modal.tsx";
 import { CardModelControl } from "./view-card-model.tsx";
 import { NodeRounds } from "./view-card-rounds.tsx";
+import { SecurityPanel } from "./view-card-security.tsx";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import {
   formatLifecycle,
@@ -271,6 +272,9 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
         : []),
       ...(card().preview
         ? [{ id: "preview", label: t("workboard.detailTabPreview") } as const]
+        : []),
+      ...(props.client && card().metadata?.automation?.security
+        ? [{ id: "security", label: t("workboard.detailTabSecurity") } as const]
         : []),
       ...(action().sessionTarget
         ? [{ id: "session", label: t("workboard.detailTabSession") } as const]
@@ -630,6 +634,15 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                 </section>
               </section>
               <NodeTicketTabPanels workboard={props} card={card()} activeTab={activeTab()} />
+              <Show when={card().metadata?.automation?.security ? props.client : undefined}>
+                {(client) => (
+                  <SecurityPanel
+                    client={client()}
+                    card={card()}
+                    active={activeTab() === "security"}
+                  />
+                )}
+              </Show>
               <TechnicalDetails
                 data={technical()}
                 active={state().detailTab === "details"}

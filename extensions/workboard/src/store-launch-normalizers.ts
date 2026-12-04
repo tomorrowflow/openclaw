@@ -1,4 +1,9 @@
-import type { WorkboardLaunchState, WorkboardProbe } from "@openclaw/workboard-contract";
+import {
+  isWorkboardSecuritySeverity,
+  type WorkboardLaunchState,
+  type WorkboardProbe,
+  type WorkboardSecurityFinding,
+} from "@openclaw/workboard-contract";
 import {
   isRecord,
   normalizeBoundedOptionalString,
@@ -64,4 +69,37 @@ export function normalizeLaunchState(value: unknown): WorkboardLaunchState | und
       : { phase: "failed", ...identity, failedAt, reason };
   }
   return undefined;
+}
+
+export function normalizeSecurityFinding(
+  record: Record<string, unknown>,
+  fallback: WorkboardSecurityFinding | undefined,
+): WorkboardSecurityFinding | undefined {
+  if (!Object.hasOwn(record, "security")) {
+    return fallback;
+  }
+  const value = record.security;
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { key, productId, scanner, rule, severity, locationsDigest, resolvedAt } = value;
+  if (
+    typeof key !== "string" ||
+    typeof productId !== "number" ||
+    typeof scanner !== "string" ||
+    typeof rule !== "string" ||
+    !isWorkboardSecuritySeverity(severity) ||
+    typeof locationsDigest !== "string"
+  ) {
+    throw new Error("security finding is malformed.");
+  }
+  return {
+    key,
+    productId,
+    scanner,
+    rule,
+    severity,
+    locationsDigest,
+    ...(typeof resolvedAt === "number" ? { resolvedAt } : {}),
+  };
 }

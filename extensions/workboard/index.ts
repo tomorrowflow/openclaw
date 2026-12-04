@@ -22,6 +22,11 @@ import {
   syncWorkboardSubagentEnded,
 } from "./src/lifecycle-sync.js";
 import { createNodeTicketHandoffs } from "./src/node-ticket-handoff.js";
+import { parseSecObserveConfig } from "./src/secobserve.js";
+import {
+  createWorkboardSecurityService,
+  registerWorkboardSecurityMethods,
+} from "./src/security-service.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./src/store-lifecycle.js";
@@ -225,6 +230,11 @@ export default definePluginEntry({
     });
     resourceServices.push(feed);
     const health = createWorkboardHealthService({ store, runtime: api.runtime, feed });
+    const security = createWorkboardSecurityService({
+      store,
+      config: parseSecObserveConfig(api.pluginConfig),
+      token: () => getPreparedPluginSecretInput("workboard", "security.secobserve.token").value,
+    });
     api.session.controls.registerControlUiDescriptor({
       surface: "tab",
       id: "workboard",
@@ -254,6 +264,7 @@ export default definePluginEntry({
       onOperatorComment: automationNudge.nudge,
       health,
     });
+    registerWorkboardSecurityMethods({ api, store, security });
     registerWorkboardCommand({ api, store });
     for (const service of [
       changeEvents,
@@ -262,6 +273,7 @@ export default definePluginEntry({
       lifecycleSync,
       feed,
       health,
+      security,
     ]) {
       api.registerService(service);
     }
