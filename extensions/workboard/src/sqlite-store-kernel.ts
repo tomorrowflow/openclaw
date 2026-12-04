@@ -33,6 +33,7 @@ import type {
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
 import { WorkboardSqliteAttachmentStore } from "./sqlite-store-attachments.js";
+import { WorkboardSqliteChangelogStore } from "./sqlite-store-changelog.js";
 import {
   jsonValue,
   loadCardChildRows,
@@ -698,6 +699,7 @@ export function createWorkboardSqliteKernel(
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
+    changelog: new WorkboardSqliteChangelogStore(db),
     assertSettled() {
       // Handled operation errors must not leave a dead connection available for reuse.
       assertTransactionUsable(db);

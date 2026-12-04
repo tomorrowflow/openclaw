@@ -285,7 +285,7 @@ sqliteOnly(
     );
     db.exec(
       `DROP TABLE workboard_review_decisions;
-         UPDATE workboard_schema_migrations SET id = 'schema-5' WHERE id = 'schema-6';`,
+         UPDATE workboard_schema_migrations SET id = 'schema-5' WHERE id = 'schema-7';`,
     );
     db.close();
 
@@ -349,7 +349,7 @@ sqliteOnly(
           .get('%"reviews"%'),
       ).toEqual({ n: 0 });
       expect(
-        stored.prepare("SELECT id FROM workboard_schema_migrations WHERE id = 'schema-6'").all(),
+        stored.prepare("SELECT id FROM workboard_schema_migrations WHERE id = 'schema-7'").all(),
       ).toHaveLength(1);
     } finally {
       stored.close();

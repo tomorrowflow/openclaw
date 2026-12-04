@@ -18,7 +18,6 @@ import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { verdictCommentPatch } from "./review-decisions.js";
 import { sessionCaptureCardId } from "./session-capture-id.js";
 import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-automation.js";
-import { WorkboardBoardStore } from "./store-boards.js";
 import {
   assertCanMutateClaimedCard,
   cardBoardId,
@@ -31,6 +30,7 @@ import {
   appendEvent,
 } from "./store-card-helpers.js";
 import { newCardIdentity, updatedCardIdentity } from "./store-card-number.js";
+import { WorkboardBoardChangelogStore } from "./store-changelog.js";
 import {
   MAX_CARD_COMMENTS,
   MAX_CARD_WORKER_LOGS,
@@ -73,7 +73,7 @@ import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./sto
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeBoundedString, normalizeRunId } from "./store-value-normalizers.js";
 
-export class WorkboardCoreStore extends WorkboardBoardStore {
+export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
   private lastNotificationSequence = 0;
 
   async compensateWorkspaceMutation(before: WorkboardCard, after: WorkboardCard): Promise<void> {

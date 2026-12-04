@@ -59,5 +59,11 @@ export function createKernelStores(
     },
     subscriptions: asyncKeyedStore(kernel.subscriptions),
     attachments: asyncKeyedStore(kernel.attachments),
+    changelog: {
+      register: async (entry) => kernel.changelog.register(entry),
+      lookup: async (id) => kernel.changelog.lookup(id),
+      entries: async (boardId, limit) => kernel.changelog.entries(boardId, limit),
+      latestConfirmedHealth: async (boardId) => kernel.changelog.latestConfirmedHealth(boardId),
+    },
   };
 }

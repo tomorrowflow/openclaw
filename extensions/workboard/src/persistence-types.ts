@@ -3,6 +3,8 @@ import type {
   WorkboardBoardMetadata,
   WorkboardCard,
   WorkboardCardCursor,
+  WorkboardChangelogConfirmedHealth,
+  WorkboardChangelogEntry,
   WorkboardNotificationSubscription,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
@@ -67,6 +69,15 @@ export type WorkboardSessionsBoardStore = {
     placement: WorkboardSessionPlacementWrite,
     expectedSpec: WorkboardSessionsBoardSpec,
   ): Promise<boolean>;
+};
+
+export type WorkboardChangelogStore = {
+  /** Writes a new entry, or an existing one with the operator's edit. */
+  register(entry: WorkboardChangelogEntry): Promise<void>;
+  lookup(id: string): Promise<WorkboardChangelogEntry | undefined>;
+  /** A board's entries, newest window first. */
+  entries(boardId: string, limit: number): Promise<WorkboardChangelogEntry[]>;
+  latestConfirmedHealth(boardId: string): Promise<WorkboardChangelogConfirmedHealth | undefined>;
 };
 
 export type WorkboardSubscriptionStore = Omit<
@@ -152,4 +163,5 @@ export type WorkboardPersistence = {
   sessionsBoard: WorkboardSessionsBoardStore;
   subscriptions: WorkboardSubscriptionStore;
   attachments: WorkboardKeyedStore<PersistedWorkboardAttachment>;
+  changelog: WorkboardChangelogStore;
 };

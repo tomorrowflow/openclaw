@@ -1,0 +1,214 @@
+// Workboard tests cover a project board's changelog: the facts an entry snapshots, its freshness, and the operator's edits.
+import type { WorkboardCard } from "@openclaw/workboard-contract";
+import { describe, expect, it } from "vitest";
+import { changelogFreshness, projectChangelogFacts } from "./changelog.js";
+import { NODE_TARGET, publishedRounds } from "./node-ticket.test-support.js";
+import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+
+const DAY = 24 * 60 * 60_000;
+const NOW = Date.parse("2026-12-04T12:00:00Z");
+const PR = "https://github.com/acme/app/pull/7";
+
+function mergedTicket(mergedAt: number): WorkboardCard {
+  return {
+    id: "card-7",
+    title: "Retry uploads",
+    status: "done",
+    priority: "normal",
+    labels: ["class:server-fix"],
+    position: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    completedAt: mergedAt - DAY,
+    metadata: {
+      automation: {
+        target: {
+          ...NODE_TARGET,
+          worktree: {
+            path: "/wt/7",
+            branch: "factory/7",
+            baseCommit: "a",
+            rework: { round: 1, pullRequestUrl: PR, acceptedAt: 0, outsideCommits: 0 },
+            rounds: [
+              { round: 0, decisions: [{ phase: "design", decision: "Poll first" }] },
+              {
+                round: 1,
+                decisions: [{ phase: "design", decision: "Back off exponentially" }],
+                changes: {
+                  from: "a",
+                  to: "b",
+                  files: [],
+                  totals: { files: 3, added: 40, deleted: 12 },
+                },
+              },
+            ],
+            handoff: {
+              phase: "published",
+              headCommit: "h",
+              importedAt: 0,
+              publishedAt: 0,
+              pullRequestUrl: PR,
+              pullRequest: { state: "merged", checkedAt: mergedAt, mergedAt, mergeCommit: "m" },
+            },
+          },
+        },
+      },
+    },
+    // The operator sent round 0 back despite the advisory accept; an agent accepted round 1.
+    reviewDecisions: publishedRounds(
+      [
+        { round: 0, verdict: "accept", publishedAt: mergedAt - 2 * DAY },
+        { round: 1, verdict: "accept", decidedBy: "agent", publishedAt: mergedAt - DAY },
+      ],
+      1,
+    ),
+  };
+}
+
+describe("changelog facts", () => {
+  it("snapshots what moved inside the window and nothing outside it", () => {
+    const mergedAt = NOW - DAY;
+    const card = mergedTicket(mergedAt);
+    const cards: WorkboardCard[] = [
+      card,
+      {
+        ...card,
+        id: "probe",
+        metadata: {
+          automation: {
+            ...card.metadata?.automation,
+            probe: { of: "card-7", arm: "baseline", createdAt: 0 },
+          },
+        },
+      },
+    ];
+    const classRungs = {
+      "server-fix": { rung: "b" as const, since: NOW - 2 * DAY },
+      docs: { rung: "c" as const, since: NOW - 30 * DAY },
+    };
+
+    const facts = projectChangelogFacts(cards, classRungs, { start: NOW - 4 * DAY, end: NOW });
+
+    expect(facts).toEqual({
+      cards: [
+        {
+          cardId: "card-7",
+          title: "Retry uploads",
+          pullRequestUrl: PR,
+          mergedAt,
+          completedAt: mergedAt - DAY,
+          changes: { files: 3, added: 40, deleted: 12 },
+          finalVerdict: { verdict: "accept", decidedBy: "agent" },
+          reworkRounds: 1,
+          decisions: ["Back off exponentially"],
+        },
+      ],
+      reworks: [{ cardId: "card-7", title: "Retry uploads", at: mergedAt - 2 * DAY }],
+      rungChanges: [{ taskClass: "server-fix", rung: "b", since: NOW - 2 * DAY }],
+    });
+    // The window is open at its start: a merge exactly at the last entry's end belongs to that entry.
+    expect(projectChangelogFacts(cards, classRungs, { start: mergedAt, end: NOW }).cards).toEqual(
+      [],
+    );
+  });
+});
+
+describe("changelog freshness", () => {
+  it.each([
+    ["no entry", {}, "none"],
+    ["nothing moved since an old entry", { windowEnd: NOW - 30 * DAY }, "fresh"],
+    [
+      "movement before the entry's end",
+      { windowEnd: NOW - 30 * DAY, lastMovedAt: NOW - 31 * DAY },
+      "fresh",
+    ],
+    ["movement after a recent entry", { windowEnd: NOW - DAY, lastMovedAt: NOW }, "fresh"],
+    ["movement after a 3 day old entry", { windowEnd: NOW - 3 * DAY, lastMovedAt: NOW }, "stale"],
+    [
+      "work since a confirmation older than 7 days",
+      { windowEnd: NOW - DAY, confirmedAt: NOW - 8 * DAY, lastMovedAt: NOW - 2 * DAY },
+      "very_stale",
+    ],
+    [
+      "an old confirmation with no work since",
+      { windowEnd: NOW - 8 * DAY, confirmedAt: NOW - 8 * DAY, lastMovedAt: NOW - 9 * DAY },
+      "fresh",
+    ],
+  ] as const)("%s reads %s", (_name, input, expected) => {
+    expect(changelogFreshness({ now: NOW, ...input })).toBe(expected);
+  });
+});
+
+describe("changelog store", () => {
+  async function projectBoard() {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({ id: "app", orchestration: { defaultTarget: NODE_TARGET } });
+    return store;
+  }
+  const health = { level: "on_track", reason: "Nothing blocks the release." } as const;
+
+  it("writes a baseline, then period entries that hold only their window's facts", async () => {
+    const store = await projectBoard();
+    await store.create({ title: "Before", boardId: "app", status: "done", completedAt: NOW });
+
+    const baseline = await store.writeChangelogEntry(
+      { boardId: "app", narrative: "Where the board stands.", proposedHealth: health },
+      NOW + 1,
+    );
+    expect(baseline).toMatchObject({
+      kind: "baseline",
+      windowEnd: NOW + 1,
+      facts: { cards: [], reworks: [], rungChanges: [] },
+    });
+    await expect(
+      store.writeChangelogEntry(
+        { boardId: "app", narrative: "Again.", proposedHealth: health },
+        NOW + 2,
+      ),
+    ).rejects.toThrow("Nothing moved on board app");
+
+    await store.create({ title: "After", boardId: "app", status: "done", completedAt: NOW + DAY });
+    expect(await store.prepareChangelogEntry("app", NOW + 2 * DAY)).toMatchObject({
+      needsBaseline: false,
+      lastEntry: { id: baseline.id },
+      window: { start: NOW + 1, end: NOW + 2 * DAY },
+      facts: { cards: [{ title: "After" }] },
+    });
+    const period = await store.writeChangelogEntry(
+      { boardId: "app", narrative: "After shipped.", proposedHealth: health },
+      NOW + 2 * DAY,
+    );
+    expect(period.kind).toBe("period");
+    expect(period.facts.cards.map((fact) => fact.title)).toEqual(["After"]);
+    // The retry of that write finds its window already taken.
+    await expect(
+      store.writeChangelogEntry(
+        { boardId: "app", narrative: "After shipped.", proposedHealth: health },
+        NOW + 2 * DAY + 1,
+      ),
+    ).rejects.toThrow("Nothing moved on board app");
+    const view = await store.changelog({ boardId: "app" }, NOW + 2 * DAY);
+    expect(view.entries.map((entry) => entry.id)).toEqual([period.id, baseline.id]);
+  });
+
+  it("keeps a changelog for project boards only and drops it with the board", async () => {
+    const store = await projectBoard();
+    await store.upsertBoard({ id: "notes" });
+    await expect(
+      store.writeChangelogEntry({ boardId: "notes", narrative: "x", proposedHealth: health }),
+    ).rejects.toThrow("not a project board");
+
+    await store.writeChangelogEntry({
+      boardId: "app",
+      narrative: "Start.",
+      proposedHealth: health,
+    });
+    await store.deleteBoard("app");
+    await store.upsertBoard({ id: "app", orchestration: { defaultTarget: NODE_TARGET } });
+
+    expect(await store.changelog({ boardId: "app" })).toEqual({
+      entries: [],
+      health: { freshness: "none" },
+    });
+  });
+});

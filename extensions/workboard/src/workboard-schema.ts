@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const WORKBOARD_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS workboard_schema_migrations (
@@ -32,6 +32,25 @@ export const WORKBOARD_SCHEMA_SQL = `
       updated_at INTEGER NOT NULL,
       PRIMARY KEY(board_id, session_key)
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS workboard_changelog_entries (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES workboard_boards(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      window_start INTEGER NOT NULL,
+      window_end INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      narrative TEXT NOT NULL,
+      proposed_level TEXT NOT NULL,
+      proposed_reason TEXT NOT NULL,
+      confirmed_level TEXT,
+      confirmed_reason TEXT,
+      confirmed_at INTEGER,
+      reviewed_at INTEGER,
+      facts_json TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS workboard_changelog_entries_board_idx
+      ON workboard_changelog_entries(board_id, window_end);
 
     CREATE TABLE IF NOT EXISTS workboard_cards (
       id TEXT PRIMARY KEY,

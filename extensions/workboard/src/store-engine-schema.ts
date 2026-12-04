@@ -6,21 +6,23 @@ import {
 import { WORKBOARD_POSTGRES_SCHEMA_SQL } from "./workboard-postgres-schema.js";
 import { SCHEMA_VERSION, WORKBOARD_SCHEMA_SQL } from "./workboard-schema.js";
 
-// Schema 5 added the start request table and schema 6 the review decision
-// table. Generated DDL is one statement per block, and each of a table's
-// statements names it on its first line.
+// Schema 5 added the start request table, schema 6 the review decision table
+// and schema 7 the changelog entry table. Generated DDL is one statement per
+// block, and each of a table's statements names it on its first line.
 const statements = WORKBOARD_POSTGRES_SCHEMA_SQL.split("\n\n");
 const owns = (table: string) => (statement: string) =>
   new RegExp(`^(?:CREATE|ALTER) [^\n]*"${table}"`).test(statement);
 const ownsStartRequests = owns("workboard_start_requests");
 const ownsReviewDecisions = owns("workboard_review_decisions");
-const postgresV5Sql = statements
-  .filter((statement) => !ownsReviewDecisions(statement))
-  .join("\n\n");
-const postgresV4Sql = postgresV5Sql
-  .split("\n\n")
-  .filter((statement) => !ownsStartRequests(statement))
-  .join("\n\n");
+const ownsChangelogEntries = owns("workboard_changelog_entries");
+const without = (sql: string, owned: (statement: string) => boolean) =>
+  sql
+    .split("\n\n")
+    .filter((statement) => !owned(statement))
+    .join("\n\n");
+const postgresV6Sql = without(WORKBOARD_POSTGRES_SCHEMA_SQL, ownsChangelogEntries);
+const postgresV5Sql = without(postgresV6Sql, ownsReviewDecisions);
+const postgresV4Sql = without(postgresV5Sql, ownsStartRequests);
 
 // A stored timestamp is a non-negative JSON number, as the SQLite move reads it.
 const storedMs = (field: string) => {
@@ -163,8 +165,14 @@ export const workboardEngineSchema: StoreSchema = {
     {
       version: 6,
       fromSchema: { postgres: postgresV5Sql },
-      schema: { postgres: WORKBOARD_POSTGRES_SCHEMA_SQL },
+      schema: { postgres: postgresV6Sql },
       sql: `${statements.filter(ownsReviewDecisions).join("\n")}\n${reviewDecisionsFromAutomationJsonSql}`,
+    },
+    {
+      version: 7,
+      fromSchema: { postgres: postgresV6Sql },
+      schema: { postgres: WORKBOARD_POSTGRES_SCHEMA_SQL },
+      sql: statements.filter(ownsChangelogEntries).join("\n"),
     },
   ],
 };
