@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly SecObserve scan of every onboarded repository
+
+[Timer]
+OnCalendar=*-*-* 01:30:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
