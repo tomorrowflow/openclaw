@@ -2,6 +2,8 @@ import type { WorkboardCard, WorkboardComment } from "@openclaw/workboard-contra
 import { asRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { HIDDEN_VERDICT_NOTICE } from "./card-redaction.js";
 import { reviewVerdictOf } from "./review-readiness.js";
+import { cardBoardId } from "./store-card-helpers.js";
+import type { WorkboardStore } from "./store.js";
 
 /** A thread answer that runs longer than this is reported as failed. */
 export const FEED_ANSWER_TIMEOUT_MS = 5 * 60_000;
@@ -11,6 +13,27 @@ const COMMENT_CHARS = 600;
 /** One session per card, so the agent remembers the thread's earlier exchange. */
 export function feedAnswerSessionKey(agentId: string, cardId: string): string {
   return `agent:${agentId}:workboard-thread:${cardId}`;
+}
+
+/**
+ * Whether the tool call comes from the board feed's agent answering the
+ * operator in this card's own thread. Its moves count as the operator's: that
+ * session runs only on the operator's reply there.
+ */
+export async function answersOperatorInThread(
+  store: Pick<WorkboardStore, "get" | "listBoards">,
+  context: { agentId?: string; sessionKey?: string } | undefined,
+  cardId: string,
+): Promise<boolean> {
+  const agentId = context?.agentId;
+  if (!agentId || context?.sessionKey !== feedAnswerSessionKey(agentId, cardId)) {
+    return false;
+  }
+  const card = await store.get(cardId);
+  const board = card
+    ? (await store.listBoards()).boards.find((entry) => entry.id === cardBoardId(card))
+    : undefined;
+  return board?.orchestration?.feed?.agentId === agentId;
 }
 
 function trimmed(text: string): string {
@@ -92,8 +115,8 @@ export function buildFeedAnswerMessage(params: {
     "",
     "## How to answer",
     "- Your final reply is your answer: Workboard posts it on the card as your comment, and the thread shows it. Keep it short and plain. Do not answer with workboard_comment.",
-    "- Act on a clear instruction with your Workboard tools: rework (move to todo; give the operator's reason in your answer), hold or block, unblock, priority, labels. Ask back only when the instruction is unclear.",
-    "- Move the card to done only when the last review verdict is accept, or when the operator explicitly says to ship it anyway. A hidden verdict is not an accept.",
+    "- Act on a clear instruction with your Workboard tools: rework (move to todo; give the operator's reason in your answer), accept (move to done), hold or block, unblock, priority, labels. Ask back only when the instruction is unclear.",
+    "- Your moves on this card count as the operator's own: moving a round in review to todo publishes its draft PR and starts the rework, and moving it to done accepts it. Move to done only when the operator says so in this thread; a verdict alone is never their decision.",
     "- A hidden verdict or verification stays hidden until the operator decides the round. Never look it up, guess it, or tell the operator what it says.",
     "- You cannot start cards. Say so and point to the Control UI.",
     "- Never interrupt a running round, and leave a card another agent has claimed unchanged. Say so in your answer; the worker reads card comments in its next round.",

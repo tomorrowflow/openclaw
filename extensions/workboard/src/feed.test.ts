@@ -7,8 +7,8 @@ import {
   feedCommentEvents,
   feedCardRef,
   feedThreadName,
-  HELD_MERGE_NAMESPACE,
-  parseHeldMergePayload,
+  FEED_BUTTON_NAMESPACE,
+  parseFeedButtonPayload,
   renderFeedEvent,
   type FeedEvent,
   type WorkboardFeedFacts,
@@ -252,12 +252,35 @@ describe("renderFeedEvent", () => {
     expect(post.buttons?.map((button) => button.label)).toEqual(["Approve merge", "Keep holding"]);
     const pressed = post.buttons?.map((button) => {
       const [namespace, ...payload] = button.value.split(":");
-      return [namespace, parseHeldMergePayload(payload.join(":"))];
+      return [namespace, parseFeedButtonPayload(payload.join(":"))];
     });
     expect(pressed).toEqual([
-      [HELD_MERGE_NAMESPACE, { action: "approve", cardId: "card-1", headCommit: "f00d" }],
-      [HELD_MERGE_NAMESPACE, { action: "hold", cardId: "card-1", headCommit: "f00d" }],
+      [FEED_BUTTON_NAMESPACE, { action: "approve", cardId: "card-1", headCommit: "f00d" }],
+      [FEED_BUTTON_NAMESPACE, { action: "hold", cardId: "card-1", headCommit: "f00d" }],
     ]);
-    expect(parseHeldMergePayload("merge:card-1:f00d")).toBeUndefined();
+    expect(parseFeedButtonPayload("merge:card-1:f00d")).toBeUndefined();
+  });
+
+  it("asks for the operator's decision with what changed and accept or rework buttons", () => {
+    const post = renderFeedEvent(
+      {
+        kind: "decide",
+        round: 1,
+        headCommit: "f00d",
+        changes: { files: 4, added: 120, deleted: 30 },
+        previewUrl: "https://node.example/preview",
+      },
+      { ...ctx, ref: "GLB-1.41" },
+    );
+    expect(post.mentionOperator).toBe(true);
+    expect(post.text.split("\n").slice(0, 3)).toEqual([
+      "GLB-1.41 rework round 1 waits for your decision.",
+      "Changed: 4 files, +120 -30.",
+      "Preview: https://node.example/preview",
+    ]);
+    expect(post.buttons?.map((button) => [button.label, button.value])).toEqual([
+      ["Accept", `${FEED_BUTTON_NAMESPACE}:accept:card-1:f00d`],
+      ["Rework", `${FEED_BUTTON_NAMESPACE}:rework:card-1:f00d`],
+    ]);
   });
 });

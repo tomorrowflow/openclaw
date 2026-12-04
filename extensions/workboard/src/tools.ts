@@ -11,6 +11,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { redactCard } from "./card-redaction.js";
 import { workboardCardStage } from "./card-stage.js";
+import { answersOperatorInThread } from "./feed-answer.js";
 import type { WorkboardHealthReader } from "./health.js";
 import { relatedCardIds } from "./node-ticket-artifacts.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
@@ -670,7 +671,7 @@ export function createWorkboardTools(params: {
       description:
         "Move a Workboard card to another status, change its priority, add or remove labels, or any combination; at least one of status, priority, addLabels, or removeLabels is required. `class:` labels route node tickets and stay operator-only. Claimed cards require matching claim scope.",
       parameters: toolSchemas.move,
-      execute: scopedCardMutation((id, record, scope) => {
+      execute: scopedCardMutation(async (id, record, scope) => {
         if (
           record.status === undefined &&
           record.priority === undefined &&
@@ -681,8 +682,8 @@ export function createWorkboardTools(params: {
             "workboard_move needs at least one of status, priority, addLabels, or removeLabels.",
           );
         }
-        return store.move(id, record.status, undefined, scope, {
-          actor,
+        return await store.move(id, record.status, undefined, scope, {
+          actor: (await answersOperatorInThread(store, params.context, id)) ? undefined : actor,
           priority: record.priority,
           addLabels: record.addLabels,
           removeLabels: record.removeLabels,

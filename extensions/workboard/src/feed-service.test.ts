@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginService } from "../api.js";
@@ -16,6 +17,7 @@ import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 type Bindings = PluginRuntime["channel"]["bindings"];
 type LoadAdapter = PluginRuntime["channel"]["outbound"]["loadAdapter"];
 type SendText = NonNullable<NonNullable<Awaited<ReturnType<LoadAdapter>>>["sendText"]>;
+type SendPayload = NonNullable<NonNullable<Awaited<ReturnType<LoadAdapter>>>["sendPayload"]>;
 
 type ServiceContext = Parameters<OpenClawPluginService["start"]>[0];
 
@@ -147,6 +149,78 @@ describe("workboard board feed", () => {
     } finally {
       await feed.stop();
     }
+  });
+
+  it("asks for the operator's decision on a ready rung-a round and decides it on their press", async () => {
+    const { store, card, handoffs, warn } = await finishNodeTicket({});
+    await handoffs.resume(warn);
+    await store.upsertBoard({
+      id: "default",
+      orchestration: { feed: { channel: "discord", to: "chan-1", operatorId: "op-1" } },
+    });
+    const fake = fakeChannel();
+    const sendPayload = vi.fn<SendPayload>(async () => ({ channel: "discord", messageId: "m" }));
+    vi.mocked(fake.channel.outbound.loadAdapter).mockResolvedValue({
+      deliveryMode: "direct",
+      sendText: fake.sendText,
+      sendPayload,
+      renderPresentation: ({ payload, presentation }) => ({
+        ...payload,
+        channelData: { discord: { presentation } },
+      }),
+    });
+    const feed = createWorkboardFeedService({
+      store,
+      openState: () => fakeState(),
+      channel: fake.channel,
+      github: { token: () => undefined },
+      config: () => ({}),
+    });
+    await feed.sync();
+    expect(sendPayload).not.toHaveBeenCalled();
+
+    await postVerdict(store, card.id, "Verdict: rework: the flag name is wrong");
+    await feed.sync();
+    await feed.sync();
+    expect(sendPayload).toHaveBeenCalledTimes(1);
+    const posted = expectDefined(sendPayload.mock.calls[0]?.[0], "decision post");
+    expect(posted.payload.text).toContain("waits for your decision.");
+    expect(posted.payload.text).not.toContain("flag name");
+    const rendered = posted.payload.channelData?.discord as {
+      presentation: {
+        blocks: Array<{ buttons: Array<{ label: string; action: { value: string } }> }>;
+      };
+    };
+    const value = (label: string) =>
+      expectDefined(
+        rendered.presentation.blocks[0]?.buttons.find((button) => button.label === label),
+        label,
+      ).action.value;
+    const press = async (senderId: string, data: string) => {
+      const reply = vi.fn(async (_params: { text: string; ephemeral?: boolean }) => {});
+      await feed.press({
+        senderId,
+        interaction: { payload: data.slice("workboard-held:".length) },
+        respond: { reply },
+      });
+      return reply.mock.calls[0]?.[0]?.text;
+    };
+
+    expect(await press("someone", value("Rework"))).toBe(
+      "Only this board's operator can press these buttons.",
+    );
+    expect(await press("op-1", value("Rework"))).toBe(
+      "Sent back for rework. Workboard publishes the draft PR and starts the next round with the review findings.",
+    );
+    const reworked = await store.get(card.id);
+    expect(reworked?.status).toBe("todo");
+    expect(reworked?.metadata?.comments?.at(-1)).toMatchObject({
+      source: "operator",
+      body: "Rework as recommended, from Discord.",
+    });
+    expect(await press("op-1", value("Accept"))).toBe(
+      "This round is already decided or was replaced. Check the card.",
+    );
   });
 
   it("projects one card into one thread and takes the operator's replies as comments", async () => {
