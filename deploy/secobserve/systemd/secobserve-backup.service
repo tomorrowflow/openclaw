@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly SecObserve database backup
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=10m
+User=frogger
+Environment=HOME=/home/frogger
+Environment=PATH=/home/frogger/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/frogger/secobserve
+ExecStart=/usr/bin/bash /home/frogger/secobserve/backup.sh

@@ -1,3 +1,5 @@
+import { boardStatusEnglish } from "./en-board-status.ts";
+
 export default {
   common: {
     refreshing: "Refreshing…",
@@ -16,6 +18,7 @@ export default {
     statusQueued: "Queued",
   },
   workboard: {
+    ...boardStatusEnglish,
     partialCards:
       "{count} cards loaded. Search and filters apply to loaded cards. Load all cards to reorder them.",
     loadMoreCards: "Load more cards",
@@ -188,42 +191,6 @@ export default {
     boardInfoReveal: "Reveal {label}",
     boardInfoHide: "Hide {label}",
     boardInfoCopy: "Copy {label}",
-    changelogOpen: "Board health and changelog",
-    changelogTitle: "Changelog",
-    changelogHealth: {
-      on_track: "On track",
-      at_risk: "At risk",
-      blocked: "Blocked",
-      none: "No confirmed health",
-    },
-    changelogFreshness: {
-      stale: "Cards moved since the last entry.",
-      very_stale: "The health was confirmed over a week ago, and cards moved since.",
-    },
-    changelogChipLabel: "Board health: {health}. {note}",
-    changelogConfirmed: "confirmed",
-    changelogProposed: "Proposed:",
-    changelogProposalPending: "A proposed health waits for you",
-    changelogAccept: "Accept",
-    changelogChange: "Change",
-    changelogEmpty: "No changelog entries yet.",
-    changelogHistory: "Full history",
-    changelogUnavailable: "The changelog could not load or save: {error}",
-    changelogBaseline: "Baseline · {date}",
-    changelogUnreviewed: "Unreviewed",
-    changelogMarkReviewed: "Mark reviewed",
-    changelogEdit: "Edit",
-    changelogNarrative: "Changelog entry text",
-    changelogNarrativeRequired: "The entry text cannot be empty.",
-    changelogCards: "{count} cards",
-    changelogDiffstat: "{files} files +{added} −{deleted}",
-    changelogVerdict: {
-      accept: "accepted by {by}",
-      rework: "sent back by {by}",
-      missed: "decided by {by}",
-    },
-    changelogDecidedBy: { agent: "the agent", operator: "you" },
-    changelogReworkRounds: "{rounds} rework rounds",
     openOfficeViewer: "Open in new tab",
     officeFrameTitle: "Office",
     portalPopupBlocked:
@@ -338,6 +305,7 @@ export default {
     detailTabFlows: "Flows",
     detailTabGrilling: "Grilling",
     detailTabPreview: "Preview",
+    detailTabSecurity: "Security",
     previewStarting: "Starting the preview on {node} at {head}…",
     previewUp: "Running on {node} at {head}.",
     previewFailed: "The preview on {node} at {head} failed.",

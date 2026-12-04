@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent security audit of the next repository in the rotation
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3h
+User=frogger
+Environment=HOME=/home/frogger
+Environment=PATH=/home/frogger/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/frogger/secobserve
+ExecStart=/usr/bin/bash /home/frogger/secobserve/agent-audit.sh

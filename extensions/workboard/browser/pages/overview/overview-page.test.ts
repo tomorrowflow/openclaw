@@ -1,5 +1,8 @@
 import "../../test/dom.setup.ts";
-import type { WorkboardOverviewResult } from "@openclaw/workboard-contract";
+import type {
+  WorkboardOverviewResult,
+  WorkboardSecuritySummary,
+} from "@openclaw/workboard-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkboardCapability } from "../../lib/workboard/capability.ts";
 import { WORKBOARD_CHANGED_EVENT } from "../../lib/workboard/types.ts";
@@ -70,6 +73,7 @@ function mountOverview(
   sampleRead: (params: unknown) => Promise<unknown> = async () => {
     throw new Error("unexpected workboard.cards.sampleRead");
   },
+  security: WorkboardSecuritySummary = { enabled: false },
 ) {
   const fixture = workboardTestHost();
   fixture.connection.connected = true;
@@ -79,6 +83,9 @@ function mountOverview(
     }
     if (method === "workboard.cards.sampleRead") {
       return await sampleRead(params);
+    }
+    if (method === "workboard.security.summary") {
+      return security;
     }
     throw new Error(`unexpected ${method}`);
   });
@@ -248,5 +255,53 @@ describe("Factory overview page", () => {
       expect(container.textContent).toContain("Marking the PR read failed: card changed"),
     );
     expect(bandText(container, "needs-you")).toContain("Upload queue");
+  });
+
+  it("hides the Security band while SecObserve is not configured", async () => {
+    const { container } = mountOverview(async () => overview());
+
+    await waitForFast(() =>
+      expect(container.querySelector(".workboard-overview__row")).not.toBeNull(),
+    );
+    expect(bandText(container, "security")).toBeUndefined();
+  });
+
+  it("lists each board's security gate worst first, with counts, blocking findings, and links", async () => {
+    const { container } = mountOverview(async () => overview(), undefined, {
+      enabled: true,
+      polledAt: NOW - 60_000,
+      boards: [
+        {
+          boardId: "voice-diary",
+          productName: "voice-diary",
+          state: "onboarded",
+          productUrl: "http://so.test/#/products/1/show",
+          gate: "failed",
+          counts: { critical: 0, high: 11, medium: 32, low: 2287, none: 0, unknown: 0 },
+          blocking: 11,
+        },
+        { boardId: "website", productName: "website", state: "not_onboarded" },
+      ],
+    });
+
+    await waitForFast(() => expect(bandText(container, "security")).toContain("voice-diary"));
+    const rows = [
+      ...container.querySelectorAll(
+        '[aria-labelledby="workboard-overview-security"] .workboard-overview__row',
+      ),
+    ];
+    expect(rows.map((row) => row.querySelector(".workboard-overview__tag")?.textContent)).toEqual([
+      "Security gate failing: 11 blocking",
+      "Not onboarded to SecObserve",
+    ]);
+    expect(rows[0]?.textContent).toContain("11 high");
+    expect(rows[0]?.textContent).toContain("2287 low");
+    expect(rows[0]?.textContent).not.toContain("critical");
+    expect(rows[0]?.querySelector('a[href="http://so.test/#/products/1/show"]')?.textContent).toBe(
+      "Open in SecObserve",
+    );
+    expect(rows[1]?.textContent).toContain(
+      "Not onboarded to SecObserve - run the Security stage of workboard-project-setup.sh",
+    );
   });
 });

@@ -11,6 +11,7 @@ import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import type { WorkboardBoardSummary } from "../../lib/workboard/types.ts";
 import { BoardChangelog } from "./view-board-changelog.tsx";
 import { BoardInfo, boardHasInfo } from "./view-board-info.tsx";
+import { BoardSecurityBadge } from "./view-card-security.tsx";
 import type { WorkboardProps } from "./view-helpers.tsx";
 
 /** The page title: the board's glyph and name, plus its architecture-map, project-info, changelog, and edit buttons. */
@@ -46,6 +47,13 @@ export function BoardTitle(props: {
             ? t("workboard.allBoards")
             : "Workboard"}
       </span>
+      <Show when={props.board?.kind === "sessions" ? undefined : props.board}>
+        {(board) => (
+          <Show when={props.access?.client}>
+            {(client) => <BoardSecurityBadge client={client()} board={board()} />}
+          </Show>
+        )}
+      </Show>
       <Show when={architecture()}>
         {(target) => (
           <button

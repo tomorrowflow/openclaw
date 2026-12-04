@@ -68,7 +68,7 @@ import type {
   WorkboardProofInput,
   WorkboardWorkerLogInput,
 } from "./store-inputs.js";
-import { normalizeProbe } from "./store-launch-normalizers.js";
+import { normalizeProbe, normalizeSecurityFinding } from "./store-launch-normalizers.js";
 import { capAttachments, isDependencyLink, trimMetadataToBudget } from "./store-metadata-budget.js";
 import { normalizeExecutionTarget } from "./store-target-normalizers.js";
 import {
@@ -329,6 +329,7 @@ export function normalizeAutomation(
     dispatchCount: timestamp("dispatchCount") || undefined,
     lastDispatchAt: timestamp("lastDispatchAt") || undefined,
     launch: options.launch ?? fallback.launch,
+    security: normalizeSecurityFinding(record, fallback.security),
   };
   // Legacy imports can retain empty workspace or authority objects.
   for (const [key, entry] of Object.entries(next)) {
@@ -337,17 +338,6 @@ export function normalizeAutomation(
     }
   }
   return Object.keys(next).length ? next : undefined;
-}
-
-export function deriveChildIdempotencyKey(
-  parentKey: string | undefined,
-  index: number,
-): string | undefined {
-  if (!parentKey) {
-    return undefined;
-  }
-  const key = `${parentKey}:child:${index}`;
-  return key.length <= 160 ? key : undefined;
 }
 
 function normalizeEnumValue<T extends string, TFallback extends T | undefined>(

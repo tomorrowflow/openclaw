@@ -51,7 +51,8 @@ it before opening the dashboard. See [Apply changes and inspect](/plugins/manage
 
 Enable/disable Workboard with the standard plugin entry. Its plugin-specific
 config covers [node tickets](#node-tickets) (how many may run at once, and the
-GitHub token map for their draft PRs) and an optional transcript viewer:
+GitHub token map for their draft PRs), optional viewers, and an optional
+[SecObserve](#security-findings) instance:
 
 ```json5
 {
@@ -74,6 +75,16 @@ GitHub token map for their draft PRs) and an optional transcript viewer:
               "acme/app": {
                 token: { source: "store", provider: "default", id: "GH_TOKEN_ACME_APP" },
               },
+            },
+          },
+          // Optional: mirror security findings that fail a SecObserve gate as triage cards.
+          security: {
+            secobserve: {
+              apiUrl: "http://127.0.0.1:8000",
+              uiUrl: "http://127.0.0.1:5173",
+              token: { source: "store", provider: "default", id: "SECOBSERVE_TOKEN" },
+              // Optional: board id -> product name, when they differ.
+              productOverrides: { factory: "openclaw" },
             },
           },
         },
@@ -2409,6 +2420,57 @@ reviewed.
 `confirmed`, `proposal`, and `freshness`. `workboard.changelog.update {id,
 narrative?, reviewed?, confirmHealth?}` (`operator.write`) edits one entry and
 returns it. Both writes emit `plugin.workboard.changed`.
+
+### Security findings
+
+With `security.secobserve` set, Workboard follows a self-hosted
+[SecObserve](https://github.com/MaibornWolff/SecObserve) instance. SecObserve
+owns every finding: what was detected, how it was triaged, and whether it is
+resolved. Workboard only reads it. It never writes to SecObserve, never moves a
+card because of a finding, and closing a card never changes a finding. Triage
+happens in the SecObserve UI; Workboard links there. Without the block, nothing
+on this page exists: no poll, no cards, and no security views.
+
+Each unarchived cards board maps to the SecObserve product of the same name, or
+to the name `productOverrides` gives its board id. A service polls one minute
+after the Gateway starts and then every 30 minutes. For each board it reads the
+product and the observations on the product's default branch (`main` when unset)
+that fail the product's security gate, and groups them by scanner (without its
+version) and rule title. Each group gets one card on the board:
+
+- created in `triage`, never started, with the title `[SEC-<nn>] <rule>`, where
+  `nn` is one past the highest `[SEC-nn]` title on the board (two digits at
+  least), the label `security`, and notes listing the severity, scanner, rule,
+  product link, and each location (`file:line`) with a link to its observation.
+- found again by its idempotency key `sec:<product>:<hash of scanner|rule>`,
+  which `metadata.automation.security` also holds with a digest of the
+  locations last reported. A later poll comments once when the locations
+  change, once with **Resolved in SecObserve** and the time when no observation
+  of the group fails the gate any more, and again when a resolved group fails
+  the gate again. Repeated polls add nothing else.
+
+Medium and low findings, or anything else that passes the gate, never create a
+card. A board whose read fails keeps its cards as they are: a failed read is
+never a resolution. Deleting a card makes the next poll file the group again.
+The card takes the board's `defaultAssignee` and default target like any other
+new card, but a `triage` card never starts.
+
+The views read the last poll; nothing calls SecObserve on demand:
+
+- `workboard.security.summary` (`operator.read`) returns `{enabled: false}`
+  without the config block, otherwise `{enabled: true, polledAt?, error?, boards}`.
+  Each board is `onboarded` (with `productUrl`, `gate` `passed`, `failed`, or
+  `disabled`, active `counts` per severity, and the number of `blocking`
+  observations), `not_onboarded`, or `error`, worst first.
+- `workboard.security.card {id}` (`operator.read`) returns a security card's
+  `finding`, its `productUrl`, and each gate-failing `observation` of its group
+  with its SecObserve link, location, severity, status, and first and last seen.
+  The list is empty once the group resolved.
+- The [Factory overview](#factory-overview) gains a **Security** band, one row
+  per board with its gate, counts, blocking observations, and product link. A
+  board without a product reads **Not onboarded to SecObserve**. Each board's
+  header shows a gate badge, and a security card's details gain a **Security**
+  tab with the group's locations.
 
 ### Board feed
 

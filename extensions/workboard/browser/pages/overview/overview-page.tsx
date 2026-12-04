@@ -5,6 +5,7 @@ import type {
   WorkboardOverviewResult,
   WorkboardOverviewShipped,
   WorkboardOverviewWaiting,
+  WorkboardSecuritySummary,
 } from "@openclaw/workboard-contract";
 import { render, type JSX } from "@solidjs/web";
 import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
@@ -20,6 +21,7 @@ import { workboardPageTarget } from "../workboard/page-target.ts";
 import { CardStage } from "../workboard/view-card-content.tsx";
 import { cardRelativeTime } from "../workboard/view-card-time.tsx";
 import { ChangelogEntry } from "../workboard/view-changelog-entry.tsx";
+import { SecurityBand } from "./overview-security.tsx";
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact" });
 const CHANGELOG_ENTRIES = 200;
@@ -126,6 +128,8 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
     // A failed reload keeps the last result on screen beside its error.
     let result: WorkboardOverviewResult | undefined;
     let error: string | undefined;
+    let security: WorkboardSecuritySummary | undefined;
+    let securityError: string | undefined;
     let disposed = false;
     let inFlight = false;
     let stale = true;
@@ -155,6 +159,17 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
       }
       inFlight = true;
       stale = false;
+      void host.request<WorkboardSecuritySummary>("workboard.security.summary", {}).then(
+        (loaded) => {
+          security = loaded;
+          securityError = undefined;
+          draw();
+        },
+        (failure: unknown) => {
+          securityError = formatUiError(failure);
+          draw();
+        },
+      );
       void host
         .request<WorkboardOverviewResult>(
           "workboard.overview",
@@ -482,6 +497,19 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
           <Show when={read(() => changelog)}>
             {(current) => <ChangelogBand entries={current().entries} />}
           </Show>
+          <SecurityBand
+            summary={read(() => security)}
+            error={read(() => securityError)}
+            now={read(() => Date.now())}
+            boardName={(boardId) =>
+              workboardBoardName(
+                read(() => workboard.state.boards).find((entry) => entry.id === boardId) ?? {
+                  id: boardId,
+                },
+              )
+            }
+            boardHref={(boardId) => host.navigation.pageHref(workboardPageTarget(boardId))}
+          />
         </section>
       );
     }
