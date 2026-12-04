@@ -599,6 +599,7 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_decompose`                                                                                                                            | Fan a parent orchestration card into linked children, inheriting board/tenant metadata; can complete the parent with a created-card manifest.                                              |
 | `workboard_notify_subscribe` / `workboard_notify_list` / `workboard_notify_events` / `workboard_notify_advance` / `workboard_notify_unsubscribe` | Manage notification subscriptions. Event reads are replay-safe; `advance` moves the durable cursor so callers resume without losing or double-reading completed/failed/stale card events.  |
 | `workboard_boards` / `workboard_stats`                                                                                                           | Inspect board namespaces and queue stats; `trust` adds the trust KPIs, `overview` the Factory overview, `mergeDigest` (with `since`) the rung c merge digest, `health` the factory health. |
+| `workboard_changelog`                                                                                                                            | Keep a project board's [changelog](#board-changelog): `prepare` returns the facts since the last entry, `write` stores a narrative and a proposed health with them.                        |
 | `workboard_class_rung`                                                                                                                           | Set one class's rung and keep the others; a rung change stamps `since`, an explicit `since` restamps it.                                                                                   |
 | `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off stuck work.                                                                                                                                                            |
 | `workboard_comment` / `workboard_proof`                                                                                                          | Add handoff notes or attach proof/artifact references.                                                                                                                                     |
@@ -2353,6 +2354,59 @@ never guesses. `feed`, present once the [board feed](#board-feed) has tried a
 post since the Gateway started, counts `posts` and `failures` (a post given up
 after its retry, or a card thread that could not be opened) with
 `lastPostAt`, `lastFailureAt`, and `lastError`.
+
+### Board changelog
+
+A project board (one with `orchestration.defaultTarget`) keeps a changelog: one
+entry per period in which something moved, with an explanation and a health.
+The board header shows the health as a chip. Its popover lists the last five
+entries, and **Workboard → Overview**, filtered to the board, lists them all.
+
+An agent writes an entry with `workboard_changelog`:
+
+- `{action: "prepare", boardId}` returns the window the next entry covers
+  (`start` exclusive, `end` inclusive), the facts in it, the last entry, and
+  `needsBaseline`.
+- `{action: "write", boardId, narrative, proposedHealth, healthReason}` stores
+  the entry. `narrative` is Markdown, at most 8000 characters;
+  `proposedHealth` is `on_track`, `at_risk`, or `blocked`.
+
+The Gateway reads the facts again when it writes, so an entry never holds
+facts its author did not see a window for. The agent supplies only the
+narrative and the proposed health. A board's first entry is its `baseline` and
+holds no facts. A later `period` entry is refused when nothing moved since the
+last one, so a retried write adds no second entry.
+
+| Fact          | Holds                                                                                                                                                                               |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cards`       | Cards that completed or whose PR merged in the window: title, PR, `mergedAt`, `completedAt`, the last round's diff totals and first five decisions, its verdict, and rework rounds. |
+| `reworks`     | Review rounds decided `rework` in the window, by you or by the deciding agent at rung b or c. An advisory `Verdict: rework` you did not follow is not one.                          |
+| `rungChanges` | Task classes whose rung changed in the window.                                                                                                                                      |
+
+[Probe](#probes) cards are left out. Entries are kept until their board
+is deleted.
+
+The agent's health is a proposal. You confirm it from the popover with
+**Accept**, or **Change** to pick another level. The chip shows the health you
+confirmed last, and a dot while the newest entry's proposal differs from it and
+is not confirmed. The chip's outline shows how current the changelog is:
+
+| Freshness    | Means                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| `fresh`      | No card moved since the newest entry, or that entry is at most 2 days old.                  |
+| `stale`      | A card completed, merged, or was sent back after the newest entry, written over 2 days ago. |
+| `very_stale` | You confirmed the health over 7 days ago, and a card moved since.                           |
+| `none`       | The board has no entry.                                                                     |
+
+A board whose cards do not move never goes stale. **Mark reviewed** records
+that you read an entry; **Edit** changes its narrative and also marks it
+reviewed.
+
+`workboard.changelog.list {boardId, limit?}` (`operator.read`) returns
+`entries`, newest first (20 unless `limit`, at most 500), and `health` with
+`confirmed`, `proposal`, and `freshness`. `workboard.changelog.update {id,
+narrative?, reviewed?, confirmHealth?}` (`operator.write`) edits one entry and
+returns it. Both writes emit `plugin.workboard.changed`.
 
 ### Board feed
 
