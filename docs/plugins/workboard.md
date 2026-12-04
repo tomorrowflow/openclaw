@@ -1862,7 +1862,13 @@ tickets whose every round had a verdict and every verdict agreed, and
 `verdictMissed` rounds, which count in neither rate, with `verdictMissedRecent`
 for those among the newest 10 rounds by publish time. A round accepted and then
 reopened later counts as reworked once its rework round starts. These counts
-cover only rounds the operator moved to `done`.
+cover only rounds the operator moved to `done`. A board automation job can fall back to
+other models, so its verdicts are not one reviewer's: `verdictModels` splits
+the board's `verdictRounds` and `verdictAgreedRounds` by the `provider/model`
+that ran each round's newest verdict, which the verdict's review decision
+records when the posting session's turn ends. A verdict whose turn end the
+Gateway did not see, such as one cut off by a restart, or one recorded before
+the model was, has no `model` and counts under an entry without one.
 
 **Agent acceptance:** rounds an agent accepted at rung b read
 `decidedBy: "agent"` and `sampled`. The counts report

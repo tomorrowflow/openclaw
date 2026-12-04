@@ -20,7 +20,7 @@ import {
 import { appendComment, assertCanMutateClaimedCard } from "./store-card-helpers.js";
 import { WorkboardCardConflictError } from "./store-core.js";
 import type { WorkboardMutationScope } from "./store-inputs.js";
-import { WorkboardNodeTicketSampleStore } from "./store-node-ticket-sample.js";
+import { WorkboardVerdictModelStore } from "./store-verdict-model.js";
 
 const NOT_GRILLING = "This card is not grilling; refresh it to see where it stands.";
 const NOT_ASKING =
@@ -93,7 +93,7 @@ type GrillPlan = (
   now: number,
 ) => GrillStep | undefined;
 
-export class WorkboardNodeTicketGrillStore extends WorkboardNodeTicketSampleStore {
+export class WorkboardNodeTicketGrillStore extends WorkboardVerdictModelStore {
   /**
    * A grill report: logs its handoff, opens the grill or counts its next
    * round, and waits in the grilling handoff until the grill session for

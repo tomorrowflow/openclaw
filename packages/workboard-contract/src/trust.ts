@@ -129,6 +129,13 @@ export type WorkboardTrustResult = {
   >;
   /** The last 8 weeks, oldest first, including the current one. */
   weeks: WorkboardTrustWeek[];
+  /**
+   * Shadow verdict agreement (`verdictRounds`, `verdictAgreedRounds`) split by
+   * the model that ran each round's newest verdict, most rounds first. A
+   * review job falls back to other models, so its verdicts are not one
+   * reviewer's. `model` is absent for verdicts whose model was not recorded.
+   */
+  verdictModels: Array<{ model?: string; rounds: number; agreed: number }>;
 };
 
 /** One merged PR whose last round an agent accepted at rung c (D37 digest). */

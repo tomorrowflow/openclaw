@@ -52,6 +52,7 @@ function trustResult(accepted: number, autonomous: number): WorkboardTrustResult
     smartZoneTokens: 150_000,
     total: counts,
     classes: [{ taskClass: "dead-code", ...counts, blind: {} }],
+    verdictModels: [],
     weeks: [
       {
         weekStart: Date.UTC(2026, 9, 5),
