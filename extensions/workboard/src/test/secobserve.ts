@@ -13,7 +13,6 @@ export const VOICE_DIARY_PRODUCT: SecObserveProduct = {
   counts: { critical: 0, high: 11, medium: 32, low: 2287, none: 0, unknown: 0 },
 };
 
-/** A fetch that answers SecObserve API paths from a route table and records each request. */
 export function fakeSecObserveFetch(routes: Record<string, unknown>) {
   const requests: Array<{ url: URL; authorization: string | null }> = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {

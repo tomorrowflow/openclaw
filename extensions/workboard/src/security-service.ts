@@ -31,7 +31,6 @@ function boardRank(board: WorkboardSecurityBoard): number {
   return RANK[board.state === "onboarded" ? board.gate : board.state];
 }
 
-/** Worst first: failing gates by blocking count, then errors, disabled and passing gates, then boards without a product. */
 function worstFirst(left: WorkboardSecurityBoard, right: WorkboardSecurityBoard): number {
   const blocking = (board: WorkboardSecurityBoard) =>
     board.state === "onboarded" ? board.blocking : 0;
@@ -46,7 +45,6 @@ type SecuritySnapshot = {
   polledAt?: number;
   error?: string;
   boards: WorkboardSecurityBoard[];
-  /** Keyed by board id and group key, which names the product. */
   groups: Map<string, SecurityGroup>;
 };
 
@@ -57,12 +55,6 @@ export type WorkboardSecurityReader = {
   card(card: WorkboardCard): WorkboardSecurityCardRead;
 };
 
-/**
- * Polls SecObserve for each board's product and mirrors its gate-failing
- * groups as `triage` cards. SecObserve owns the findings: the poll never
- * writes to it and never moves a card. The last poll's projection serves the
- * read-only summary and card reads until the next poll replaces it.
- */
 export function createWorkboardSecurityService(params: {
   store: Pick<
     WorkboardStore,
@@ -121,7 +113,6 @@ export function createWorkboardSecurityService(params: {
           if (action.kind === "create") {
             await store.create(action.input);
           } else {
-            // Comment first: a crash before the record lands repeats the comment rather than losing it.
             await store.addComment(action.cardId, { body: action.body });
             await store.update(action.cardId, {
               metadata: { automation: { security: action.finding } },
@@ -151,7 +142,6 @@ export function createWorkboardSecurityService(params: {
       try {
         boards.push(await pollBoard(board.id, productName));
       } catch (error) {
-        // The board's cards stay as they were: a failed read is never a resolution.
         boards.push({
           boardId: board.id,
           productName,
@@ -223,7 +213,6 @@ export function createWorkboardSecurityService(params: {
   };
 }
 
-/** The read-only operator.read Gateway methods over the last poll. */
 export function registerWorkboardSecurityMethods(options: {
   api: Pick<OpenClawPluginApi, "registerGatewayMethod">;
   store: Pick<WorkboardStore, "get" | "runOperation">;

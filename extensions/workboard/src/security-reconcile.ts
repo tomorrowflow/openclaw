@@ -4,10 +4,6 @@ import type { WorkboardLinkedCreateInput } from "./store-inputs.js";
 
 const MAX_LISTED_LOCATIONS = 40;
 
-/**
- * One write a poll makes on a board: a new `triage` card for a group, or a
- * comment followed by the card's new `automation.security` record.
- */
 export type SecurityAction =
   | { kind: "create"; input: WorkboardLinkedCreateInput }
   | { kind: "comment"; cardId: string; body: string; finding: WorkboardSecurityFinding };
@@ -57,16 +53,10 @@ function nextSecNumber(cards: readonly WorkboardCard[]): number {
   return highest + 1;
 }
 
-/**
- * The writes that bring one board's security cards in line with its product's
- * gate-failing groups. Pure: SecObserve keeps every finding's state, and a card
- * only ever gets created or commented on, never moved.
- */
 export function reconcileSecurityBoard(params: {
   boardId: string;
   product: SecObserveProduct;
   groups: readonly SecurityGroup[];
-  /** Every card on the board, archived ones included. */
   cards: readonly WorkboardCard[];
   uiUrl: string;
   now: number;

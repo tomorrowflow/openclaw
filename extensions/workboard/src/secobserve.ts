@@ -12,11 +12,9 @@ const SECOBSERVE_TIMEOUT_MS = 30_000;
 const SECOBSERVE_MAX_BYTES = 4 * 1024 * 1024;
 const SECOBSERVE_MAX_PAGES = 50;
 
-/** `plugins.entries.workboard.config.security.secobserve` without its token. */
 export type SecObserveConfig = {
   apiUrl: string;
   uiUrl: string;
-  /** Board id to product name; a board without an entry maps to the product named like it. */
   productOverrides: Record<string, string>;
 };
 
@@ -76,7 +74,6 @@ const observationSchema = z.object({
 const pageSchema = <T extends z.ZodType>(item: T) =>
   z.object({ next: z.string().nullable(), results: z.array(item) });
 
-/** A SecObserve product as the poll reads it. */
 export type SecObserveProduct = {
   id: number;
   name: string;
@@ -85,7 +82,6 @@ export type SecObserveProduct = {
   counts: Record<WorkboardSecuritySeverity, number>;
 };
 
-/** One observation on the default branch that fails the product's security gate. */
 export type SecObserveObservation = {
   id: number;
   rule: string;
@@ -150,7 +146,6 @@ function toObservation(raw: z.infer<typeof observationSchema>): SecObserveObserv
 }
 
 export type SecObserveClient = {
-  /** The product named exactly `name`, or undefined when SecObserve has none. */
   product(name: string): Promise<SecObserveProduct | undefined>;
   failingObservations(product: SecObserveProduct): Promise<SecObserveObservation[]>;
 };
@@ -219,13 +214,11 @@ export function createSecObserveClient(params: {
   };
 }
 
-/** What one gate-failing group's card follows: a product, a scanner, and a rule. */
 export type SecurityGroup = {
   key: string;
   scanner: string;
   rule: string;
   severity: WorkboardSecuritySeverity;
-  /** Sorted by location. */
   observations: SecObserveObservation[];
   locationsDigest: string;
 };
@@ -259,7 +252,6 @@ export function worstSeverity(
   return worst;
 }
 
-/** Groups a product's gate-failing observations by scanner and rule, worst first, then by rule. */
 export function groupSecurityObservations(
   productName: string,
   observations: readonly SecObserveObservation[],

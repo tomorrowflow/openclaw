@@ -40,7 +40,6 @@ function card(id: string, title: string, automation?: WorkboardCard["metadata"])
   };
 }
 
-/** Applies a poll's actions to an in-memory board the way the service applies them to the store. */
 function applyActions(cards: WorkboardCard[], actions: SecurityAction[]): string[] {
   const comments: string[] = [];
   for (const action of actions) {

@@ -11,7 +11,7 @@ import {
 import { definedFields } from "../record-fields.js";
 import { normalizeRunId } from "./store-value-normalizers.js";
 
-// Host-issued automation state: only trusted store writes may set launch state, and
+// Host-issued automation run state: only trusted store writes may set it, and
 // a stored value that fails these shapes is dropped rather than repaired.
 
 function normalizeLaunchTimestamp(value: unknown): number | undefined {
@@ -71,10 +71,6 @@ export function normalizeLaunchState(value: unknown): WorkboardLaunchState | und
   return undefined;
 }
 
-/**
- * A security card's `automation.security` from raw automation, or the stored one
- * when the raw record names none. The SecObserve poll writes it; see `WorkboardSecurityFinding`.
- */
 export function normalizeSecurityFinding(
   record: Record<string, unknown>,
   fallback: WorkboardSecurityFinding | undefined,
