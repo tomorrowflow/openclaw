@@ -172,6 +172,21 @@ describe("reconcileSecurityBoard", () => {
     ]);
   });
 
+  it("keeps a long rule title within the card title limit", () => {
+    const rule = `trivy.${"x".repeat(240)}`;
+    const { actions } = poll([], [observation(13, rule, "server/Dockerfile:1")]);
+    const title = actions[0]?.kind === "create" ? String(actions[0].input.title) : "";
+    expect(title).toHaveLength(180);
+    expect(title).toMatch(/^\[SEC-01\] trivy\.x+…$/);
+  });
+
+  it("stays quiet when an edit only moves a finding's line", () => {
+    const cards: WorkboardCard[] = [];
+    poll(cards, [observation(13, SQL, "server/webapp/db.py:832")]);
+
+    expect(poll(cards, [observation(13, SQL, "server/webapp/db.py:840")]).actions).toEqual([]);
+  });
+
   it("creates no card when nothing fails the gate", () => {
     expect(poll([], []).actions).toEqual([]);
   });

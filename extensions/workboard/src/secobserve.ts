@@ -284,7 +284,14 @@ export function groupSecurityObservations(
         rule,
         severity: worstSeverity(sorted.map((entry) => entry.severity)),
         observations: sorted,
-        locationsDigest: digest(sorted.map((entry) => entry.location).join("\n"), 16),
+        // Lines move on every edit above a finding; only files and counts mark a real change.
+        locationsDigest: digest(
+          sorted
+            .map((entry) => entry.location.replace(/:\d+$/, ""))
+            .toSorted()
+            .join("\n"),
+          16,
+        ),
       };
     })
     .toSorted(

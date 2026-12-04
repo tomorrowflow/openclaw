@@ -102,8 +102,10 @@ describe("Security tab", () => {
   });
 
   it("says when the group no longer fails the gate", async () => {
-    const container = renderDrawer(securityCard({ ...FINDING, resolvedAt: 1 }), {
+    const resolved = { ...FINDING, resolvedAt: 1 };
+    const container = renderDrawer(securityCard(resolved), {
       ...READ,
+      finding: resolved,
       observations: [],
     });
 
@@ -116,6 +118,17 @@ describe("Security tab", () => {
         "Resolved in SecObserve: nothing in this group fails the security gate.",
       ),
     );
+  });
+
+  it("does not call a finding resolved when the poll has no data for it", async () => {
+    const container = renderDrawer(securityCard(FINDING), { ...READ, observations: [] });
+
+    const panel = expectDefined(
+      container.querySelector("#workboard-detail-panel-security"),
+      "security panel",
+    );
+    await waitForFast(() => expect(text(panel)).toContain("No current SecObserve data"));
+    expect(text(panel)).not.toContain("Resolved in SecObserve");
   });
 
   it("is absent on a card that follows no finding", () => {

@@ -119,7 +119,13 @@ export function SecurityPanel(props: {
           </dl>
           <Show
             when={read().observations.length}
-            fallback={<p class="workboard-security__note">{t("workboard.securityResolved")}</p>}
+            fallback={
+              <p class="workboard-security__note">
+                {read().finding.resolvedAt === undefined
+                  ? t("workboard.securityNoCurrentData")
+                  : t("workboard.securityResolved")}
+              </p>
+            }
           >
             <ul class="workboard-security__observations">
               <For each={read().observations}>

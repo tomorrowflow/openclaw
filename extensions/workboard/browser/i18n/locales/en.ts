@@ -267,6 +267,8 @@ export default {
     securityProductLink: "Open in SecObserve",
     securityLoading: "Loading the finding…",
     securityResolved: "Resolved in SecObserve: nothing in this group fails the security gate.",
+    securityNoCurrentData:
+      "No current SecObserve data for this finding. The last poll failed or has not run yet.",
     securitySeverity: "Severity",
     securityRule: "Rule",
     securityScanner: "Scanner",

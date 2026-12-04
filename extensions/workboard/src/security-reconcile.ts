@@ -3,6 +3,7 @@ import type { SecObserveProduct, SecurityGroup } from "./secobserve.js";
 import type { WorkboardLinkedCreateInput } from "./store-inputs.js";
 
 const MAX_LISTED_LOCATIONS = 40;
+const MAX_TITLE_LENGTH = 180;
 
 export type SecurityAction =
   | { kind: "create"; input: WorkboardLinkedCreateInput }
@@ -43,6 +44,11 @@ function findingOf(
   };
 }
 
+function cardTitle(number: number, rule: string): string {
+  const title = `[SEC-${String(number).padStart(2, "0")}] ${rule}`;
+  return title.length > MAX_TITLE_LENGTH ? `${title.slice(0, MAX_TITLE_LENGTH - 1)}…` : title;
+}
+
 function nextSecNumber(cards: readonly WorkboardCard[]): number {
   let highest = 0;
   for (const card of cards) {
@@ -66,7 +72,7 @@ export function reconcileSecurityBoard(params: {
   const tracked = new Map<string, { cardId: string; finding: WorkboardSecurityFinding }>();
   for (const card of params.cards) {
     const finding = card.metadata?.automation?.security;
-    if (finding?.key.startsWith(`sec:${product.name}:`)) {
+    if (finding?.productId === product.id) {
       tracked.set(finding.key, { cardId: card.id, finding });
     }
   }
@@ -82,7 +88,7 @@ export function reconcileSecurityBoard(params: {
         kind: "create",
         input: {
           boardId: params.boardId,
-          title: `[SEC-${String(number).padStart(2, "0")}] ${group.rule}`,
+          title: cardTitle(number, group.rule),
           status: "triage",
           labels: ["security"],
           idempotencyKey: group.key,
