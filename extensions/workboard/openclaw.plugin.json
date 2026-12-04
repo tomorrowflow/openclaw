@@ -373,6 +373,70 @@
         "required": [
           "port"
         ]
+      },
+      "security": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Security findings on boards. Absent = every security feature is off.",
+        "properties": {
+          "secobserve": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "A SecObserve instance. Every 30 minutes Workboard reads each board's product (named like the board) and files one triage card per scanner and rule whose observations fail the product's security gate on its default branch. SecObserve keeps the findings' state; Workboard never writes to it.",
+            "properties": {
+              "apiUrl": {
+                "type": "string",
+                "minLength": 1,
+                "description": "SecObserve API base URL, without /api."
+              },
+              "uiUrl": {
+                "type": "string",
+                "minLength": 1,
+                "description": "SecObserve web UI base URL, used for links."
+              },
+              "token": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "SecretRef to a SecObserve API token. Workboard only reads SecObserve.",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "env",
+                      "file",
+                      "exec",
+                      "store"
+                    ]
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source",
+                  "provider",
+                  "id"
+                ]
+              },
+              "productOverrides": {
+                "type": "object",
+                "description": "Board id to SecObserve product name, for a board whose product is named differently.",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "apiUrl",
+              "uiUrl",
+              "token"
+            ]
+          }
+        }
       }
     }
   },
@@ -381,6 +445,11 @@
       "paths": [
         {
           "path": "github.repos.*.token",
+          "expected": "string",
+          "ownerKind": "capability"
+        },
+        {
+          "path": "security.secobserve.token",
           "expected": "string",
           "ownerKind": "capability"
         }
