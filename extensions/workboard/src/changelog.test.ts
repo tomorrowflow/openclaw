@@ -1,9 +1,12 @@
 // Workboard tests cover a project board's changelog: the facts an entry snapshots, its freshness, and the operator's edits.
+import { expectDefined } from "@openclaw/normalization-core";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
 import { changelogFreshness, projectChangelogFacts } from "./changelog.js";
 import { NODE_TARGET, publishedRounds } from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import { createWorkboardTools } from "./tools.js";
+import { readPayload } from "./tools.test-support.js";
 
 const DAY = 24 * 60 * 60_000;
 const NOW = Date.parse("2026-12-04T12:00:00Z");
@@ -209,6 +212,36 @@ describe("changelog store", () => {
     expect(await store.changelog({ boardId: "app" })).toEqual({
       entries: [],
       health: { freshness: "none" },
+    });
+  });
+
+  it("validates a write at the tool and reports what the next entry would cover", async () => {
+    const store = await projectBoard();
+    const tools = new Map(createWorkboardTools({ store }).map((tool) => [tool.name, tool]));
+    const changelog = expectDefined(tools.get("workboard_changelog"), "workboard_changelog tool");
+    const write = {
+      action: "write",
+      boardId: "app",
+      narrative: "Start.",
+      proposedHealth: "at_risk",
+      healthReason: "The verifier node is offline.",
+    };
+
+    expect(
+      readPayload(await changelog.execute("prepare", { action: "prepare", boardId: "app" })),
+    ).toMatchObject({ board: { id: "app" }, needsBaseline: true });
+    await expect(changelog.execute("level", { ...write, proposedHealth: "great" })).rejects.toThrow(
+      "Invalid option",
+    );
+    await expect(changelog.execute("narrative", { ...write, narrative: "  " })).rejects.toThrow(
+      "narrative is required.",
+    );
+
+    expect(readPayload(await changelog.execute("write", write))).toMatchObject({
+      entry: {
+        kind: "baseline",
+        proposedHealth: { level: "at_risk", reason: "The verifier node is offline." },
+      },
     });
   });
 });

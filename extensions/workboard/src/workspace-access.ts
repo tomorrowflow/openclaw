@@ -51,6 +51,7 @@ export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_board_archive",
   "workboard_board_delete",
   "workboard_stats",
+  "workboard_changelog",
   "workboard_runs",
   "workboard_specify",
   "workboard_decompose",

@@ -2,7 +2,13 @@ import { jsonResult, readNumberParam, readStringParam } from "openclaw/plugin-sd
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
+import { z } from "zod";
 import { redactCard, redactDispatchResult } from "./card-redaction.js";
+import {
+  changelogHealthLevelSchema,
+  changelogHealthReasonSchema,
+  changelogNarrativeSchema,
+} from "./changelog.js";
 import type { WorkboardHealthReader } from "./health.js";
 import type { WorkboardAgentActor } from "./store-inputs.js";
 import type { WorkboardStore } from "./store.js";
@@ -25,6 +31,12 @@ const OptionalNextStatusField = Type.Optional(
 const OptionalOperatorNoteField = Type.Optional(
   Type.String({ description: "Optional operator note." }),
 );
+
+const changelogWriteSchema = z.object({
+  narrative: changelogNarrativeSchema,
+  proposedHealth: changelogHealthLevelSchema,
+  healthReason: changelogHealthReasonSchema.min(1, "healthReason is required."),
+});
 
 // Schemas are module-owned; each factory call binds fresh execution and claim authority.
 const toolSchemas = {
@@ -99,6 +111,21 @@ const toolSchemas = {
         description:
           "Include the factory health: automation jobs, target node liveness, and inference profile windows.",
       }),
+    ),
+  }),
+  changelog: strictObject({
+    action: Type.Union([Type.Literal("prepare"), Type.Literal("write")]),
+    boardId: Type.String({ description: "Project board id." }),
+    narrative: Type.Optional(
+      Type.String({ description: "write: what moved and why, in Markdown." }),
+    ),
+    proposedHealth: Type.Optional(
+      Type.Union([Type.Literal("on_track"), Type.Literal("at_risk"), Type.Literal("blocked")], {
+        description: "write: the health you propose; the operator confirms it.",
+      }),
+    ),
+    healthReason: Type.Optional(
+      Type.String({ description: "write: one sentence for the proposed health." }),
     ),
   }),
   specify: strictObject({
@@ -331,6 +358,34 @@ export function createWorkboardOrchestrationTools(params: {
               }
             : {}),
           ...(record.health === true ? { health: await readHealth() } : {}),
+        });
+      },
+    },
+    {
+      name: "workboard_changelog",
+      label: "Workboard Changelog",
+      description:
+        "Keep a project board's changelog. prepare returns the facts since the last entry; write stores your narrative and proposed health with those facts. The first write is the baseline; a later write is refused when nothing moved.",
+      parameters: toolSchemas.changelog,
+      execute: async (_toolCallId, rawParams) => {
+        const record = asNonArrayRecord(rawParams);
+        const boardId = readStringParam(record, "boardId", { required: true });
+        if (record.action === "prepare") {
+          return jsonResult(await store.prepareChangelogEntry(boardId));
+        }
+        if (record.action !== "write") {
+          throw new Error("action must be prepare or write.");
+        }
+        const input = changelogWriteSchema.safeParse(record);
+        if (!input.success) {
+          throw new Error(input.error.issues.map((issue) => issue.message).join(" "));
+        }
+        return jsonResult({
+          entry: await store.writeChangelogEntry({
+            boardId,
+            narrative: input.data.narrative,
+            proposedHealth: { level: input.data.proposedHealth, reason: input.data.healthReason },
+          }),
         });
       },
     },
