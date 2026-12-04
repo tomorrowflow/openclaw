@@ -11,7 +11,7 @@ import { createWorkboardChangeEventService } from "./src/change-events.js";
 import { registerWorkboardCommand } from "./src/command.js";
 import { dispatchAndStartWorkboardCards } from "./src/dispatcher.js";
 import { createWorkboardFeedService } from "./src/feed-service.js";
-import { HELD_MERGE_NAMESPACE, type WorkboardCardFeed } from "./src/feed.js";
+import { FEED_BUTTON_NAMESPACE, type WorkboardCardFeed } from "./src/feed.js";
 import { createWorkboardHealthService } from "./src/health.js";
 import {
   readWorkboardLifecycleSessions,
@@ -268,7 +268,7 @@ export default definePluginEntry({
     api.on("inbound_claim", (event, context) => feed.claim(event, context));
     api.registerInteractiveHandler({
       channel: "discord",
-      namespace: HELD_MERGE_NAMESPACE,
+      namespace: FEED_BUTTON_NAMESPACE,
       handler: (context) => feed.press(context),
     });
     api.on("gateway_start", (_event, context) => lifecycleSync.onGatewayStart(context.abortSignal));

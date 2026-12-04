@@ -1,13 +1,16 @@
-import type {
-  WorkboardCard,
-  WorkboardComment,
-  WorkboardCommentSource,
-  WorkboardNodeHandoff,
-  WorkboardNodeVerification,
-  WorkboardOrchestrationSettings,
-  WorkboardPullRequestState,
-  WorkboardStatus,
-  WorkboardVerificationVerdict,
+import {
+  workboardAgentDecides,
+  type WorkboardCard,
+  type WorkboardComment,
+  type WorkboardCommentSource,
+  type WorkboardNodeChanges,
+  type WorkboardNodeHandoff,
+  type WorkboardNodeVerification,
+  type WorkboardOperatorCard,
+  type WorkboardOrchestrationSettings,
+  type WorkboardPullRequestState,
+  type WorkboardStatus,
+  type WorkboardVerificationVerdict,
 } from "@openclaw/workboard-contract";
 import { definedFields } from "../record-fields.js";
 import { type PublishedReviewRound, publishedReviewRounds } from "./review-decisions.js";
@@ -42,7 +45,16 @@ export type WorkboardFeedFacts = {
   crossVerification?: FeedVerdict;
   review?: { count: number; round: number; verdict: PublishedReviewRound["verdict"] };
   reworkRound?: number;
+  /** A rung-a round ready for the operator's decision, named by its imported head. */
+  decision?: FeedDecision;
   commentsThrough: number;
+};
+
+type FeedDecision = {
+  round: number;
+  headCommit: string;
+  changes?: WorkboardNodeChanges["totals"];
+  previewUrl?: string;
 };
 
 /**
@@ -83,6 +95,7 @@ type FeedEventFields = {
   pr_held: { paths: string[]; headCommit: string };
   pr_merged: { url: string; auto: boolean };
   rework: { round: number };
+  decide: FeedDecision;
   needs_user: unknown;
   blocked: unknown;
   done: unknown;
@@ -119,26 +132,32 @@ export type FeedRenderContext = {
   orchestration?: Pick<WorkboardOrchestrationSettings, "verifier" | "crossVerifier">;
 };
 
-/** The interactive namespace of the hold post's buttons. */
-export const HELD_MERGE_NAMESPACE = "workboard-held";
+/**
+ * The interactive namespace of the feed's buttons. It keeps the name of its
+ * first use, the hold post, so buttons already posted still reach the feed.
+ */
+export const FEED_BUTTON_NAMESPACE = "workboard-held";
 
-type HeldMergeAction = "approve" | "hold";
+/** Hold post: approve or keep holding the merge. Decision post: accept or rework the round. */
+type FeedButtonAction = "approve" | "hold" | "accept" | "rework";
+const FEED_BUTTON_ACTIONS: ReadonlySet<string> = new Set(["approve", "hold", "accept", "rework"]);
 
 /**
- * A button's callback data: the card and the head the hold was read at.
- * It names what was pressed, never who may press it.
+ * A button's callback data: the card and the head the post was read at, so a
+ * press on an older post is refused. It names what was pressed, never who may
+ * press it.
  */
-function heldMergeCallback(action: HeldMergeAction, cardId: string, headCommit: string): string {
-  return `${HELD_MERGE_NAMESPACE}:${action}:${cardId}:${headCommit}`;
+function feedButtonCallback(action: FeedButtonAction, cardId: string, headCommit: string): string {
+  return `${FEED_BUTTON_NAMESPACE}:${action}:${cardId}:${headCommit}`;
 }
 
+export type FeedButtonPress = { action: FeedButtonAction; cardId: string; headCommit: string };
+
 /** Reads a press's payload, the callback data after the namespace. */
-export function parseHeldMergePayload(
-  payload: string,
-): { action: HeldMergeAction; cardId: string; headCommit: string } | undefined {
+export function parseFeedButtonPayload(payload: string): FeedButtonPress | undefined {
   const [action, cardId, headCommit, ...rest] = payload.split(":");
-  return (action === "approve" || action === "hold") && cardId && headCommit && !rest.length
-    ? { action, cardId, headCommit }
+  return action && FEED_BUTTON_ACTIONS.has(action) && cardId && headCommit && !rest.length
+    ? { action: action as FeedButtonAction, cardId, headCommit }
     : undefined;
 }
 
@@ -157,7 +176,36 @@ function feedVerdict(record: WorkboardNodeVerification | undefined) {
     : undefined;
 }
 
-export function collectFeedFacts(card: WorkboardCard): WorkboardFeedFacts {
+/**
+ * The round the operator decides now: imported, at rung a, and past the wait
+ * for its verification and verdict (`stage` from the operator view).
+ */
+function feedDecision(card: WorkboardOperatorCard): FeedDecision | undefined {
+  const worktree = card.metadata?.automation?.target?.worktree;
+  const handoff = worktree?.handoff;
+  const stage = card.stage?.kind;
+  if (
+    handoff?.phase !== "imported" ||
+    workboardAgentDecides(worktree?.rung) ||
+    (stage !== "awaiting_review" && stage !== "review_incomplete")
+  ) {
+    return undefined;
+  }
+  const round = worktree?.rework?.round ?? 0;
+  const preview = card.preview;
+  return definedFields<FeedDecision>({
+    round,
+    headCommit: handoff.headCommit,
+    changes: card.rounds?.find((entry) => entry.round === round)?.changes?.totals,
+    previewUrl:
+      preview?.state === "up" && preview.headCommit === handoff.headCommit
+        ? preview.url
+        : undefined,
+  });
+}
+
+/** The card's feed facts, read from the operator view so hidden results stay hidden. */
+export function collectFeedFacts(card: WorkboardOperatorCard): WorkboardFeedFacts {
   const target = card.metadata?.automation?.target;
   const worktree = target?.worktree;
   const handoff = worktree?.handoff;
@@ -187,6 +235,7 @@ export function collectFeedFacts(card: WorkboardCard): WorkboardFeedFacts {
       ? { count: reviews.length, round: review.round, verdict: review.verdict }
       : undefined,
     reworkRound: worktree?.rework?.round,
+    decision: feedDecision(card),
     commentsThrough: newestComment,
   });
 }
@@ -231,6 +280,10 @@ export function diffFeedFacts(prev: WorkboardFeedFacts, next: WorkboardFeedFacts
   }
   if ((next.reworkRound ?? 0) > (prev.reworkRound ?? 0)) {
     events.push({ kind: "rework", round: next.reworkRound ?? 0 });
+  }
+  // A preview coming up later does not post the decision again.
+  if (next.decision && next.decision.headCommit !== prev.decision?.headCommit) {
+    events.push({ kind: "decide", ...next.decision });
   }
   if (next.needsUser && !prev.needsUser) {
     events.push({ kind: "needs_user" });
@@ -338,18 +391,44 @@ const TEMPLATES: Templates = {
     buttons: [
       {
         label: "Approve merge",
-        value: heldMergeCallback("approve", ctx.cardId, e.headCommit),
+        value: feedButtonCallback("approve", ctx.cardId, e.headCommit),
         style: "success",
       },
       {
         label: "Keep holding",
-        value: heldMergeCallback("hold", ctx.cardId, e.headCommit),
+        value: feedButtonCallback("hold", ctx.cardId, e.headCommit),
         style: "secondary",
       },
     ],
   }),
   pr_merged: (e) => post(WORKBOARD, `PR merged${e.auto ? " by Workboard" : ""}: ${quiet(e.url)}`),
   rework: (e, ctx) => post(WORKBOARD, `Rework round ${e.round} -> @${ctx.agentId ?? "dev"}`),
+  decide: (e, ctx) => ({
+    ...post(
+      WORKBOARD,
+      [
+        `${ctx.ref}${e.round ? ` rework round ${e.round}` : ""} waits for your decision.`,
+        ...(e.changes
+          ? [`Changed: ${e.changes.files} files, +${e.changes.added} -${e.changes.deleted}.`]
+          : []),
+        ...(e.previewUrl ? [`Preview: ${quiet(e.previewUrl)}`] : []),
+        "Dev's verdict and the verification stay hidden until you decide. Accept publishes the draft PR. Rework publishes it too and sends the round back with the review findings.",
+      ].join("\n"),
+      true,
+    ),
+    buttons: [
+      {
+        label: "Accept",
+        value: feedButtonCallback("accept", ctx.cardId, e.headCommit),
+        style: "success",
+      },
+      {
+        label: "Rework",
+        value: feedButtonCallback("rework", ctx.cardId, e.headCommit),
+        style: "secondary",
+      },
+    ],
+  }),
   needs_user: (_e, ctx) => post(WORKBOARD, `${ctx.ref} needs you.`, true),
   blocked: (_e, ctx) => post(WORKBOARD, `${ctx.ref} is blocked.`, true),
   done: (_e, ctx) => post(WORKBOARD, `${ctx.ref} is done.`),

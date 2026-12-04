@@ -31,9 +31,10 @@ import {
   feedCardRef,
   feedCommentEvents,
   feedThreadName,
-  parseHeldMergePayload,
+  parseFeedButtonPayload,
   renderFeedEvent,
   type FeedButton,
+  type FeedButtonPress,
   type FeedEvent,
   type FeedPersona,
   type WorkboardCardFeed,
@@ -56,6 +57,7 @@ type FeedStore = Pick<
   | "listBoards"
   | "addComment"
   | "get"
+  | "move"
   | "recordMerge"
 >;
 
@@ -74,7 +76,7 @@ export type WorkboardFeedService = OpenClawPluginService & {
     ctx: PluginHookInboundClaimContext,
   ) => Promise<PluginHookInboundClaimResult | undefined>;
   health: () => WorkboardHealthFeed | undefined;
-  /** The Discord interactive handler for the hold post's buttons. */
+  /** The Discord interactive handler for the hold and decision posts' buttons. */
   press: (ctx: unknown) => Promise<{ handled: boolean }>;
 };
 
@@ -571,9 +573,7 @@ export function createWorkboardFeedService(params: {
    * approval merges, and the merge reads the card again right before it
    * merges. Returns the outcome the thread sees.
    */
-  const pressHeld = async (
-    held: NonNullable<ReturnType<typeof parseHeldMergePayload>>,
-  ): Promise<string> => {
+  const pressHeld = async (held: FeedButtonPress): Promise<string> => {
     const head = held.headCommit.slice(0, 7);
     if (held.action === "hold") {
       await operatorComment(held.cardId, `Kept holding the PR at ${head} from Discord.`);
@@ -591,6 +591,36 @@ export function createWorkboardFeedService(params: {
     }
     await operatorComment(held.cardId, `Approved the held PR merge at ${head} from Discord.`);
     return `Merged${result.mergeCommit ? ` as ${result.mergeCommit.slice(0, 7)}` : ""}. The regression watch follows it for 7 days.`;
+  };
+
+  /**
+   * The operator's press on a decision post: the same move to done or todo
+   * as in the Control UI, so its readiness checks apply. A rework comment
+   * that only points at the verdict briefs the round with the verdict in full.
+   */
+  const pressDecision = async (press: FeedButtonPress): Promise<string> => {
+    const card = await store.get(press.cardId);
+    const handoff = card?.metadata?.automation?.target?.worktree?.handoff;
+    if (
+      card?.status !== "review" ||
+      handoff?.phase !== "imported" ||
+      handoff.headCommit !== press.headCommit
+    ) {
+      return "This round is already decided or was replaced. Check the card.";
+    }
+    if (press.action === "rework") {
+      // Before the move, so the round's brief reads it. A refused move leaves
+      // it on the card; accepted, as the post only shows once the round is ready.
+      await operatorComment(press.cardId, "Rework as recommended, from Discord.");
+      await store.move(press.cardId, "todo", undefined);
+      return "Sent back for rework. Workboard publishes the draft PR and starts the next round with the review findings.";
+    }
+    await store.move(press.cardId, "done", undefined);
+    await operatorComment(
+      press.cardId,
+      `Accepted the round at ${press.headCommit.slice(0, 7)} from Discord.`,
+    );
+    return "Accepted. Workboard publishes the draft PR.";
   };
 
   return {
@@ -643,21 +673,24 @@ export function createWorkboardFeedService(params: {
     health: () => health,
     async press(ctx) {
       const press = readPress(ctx);
-      const held = press ? parseHeldMergePayload(press.payload) : undefined;
-      if (!press || !held) {
+      const pressed = press ? parseFeedButtonPayload(press.payload) : undefined;
+      if (!press || !pressed) {
         return { handled: false };
       }
-      const operatorId = await cardOperator(held.cardId);
+      const operatorId = await cardOperator(pressed.cardId);
       if (!operatorId || press.senderId !== operatorId) {
         await press.reply({
-          text: "Only this board's operator can approve or keep holding its PRs.",
+          text: "Only this board's operator can press these buttons.",
           ephemeral: true,
         });
         return { handled: true };
       }
+      const decision = pressed.action === "accept" || pressed.action === "rework";
       // Serialized with passes so the claimed comment lands before the next
-      // pass reads the card, and so two presses cannot both merge.
-      const outcome = await serialize(() => pressHeld(held)).catch(
+      // pass reads the card, and so two presses cannot both merge or decide.
+      const outcome = await serialize(() =>
+        decision ? pressDecision(pressed) : pressHeld(pressed),
+      ).catch(
         (error: unknown) =>
           `Workboard could not finish this (${formatErrorMessage(error)}). Check the card and the PR before pressing again.`,
       );

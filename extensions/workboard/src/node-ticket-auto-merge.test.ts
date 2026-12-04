@@ -549,7 +549,7 @@ describe("held PR buttons in the board feed", () => {
     const before = await comments();
 
     expect(await press("someone", value("Approve merge"))).toEqual([
-      { text: "Only this board's operator can approve or keep holding its PRs.", ephemeral: true },
+      { text: "Only this board's operator can press these buttons.", ephemeral: true },
     ]);
     expect(await comments()).toEqual(before);
 

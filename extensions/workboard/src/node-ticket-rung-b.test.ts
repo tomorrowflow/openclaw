@@ -345,6 +345,33 @@ describe("Workboard rung b", () => {
     });
   });
 
+  it("moves an imported round for the operator when the feed's agent answers them in the card's thread", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const card = await importedDocsTicket(store);
+    await store.upsertBoard({
+      id: "default",
+      orchestration: {
+        feed: { channel: "discord", to: "chan-1", operatorId: "op-1", agentId: "chef" },
+      },
+    });
+    await store.addComment(card.id, { body: "Verdict: rework: no test" }, undefined, "agent:dev");
+    const chefTools = (sessionKey: string) =>
+      createWorkboardTools({ store, context: { agentId: "chef", sessionKey } });
+    const move = (sessionKey: string) =>
+      expectDefined(
+        chefTools(sessionKey).find((tool) => tool.name === "workboard_move"),
+        "workboard_move",
+      ).execute("move", { id: card.id, status: "todo" });
+
+    await expect(move("agent:chef:main")).rejects.toThrow("isn't published yet");
+    await expect(move("agent:chef:workboard-thread:other-card")).rejects.toThrow(
+      "isn't published yet",
+    );
+    await move(`agent:chef:workboard-thread:${card.id}`);
+
+    expect((await store.get(card.id))?.status).toBe("todo");
+  });
+
   it("refuses an agent's acceptance of a round that ran before its class reached rung b", async () => {
     const store = createWorkboardSqliteTestStore();
     const card = await importedDocsTicket(store, { later: { docs: { rung: "b" } } });
