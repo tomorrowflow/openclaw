@@ -20,7 +20,10 @@ const WORKBOARD_AUTOMATION_SWEEP_INTERVAL_MS = 60 * 60_000;
 type WorkboardAutomationNudgeInput = {
   cards: readonly WorkboardCard[];
   sessionKey?: string;
-  /** An operator comment can ask anything of the automation, so it always runs it. */
+  /**
+   * An operator comment can ask anything of the automation, so it runs it,
+   * except on a node ticket that holds it (see `commentLeftToNodeTicket`).
+   */
   operatorComment?: boolean;
 };
 
@@ -93,6 +96,25 @@ function nodeTicketNeedsAutomation(card: WorkboardCard): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Whether an operator comment on a node ticket is left to the ticket rather
+ * than to the board automation: the next round's brief carries it, whether
+ * the ticket is running (a round ending in review or questions) or handed off
+ * a round and waits in todo or ready. Accepted edge cases: a request to the
+ * automation written there (research, a follow-up card) waits for its next
+ * run, and a running round that ends blocked or grilling leaves the comment
+ * only in the brief's shortened recent comments.
+ */
+function commentLeftToNodeTicket(card: WorkboardCard): boolean {
+  const target = nodeTicketTarget(card);
+  return (
+    target !== undefined &&
+    (card.status === "running" ||
+      ((card.status === "todo" || card.status === "ready") &&
+        target.worktree?.handoff !== undefined))
+  );
 }
 
 export function createWorkboardAutomationNudgeService(params: {
@@ -275,12 +297,14 @@ export function createWorkboardAutomationNudgeService(params: {
       if (!owner || isCronOriginSession(input.sessionKey) || cards.length === 0) {
         return;
       }
-      // Only node ticket turn ends are gated: any other card's event may be what
-      // its board's automation (categorizing, triage) is for.
+      // Only node ticket turn ends and comments a node ticket holds are gated: any other card's
+      // event may be what its board's automation (categorizing, triage) is for.
       const gatedByBoard = new Map<string, boolean>();
       for (const card of cards) {
         const boardId = cardBoardId(card);
-        const gated = !input.operatorComment && nodeTicketTarget(card) !== undefined;
+        const gated = input.operatorComment
+          ? commentLeftToNodeTicket(card)
+          : nodeTicketTarget(card) !== undefined;
         gatedByBoard.set(boardId, (gatedByBoard.get(boardId) ?? true) && gated);
       }
       await nudgeBoards(gatedByBoard, owner, 0);

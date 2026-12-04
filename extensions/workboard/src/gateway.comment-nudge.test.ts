@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { nudgeContext } from "./lifecycle-sync.test-support.js";
+import { importNodeRound, startNodeCard } from "./node-ticket.test-support.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
@@ -50,6 +51,43 @@ describe("workboard.cards.comment automation nudge", () => {
       );
       expect(cronRespond.mock.calls[0]?.[0]).toBe(true);
       expect(request).toHaveBeenCalledOnce();
+    } finally {
+      service.stop();
+    }
+  });
+
+  it("leaves a comment on a running node ticket to the ticket unless a round waits on the board job", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({ id: "default", automationJobId: "job-review" });
+    const request = vi.fn().mockResolvedValue({ ok: true, ran: true });
+    const debug = vi.fn();
+    const service = createWorkboardAutomationNudgeService({ store });
+    // Each step starts the service afresh, which ends the previous step's cooldown.
+    const restart = async () => {
+      service.stop();
+      await service.start(
+        nudgeContext(request, { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug }),
+      );
+    };
+    const { api, invoke } = createGatewayMethodCapture();
+    registerWorkboardGatewayMethods({ api, store, onOperatorComment: service.nudge });
+    const comment = async (id: string) =>
+      (await invoke("workboard.cards.comment", { id, body: "rework as recommended" })).mock
+        .calls[0]?.[0];
+    try {
+      const { card: running } = await startNodeCard(store);
+      await restart();
+      expect(await comment(running.id)).toBe(true);
+      expect(request).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
+        expect.stringContaining("nudge skipped for board default"),
+      );
+
+      // Once a round on the board waits for its verdict, a comment runs the job.
+      await importNodeRound(store);
+      await restart();
+      expect(await comment(running.id)).toBe(true);
+      expect(request.mock.calls).toEqual([["job-review", "if-enabled"]]);
     } finally {
       service.stop();
     }

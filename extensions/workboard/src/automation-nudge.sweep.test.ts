@@ -1,11 +1,9 @@
 // Workboard tests cover the hourly sweep that runs a board's automation only while work waits on it.
-import { expectDefined } from "@openclaw/normalization-core";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { nudgeContext } from "./lifecycle-sync.test-support.js";
-import { nodeTicketTarget } from "./node-ticket.js";
-import { postVerdict, startNodeCard } from "./node-ticket.test-support.js";
+import { importNodeRound, postVerdict } from "./node-ticket.test-support.js";
 import type { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
@@ -15,28 +13,6 @@ const HOUR_MS = 60 * 60_000;
 afterEach(() => {
   vi.useRealTimers();
 });
-
-/** A rung a node ticket whose imported round waits in review for the board automation's verdict. */
-async function importRound(store: WorkboardStore) {
-  const { card } = await startNodeCard(store);
-  const running = expectDefined(await store.get(card.id), "running card");
-  const claim = expectDefined(running.metadata?.claim, "claim");
-  const worktree = expectDefined(nodeTicketTarget(running)?.worktree, "worktree");
-  await store.setNodeHandoff(
-    card.id,
-    {
-      worktreePath: worktree.path,
-      handoff: { phase: "imported", headCommit: "b".repeat(40), importedAt: Date.now() },
-    },
-    claim,
-  );
-  await store.releaseClaim(card.id, {
-    ownerId: claim.ownerId,
-    token: claim.token,
-    status: "review",
-  });
-  return card;
-}
 
 /** Advances fake time, then lets a sweep's store reads, which fake timers cannot drive, settle. */
 async function advance(store: WorkboardStore, ms: number) {
@@ -66,7 +42,7 @@ describe("Workboard automation sweep", () => {
       await advance(store, START_DELAY_MS);
       expect(enqueueRun, "an idle board").not.toHaveBeenCalled();
 
-      const card = await importRound(store);
+      const card = await importNodeRound(store);
       await advance(store, HOUR_MS);
       expect(enqueueRun.mock.calls).toEqual([["job-review", "if-enabled"]]);
 
@@ -83,7 +59,7 @@ describe("Workboard automation sweep", () => {
     vi.useFakeTimers();
     const store = createWorkboardSqliteTestStore();
     await store.upsertBoard({ id: "default", automationJobId: "job-review" });
-    await importRound(store);
+    await importNodeRound(store);
     const enqueueRun = vi.fn();
     enqueueRun.mockResolvedValueOnce({ ok: true, ran: false, reason: "already-running" });
     const { service } = await startSweep(store, enqueueRun);

@@ -100,6 +100,35 @@ describe("node ticket rework from review", () => {
     expect(feedback).toContain("Rework as recommended.");
   });
 
+  it("briefs a rework with an operator's comment written while the round ran, in full and apart from the review", async () => {
+    // Longer than the 400 chars the Recent comments list keeps of each comment.
+    const instruction = `Use the v2 export API. ${"The v1 endpoint is going away. ".repeat(15)}Keep the CSV header.`;
+    const { store, card, repos, handoffs, warn, github, gateway } = await finishNodeTicket({
+      duringRound: async (running, cardId) => {
+        await running.addComment(cardId, { body: instruction }, undefined, "operator");
+      },
+    });
+    await handoffs.resume(warn);
+    await postVerdict(store, card.id, "Verdict: rework: the export still calls v1");
+    git(repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    github.tokens.set("acme/app", "token-app");
+    github.openPulls.push("https://github.com/acme/app/pull/7");
+    await store.addComment(card.id, { body: "rework as recommended" }, undefined, "operator");
+
+    await store.move(card.id, "todo", undefined);
+    await handoffs.resume(warn);
+    await handoffs.resume(warn);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect((await store.get(card.id))?.status).toBe("running");
+    const message = String(
+      gateway.respond.mock.calls.findLast(([method]) => method === "sessions.create")?.[1]?.message,
+    );
+    expect(message.split("### Operator comments from your previous round")[1]).toContain(
+      instruction,
+    );
+    expect(message.split("### Review feedback")[1]?.split("###")[0]).not.toContain(instruction);
+  });
   it("refuses an operator's Start while a round moved to todo waits for its draft PR, then reworks it", async () => {
     const { store, card, repos, handoffs, warn, github, gateway } = await finishNodeTicket({});
     await handoffs.resume(warn);
