@@ -135,6 +135,7 @@ function createDefaultState(): WorkboardUiState {
     draftSaving: false,
     detailCardId: null,
     revealCardId: null,
+    overviewBoardId: null,
     detailTab: "overview",
     detailCommentBody: "",
     detailCommentDrafts: new Map(),

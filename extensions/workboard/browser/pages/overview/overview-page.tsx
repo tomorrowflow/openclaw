@@ -14,12 +14,15 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import type { WorkboardCapability } from "../../lib/workboard/capability.ts";
+import { type BoardChangelog, createBoardChangelog } from "../../lib/workboard/changelog.ts";
 import { WORKBOARD_CHANGED_EVENT, WORKBOARD_STATUSES } from "../../lib/workboard/types.ts";
 import { workboardPageTarget } from "../workboard/page-target.ts";
 import { CardStage } from "../workboard/view-card-content.tsx";
 import { cardRelativeTime } from "../workboard/view-card-time.tsx";
+import { ChangelogEntry } from "../workboard/view-changelog-entry.tsx";
 
 const compactTokens = new Intl.NumberFormat(undefined, { notation: "compact" });
+const CHANGELOG_ENTRIES = 200;
 
 function isPlainClick(event: MouseEvent): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
@@ -130,6 +133,8 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
     const marking = new Set<string>();
     // A failed read stays on screen while its card still waits in Needs you.
     let markError: { cardId: string; message: string } | undefined;
+    // The filtered board's full changelog; only a project board keeps one.
+    let changelog: { boardId: string; entries: BoardChangelog } | undefined;
     // The plain state above owns the page; this revision tells the rendering to reread it.
     const [revision, setRevision] = createSignal(0);
     const draw = () => {
@@ -151,7 +156,10 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
       inFlight = true;
       stale = false;
       void host
-        .request<WorkboardOverviewResult>("workboard.overview", {})
+        .request<WorkboardOverviewResult>(
+          "workboard.overview",
+          workboard.state.overviewBoardId ? { boardId: workboard.state.overviewBoardId } : {},
+        )
         .then(
           (loaded) => {
             result = loaded;
@@ -171,6 +179,29 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
             load();
           }
         });
+    };
+
+    const syncChangelog = () => {
+      const board = workboard.state.boards.find(
+        (entry) => entry.id === workboard.state.overviewBoardId,
+      );
+      const boardId = live() && board?.orchestration?.defaultTarget ? board.id : undefined;
+      if (boardId === changelog?.boardId) {
+        return;
+      }
+      changelog?.entries.dispose();
+      changelog = boardId
+        ? {
+            boardId,
+            entries: createBoardChangelog({
+              boardId: () => boardId,
+              limit: CHANGELOG_ENTRIES,
+              client: () => (host.connection.connected ? host : null),
+              onChange: draw,
+            }),
+          }
+        : undefined;
+      changelog?.entries.refresh();
     };
 
     const openCard = (event: MouseEvent, row: WorkboardOverviewCard) => {
@@ -361,11 +392,66 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
       );
     }
 
+    function ChangelogBand(props: { entries: BoardChangelog }) {
+      const entries = () => {
+        void revision();
+        return props.entries.view?.entries ?? [];
+      };
+      return (
+        <section class="workboard-overview__band" aria-labelledby="workboard-overview-changelog">
+          <h2 id="workboard-overview-changelog">
+            <span>{t("workboard.changelogTitle")}</span>
+            <span class="workboard-overview__count">{entries().length}</span>
+          </h2>
+          <Show when={read(() => props.entries.error)}>
+            {(message) => (
+              <p class="workboard-overview__empty" role="status">
+                {t("workboard.changelogUnavailable", { error: message() })}
+              </p>
+            )}
+          </Show>
+          <For
+            each={entries()}
+            keyed={(entry) => entry.id}
+            fallback={<p class="workboard-overview__empty">{t("workboard.changelogEmpty")}</p>}
+          >
+            {(entry) => (
+              <ChangelogEntry
+                entry={entry()}
+                canWrite={read(() => host.connection.connected && host.connection.canWrite)}
+                onUpdate={(patch) => void props.entries.update(entry().id, patch)}
+              />
+            )}
+          </For>
+        </section>
+      );
+    }
+
     function Page() {
+      const boards = () =>
+        read(() => workboard.state.boards.filter((board) => board.kind !== "sessions"));
       return (
         <section class="workboard-overview">
           <header class="workboard-overview__heading">
             <h1>{t("workboard.overviewTitle")}</h1>
+            <Show when={boards().length}>
+              <label class="workboard-overview__filter">
+                <span>{t("workboard.boardFilter")}</span>
+                <select
+                  value={read(() => workboard.state.overviewBoardId ?? "")}
+                  onChange={(event) => {
+                    workboard.state.overviewBoardId = event.currentTarget.value || null;
+                    stale = true;
+                    update();
+                  }}
+                >
+                  <option value="">{t("workboard.allBoards")}</option>
+                  <For each={boards()} keyed={(board) => board.id}>
+                    {(board) => <option value={board().id}>{workboardBoardName(board())}</option>}
+                  </For>
+                </select>
+              </label>
+            </Show>
           </header>
           <Show when={read(() => error)}>
             {(message) => (
@@ -393,17 +479,22 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
           >
             {(loaded) => <Result loaded={loaded()} />}
           </Show>
+          <Show when={read(() => changelog)}>
+            {(current) => <ChangelogBand entries={current().entries} />}
+          </Show>
         </section>
       );
     }
 
     const update = () => {
+      syncChangelog();
       draw();
       load();
     };
     const stopEvents = host.onEvent(WORKBOARD_CHANGED_EVENT, () => {
       stale = true;
       load();
+      changelog?.entries.refresh();
     });
     let connected = host.connection.connected;
     const stopHost = host.subscribe(() => {
@@ -424,6 +515,7 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
       },
       dispose() {
         disposed = true;
+        changelog?.entries.dispose();
         stopEvents();
         stopHost();
         stopCards();
