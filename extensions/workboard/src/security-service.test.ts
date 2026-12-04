@@ -79,6 +79,25 @@ describe("Workboard security service", () => {
     }
   });
 
+  it("leaves security cards alone while the product's gate is disabled", async () => {
+    const { security, routes, securityCards } = await setup(failing());
+    await security.poll();
+    const products = secObserveFixture("products.json") as {
+      results: Array<Record<string, unknown>>;
+    };
+    products.results[0]!.security_gate_passed = null;
+    routes["/api/products/"] = products;
+    routes["/api/observations/"] = secObserveFixture("observations-resolved.json");
+
+    await security.poll();
+    expect((await securityCards()).flatMap((card) => card.metadata?.comments ?? [])).toEqual([]);
+    expect(security.summary()).toMatchObject({
+      boards: expect.arrayContaining([
+        expect.objectContaining({ boardId: "voice-diary", gate: "disabled" }),
+      ]),
+    });
+  });
+
   it("treats a failed read as unknown, never as a resolution", async () => {
     const { security, routes, securityCards } = await setup(failing());
     await security.poll();

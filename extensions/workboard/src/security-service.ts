@@ -100,26 +100,29 @@ export function createWorkboardSecurityService(params: {
       }
       const observations = await client.failingObservations(product);
       const productGroups = groupSecurityObservations(product.name, observations);
-      await store.runOperation(async () => {
-        const actions = reconcileSecurityBoard({
-          boardId,
-          product,
-          groups: productGroups,
-          cards: await store.list({ boardId }),
-          uiUrl: config.uiUrl,
-          now: Date.now(),
-        });
-        for (const action of actions) {
-          if (action.kind === "create") {
-            await store.create(action.input);
-          } else {
-            await store.addComment(action.cardId, { body: action.body });
-            await store.update(action.cardId, {
-              metadata: { automation: { security: action.finding } },
-            });
+      // A disabled gate fails nothing, which says nothing about whether a finding was fixed.
+      if (product.gate !== "disabled") {
+        await store.runOperation(async () => {
+          const actions = reconcileSecurityBoard({
+            boardId,
+            product,
+            groups: productGroups,
+            cards: await store.list({ boardId }),
+            uiUrl: config.uiUrl,
+            now: Date.now(),
+          });
+          for (const action of actions) {
+            if (action.kind === "create") {
+              await store.create(action.input);
+            } else {
+              await store.addComment(action.cardId, { body: action.body });
+              await store.update(action.cardId, {
+                metadata: { automation: { security: action.finding } },
+              });
+            }
           }
-        }
-      });
+        });
+      }
       for (const group of productGroups) {
         groups.set(groupSlot(boardId, group.key), group);
       }
