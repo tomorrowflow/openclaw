@@ -57,8 +57,8 @@ def admin_jwt() -> str:
 
 def write_secret(path: Path, value: str) -> None:
     TOKENS.mkdir(mode=0o700, exist_ok=True)
-    path.write_text(value + "\n")
-    path.chmod(0o600)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+        handle.write(value + "\n")
 
 
 def find_one(auth: str, path: str, **filters: str) -> dict | None:

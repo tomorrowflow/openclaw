@@ -8,7 +8,7 @@ set -euo pipefail
 DIR="${SECOBSERVE_HOME:-$HOME/secobserve}"
 export PATH="$HOME/.local/bin:$PATH"
 cd "$DIR"
-mapfile -t entries < <(grep -v '^\s*$' repos.conf)
+mapfile -t entries < <(grep -Ev '^\s*(#|$)' repos.conf)
 [ "${#entries[@]}" -gt 0 ] || { echo "repos.conf is empty"; exit 0; }
 
 if [ "$#" -gt 0 ]; then
@@ -23,7 +23,8 @@ fi
 read -r board repo <<<"$line"
 
 work="$DIR/audit-work/$board"
-rm -rf "$work"
+clean_work() { rm -rf "$work" 2>/dev/null || docker run --rm -v "$DIR/audit-work:/w" alpine:3.22 rm -rf "/w/$board"; }
+clean_work
 mkdir -p "$work" "out/$board"
 git clone --quiet --depth 1 --branch main "https://github.com/$repo.git" "$work/repo"
 sarif="$work/agent-audit.sarif"
@@ -35,7 +36,7 @@ SARIF output path: $sarif
 FINDINGS for the coverage-check sub-agent: $sarif"
 
 cd "$work/repo"
-claude -p "$prompt" \
+timeout 2h claude -p "$prompt" --setting-sources user --strict-mcp-config \
   --allowedTools "Read Glob Grep Write Edit Agent Task TodoWrite Bash(docker:*) Bash(docker compose:*) Bash(python3:*) Bash(pytest:*) Bash(git:*) Bash(ls:*) Bash(cat:*) Bash(mkdir:*) Bash(swift:*) Bash(npm:*) Bash(pnpm:*) Bash(uv:*)" \
   --output-format json </dev/null >"$DIR/out/$board/agent-audit.result.json"
 cd "$DIR"
@@ -43,4 +44,4 @@ cd "$DIR"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "sarif" in d["$schema"] and d["version"] == "2.1.0"; d["runs"][0]["results"]' "$sarif"
 cp "$sarif" "out/$board/agent-audit.sarif"
 python3 soctl.py upload "$board" "out/$board/agent-audit.sarif" ""
-rm -rf "$work"
+clean_work

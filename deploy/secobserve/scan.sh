@@ -16,11 +16,12 @@ note() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
 run_scanner() {
   local board="$1" entrypoint="$2" report="$3"; shift 3
-  docker run --rm --network host --user "$(id -u):$(id -g)" \
+  rm -f "out/$board/$report"
+  SO_API_TOKEN="$(cat "tokens/$board.upload")" docker run --rm --network host --user "$(id -u):$(id -g)" \
     -v "$DIR/repos/$board:/src:ro" -v "$DIR/out/$board:/out" -v "$DIR/cache:/cache" \
     -e HOME=/tmp -e TRIVY_CACHE_DIR=/cache/trivy -e GITHUB_WORKSPACE=/out -e RUN_DIRECTORY=/src -e TARGET=. \
     -e REPORT_NAME="$report" -e SO_UPLOAD=true -e SO_API_BASE_URL=http://127.0.0.1:18301 \
-    -e SO_API_TOKEN="$(cat "tokens/$board.upload")" -e SO_PRODUCT_NAME="$board" -e SO_BRANCH_NAME=main \
+    -e SO_API_TOKEN -e SO_PRODUCT_NAME="$board" -e SO_BRANCH_NAME=main \
     "$@" --entrypoint "/entrypoints/$entrypoint" "$SCANNERS" >"out/$board/$report.log" 2>&1 \
     && note "$board $report imported" && return
   # A clean Betterleaks run writes "[]", which no parser accepts. An empty SARIF
@@ -47,7 +48,7 @@ scan_board() {
   run_scanner "$board" entrypoint_trivy_filesystem.sh trivy-fs.json
   run_scanner "$board" entrypoint_trivy_config.sh trivy-config.sarif
   run_scanner "$board" entrypoint_betterleaks.sh betterleaks.json
-  if git -C "$src" ls-files '*.py' | grep -q .; then
+  if [ -n "$(git -C "$src" ls-files '*.py')" ]; then
     run_scanner "$board" entrypoint_bandit.sh bandit.sarif -e "FURTHER_PARAMETERS=--skip B101"
   fi
   if [ -d "$src/.github/workflows" ]; then
@@ -60,9 +61,10 @@ scan_board() {
   fi
 }
 
-while read -r board repo; do
-  [ -z "${board:-}" ] && continue
-  if [ "$#" -gt 0 ] && ! printf '%s\n' "$@" | grep -qx "$board"; then continue; fi
+[ -s repos.conf ] || { note "repos.conf is missing or empty"; exit 1; }
+while read -r board repo || [ -n "${board:-}" ]; do
+  case "${board:-#}" in \#*) continue ;; esac
+  if [ "$#" -gt 0 ] && ! printf '%s\n' "$@" | grep -Fxq -- "$board"; then continue; fi
   scan_board "$board" "$repo"
 done < repos.conf
 

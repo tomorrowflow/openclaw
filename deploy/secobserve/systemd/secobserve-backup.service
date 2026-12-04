@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10m
 User=frogger
 Environment=HOME=/home/frogger
 Environment=PATH=/home/frogger/.local/bin:/usr/local/bin:/usr/bin:/bin

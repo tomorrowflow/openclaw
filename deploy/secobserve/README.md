@@ -52,11 +52,16 @@ systemctl list-timers 'secobserve-*'
 journalctl -u secobserve-scan -n 50
 ```
 
-The admin password is `SO_ADMIN_PASSWORD` in `.env`. Restore a backup with
+The admin password is `SO_ADMIN_PASSWORD` in `.env`. `backups/env` holds a copy of `.env`, because a dump cannot be read without its `SO_FIELD_ENCRYPTION_KEY`. Restore a backup with
 `docker compose --env-file .env exec -T postgres pg_restore -U secobserve -d secobserve --clean < backups/<file>`.
 
 ## Known gaps
 
+- The agent audit runs `claude -p` as frogger with Docker allowed, because
+  the repositories' tests run in Docker. Docker access is root-equivalent, so
+  a prompt injection in a scanned repository could act as root on zotac2080.
+  The call ignores the repository's own Claude settings, hooks and MCP servers
+  (`--setting-sources user --strict-mcp-config`) and stops after two hours.
 - Any SecObserve account can create products, the read-only
   `workboard-reader` included. The Workboard only sends GET requests.
 - Private repositories clone with frogger's `gh` login on zotac2080, which has

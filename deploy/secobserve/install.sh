@@ -24,6 +24,7 @@ fi
 sed -i -E '/^SO_(VERSION|HOSTNAME|PUBLIC_URL|PUBLIC_API_URL)=/d' .env
 printf 'SO_VERSION=%s\nSO_HOSTNAME=%s\nSO_PUBLIC_URL=https://%s:10443\nSO_PUBLIC_API_URL=https://%s:10444\n' \
   "$VERSION" "$host" "$host" "$host" >> .env
+chmod 600 .env
 
 mkdir -p tokens backups
 docker compose --env-file .env -f compose.yaml up -d --remove-orphans
