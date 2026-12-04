@@ -9,6 +9,7 @@ import type {
 } from "./node-rounds.js";
 import type { WorkboardNodePreview, WorkboardPreviewSettings } from "./preview.js";
 import type { WorkboardProbe } from "./probes.js";
+import type { WorkboardSecurityFinding } from "./security.js";
 import type { WorkboardSessionsBoardSpec } from "./sessions-board.js";
 import type { WorkboardTrustWeek } from "./trust.js";
 import type {
@@ -21,6 +22,7 @@ export * from "./card-vocabulary.js";
 export * from "./node-files.js";
 export type * from "./node-rounds.js";
 export * from "./start-request.js";
+export * from "./security.js";
 export type * from "./review-decision.js";
 export type * from "./preview.js";
 export type * from "./verification.js";
@@ -648,6 +650,8 @@ export type WorkboardAutomation = {
   dispatchCount?: number;
   lastDispatchAt?: number;
   launch?: WorkboardLaunchState;
+  /** Set on a card the SecObserve poll created; see `WorkboardSecurityFinding`. */
+  security?: WorkboardSecurityFinding;
 };
 
 export type WorkboardBoardMetadata = {

@@ -100,3 +100,14 @@ export function normalizeAutomationPatch(
     }),
   };
 }
+
+export function deriveChildIdempotencyKey(
+  parentKey: string | undefined,
+  index: number,
+): string | undefined {
+  if (!parentKey) {
+    return undefined;
+  }
+  const key = `${parentKey}:child:${index}`;
+  return key.length <= 160 ? key : undefined;
+}

@@ -15,6 +15,7 @@ import {
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runFailurePatch } from "./run-failure.js";
+import { deriveChildIdempotencyKey } from "./store-automation.js";
 import {
   appendComment,
   assertCanMutateClaimedCard,
@@ -68,7 +69,6 @@ import {
   appendCompletionProof,
   capText,
   clearDiagnostics,
-  deriveChildIdempotencyKey,
   normalizeArtifact,
   normalizeProofInput,
   normalizeStatus,
