@@ -1,0 +1,10 @@
+[Unit]
+Description=Agent security audit of the next repository in the rotation
+
+[Timer]
+OnCalendar=Sun,Mon,Tue,Wed *-*-* 03:00:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
