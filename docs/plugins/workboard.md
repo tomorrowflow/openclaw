@@ -2377,11 +2377,11 @@ narrative and the proposed health. A board's first entry is its `baseline` and
 holds no facts. A later `period` entry is refused when nothing moved since the
 last one, so a retried write adds no second entry.
 
-| Fact          | Holds                                                                                                                                                                               |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cards`       | Cards that completed or whose PR merged in the window: title, PR, `mergedAt`, `completedAt`, the last round's diff totals and first five decisions, its verdict, and rework rounds. |
-| `reworks`     | Review rounds decided `rework` in the window, by you or by the deciding agent at rung b or c. An advisory `Verdict: rework` you did not follow is not one.                          |
-| `rungChanges` | Task classes whose rung changed in the window.                                                                                                                                      |
+| Fact          | Holds                                                                                                                                                                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cards`       | Cards that completed in the window or whose PR merge Workboard recorded in it (the sync can lag GitHub's merge): title, PR, `mergedAt`, `completedAt`, the last round's diff totals and first five decisions, its verdict, and rework rounds. |
+| `reworks`     | Review rounds decided `rework` in the window, by you or by the deciding agent at rung b or c. An advisory `Verdict: rework` you did not follow is not one.                                                                                    |
+| `rungChanges` | Task classes whose rung changed in the window.                                                                                                                                                                                                |
 
 [Probe](#probes) cards are left out. Entries are kept until their board
 is deleted.
@@ -2389,7 +2389,9 @@ is deleted.
 The agent's health is a proposal. You confirm it from the popover with
 **Accept**, or **Change** to pick another level. The chip shows the health you
 confirmed last, and a dot while the newest entry's proposal differs from it and
-is not confirmed. The chip's outline shows how current the changelog is:
+is not confirmed. The popover offers **Accept** whenever the newest entry is
+unconfirmed, even at the level you already confirmed: that re-confirms the
+health and clears `very_stale`. The chip's outline shows how current the changelog is:
 
 | Freshness    | Means                                                                                       |
 | ------------ | ------------------------------------------------------------------------------------------- |

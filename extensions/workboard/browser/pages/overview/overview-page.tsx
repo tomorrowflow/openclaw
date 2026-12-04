@@ -491,10 +491,10 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
       draw();
       load();
     };
-    const stopEvents = host.onEvent(WORKBOARD_CHANGED_EVENT, () => {
+    const stopEvents = host.onEvent(WORKBOARD_CHANGED_EVENT, (payload) => {
       stale = true;
       load();
-      changelog?.entries.refresh();
+      changelog?.entries.onChange(payload);
     });
     let connected = host.connection.connected;
     const stopHost = host.subscribe(() => {

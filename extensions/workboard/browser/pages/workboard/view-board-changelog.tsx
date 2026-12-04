@@ -35,7 +35,7 @@ export function BoardChangelog(props: {
   });
   onSettled(() => {
     changelog.refresh();
-    const stop = workboardHost().onEvent(WORKBOARD_CHANGED_EVENT, changelog.refresh);
+    const stop = workboardHost().onEvent(WORKBOARD_CHANGED_EVENT, changelog.onChange);
     return () => {
       stop();
       changelog.dispose();
@@ -46,6 +46,12 @@ export function BoardChangelog(props: {
     return value();
   };
   const health = () => read(() => changelog.view?.health);
+  const staleNote = () => {
+    const freshness = health()?.freshness;
+    return freshness === "stale" || freshness === "very_stale"
+      ? t(`workboard.changelogFreshness.${freshness}`)
+      : undefined;
+  };
   const confirm = (entryId: string, level: (typeof WORKBOARD_HEALTH_LEVELS)[number]) => {
     const proposal = health()?.proposal;
     setChoosing(false);
@@ -68,10 +74,14 @@ export function BoardChangelog(props: {
         title={t("workboard.changelogOpen")}
         data-health={health()?.confirmed?.level ?? "none"}
         data-freshness={health()?.freshness ?? "none"}
+        aria-label={t("workboard.changelogChipLabel", {
+          health: t(`workboard.changelogHealth.${health()?.confirmed?.level ?? "none"}`),
+          note: staleNote() ?? "",
+        })}
       >
         <span class="workboard-changelog-button__dot" aria-hidden="true" />
         <span>{t(`workboard.changelogHealth.${health()?.confirmed?.level ?? "none"}`)}</span>
-        <Show when={health()?.proposal}>
+        <Show when={health()?.proposal?.differs}>
           <span
             class="workboard-changelog-button__pending"
             role="img"
@@ -116,10 +126,8 @@ export function BoardChangelog(props: {
                 </p>
               )}
             </Show>
-            <Show when={health()?.freshness === "stale" || health()?.freshness === "very_stale"}>
-              <p class="workboard-changelog__note">
-                {t(`workboard.changelogFreshness.${health()?.freshness}`)}
-              </p>
+            <Show when={staleNote()}>
+              {(note) => <p class="workboard-changelog__note">{note()}</p>}
             </Show>
             <Show when={health()?.proposal}>
               {(proposal) => (

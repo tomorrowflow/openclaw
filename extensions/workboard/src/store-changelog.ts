@@ -76,6 +76,8 @@ export class WorkboardBoardChangelogStore extends WorkboardBoardStore {
       narrative: string;
       proposedHealth: { level: WorkboardHealthLevel; reason: string };
     },
+    // Accepted edge: a card mutation stamped just before this `now` but queued
+    // behind this write can land exactly at windowEnd, and a rare miss is cheaper than fencing.
     now = Date.now(),
   ): Promise<WorkboardChangelogEntry> {
     return await this.enqueueMutation(async () => {

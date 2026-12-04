@@ -45,12 +45,22 @@ export function ChangelogEntry(props: {
   onUpdate: (patch: WorkboardChangelogPatch) => void;
 }) {
   const [editing, setEditing] = createSignal(false);
+  const [invalid, setInvalid] = createSignal(false);
   let draft: HTMLTextAreaElement | undefined;
   const save = () => {
     const narrative = draft?.value.trim();
-    if (narrative && narrative !== props.entry.narrative) {
+    if (!narrative) {
+      setInvalid(true);
+      return;
+    }
+    if (narrative !== props.entry.narrative) {
       props.onUpdate({ narrative });
     }
+    setInvalid(false);
+    setEditing(false);
+  };
+  const stopEditing = () => {
+    setInvalid(false);
     setEditing(false);
   };
   return (
@@ -72,12 +82,18 @@ export function ChangelogEntry(props: {
         <textarea
           class="settings-input workboard-changelog-entry__editor"
           aria-label={t("workboard.changelogNarrative")}
+          aria-invalid={invalid() ? "true" : undefined}
           rows="6"
           value={props.entry.narrative}
           ref={(element) => {
             draft = element;
           }}
         />
+        <Show when={invalid()}>
+          <p class="workboard-changelog__note" role="alert">
+            {t("workboard.changelogNarrativeRequired")}
+          </p>
+        </Show>
       </Show>
       <Show when={props.entry.facts.cards.length}>
         <details class="workboard-changelog-entry__facts">
@@ -123,7 +139,7 @@ export function ChangelogEntry(props: {
               </>
             }
           >
-            <button class="btn btn--sm" type="button" onClick={() => setEditing(false)}>
+            <button class="btn btn--sm" type="button" onClick={stopEditing}>
               {t("common.cancel")}
             </button>
             <button class="btn btn--sm primary" type="button" onClick={save}>

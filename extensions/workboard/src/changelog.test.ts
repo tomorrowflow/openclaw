@@ -2,7 +2,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { WorkboardCard, WorkboardChangelogView } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
-import { changelogFreshness, projectChangelogFacts } from "./changelog.js";
+import {
+  changelogFreshness,
+  lastChangelogMovement,
+  projectChangelogFacts,
+  projectChangelogView,
+} from "./changelog.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { NODE_TARGET, publishedRounds } from "./node-ticket.test-support.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
@@ -114,6 +119,75 @@ describe("changelog facts", () => {
     // The window is open at its start: a merge exactly at the last entry's end belongs to that entry.
     expect(projectChangelogFacts(cards, classRungs, { start: mergedAt, end: NOW }).cards).toEqual(
       [],
+    );
+  });
+});
+
+describe("changelog merge windows", () => {
+  /** GitHub merged it inside the first window; the sync recorded it a few minutes later. */
+  function lateSyncedMerge() {
+    const card = mergedTicket(NOW - 10 * DAY);
+    const mergedAt = NOW - 5 * 60_000;
+    const checkedAt = NOW + 5 * 60_000;
+    const worktree = expectDefined(card.metadata?.automation?.target?.worktree, "worktree");
+    const handoff = expectDefined(worktree.handoff, "handoff");
+    if (handoff.phase !== "published") {
+      throw new Error("expected a published handoff");
+    }
+    handoff.pullRequest = { state: "merged", checkedAt, mergedAt, mergeCommit: "m" };
+    return { card: { ...card, completedAt: undefined }, mergedAt, checkedAt };
+  }
+
+  it("windows a merge on when it was recorded and reports GitHub's merge time", () => {
+    const { card, mergedAt, checkedAt } = lateSyncedMerge();
+    const first = { start: NOW - 2 * DAY, end: NOW };
+    const second = { start: NOW, end: NOW + 2 * DAY };
+
+    expect(projectChangelogFacts([card], undefined, first).cards).toEqual([]);
+    expect(projectChangelogFacts([card], undefined, second).cards).toMatchObject([
+      { cardId: "card-7", mergedAt },
+    ]);
+    expect(lastChangelogMovement([card])).toBe(checkedAt);
+  });
+});
+
+describe("changelog view", () => {
+  const entry = (confirmedHealth?: WorkboardChangelogView["entries"][number]["confirmedHealth"]) =>
+    ({
+      id: "entry-1",
+      boardId: "app",
+      kind: "period",
+      windowStart: NOW - 8 * DAY,
+      windowEnd: NOW - 7 * DAY,
+      createdAt: NOW - 7 * DAY,
+      narrative: "n",
+      proposedHealth: { level: "on_track", reason: "Steady." },
+      facts: { cards: [], reworks: [], rungChanges: [] },
+      ...(confirmedHealth ? { confirmedHealth } : {}),
+    }) as const;
+  const confirmed = { level: "on_track", confirmedAt: NOW - 8 * DAY } as const;
+
+  it("keeps an unconfirmed newest entry confirmable at the confirmed level", () => {
+    const view = projectChangelogView([entry()], confirmed, NOW - DAY, NOW);
+
+    expect(view.health.proposal).toEqual({
+      level: "on_track",
+      reason: "Steady.",
+      entryId: "entry-1",
+      differs: false,
+    });
+    expect(view.health.freshness).toBe("very_stale");
+  });
+
+  it("flags a proposal that differs and offers none once the newest entry is confirmed", () => {
+    const differing = { ...entry(), proposedHealth: { level: "blocked", reason: "CI down." } };
+
+    expect(
+      projectChangelogView([differing], confirmed, undefined, NOW).health.proposal,
+    ).toMatchObject({ differs: true });
+    const done = entry({ level: "on_track", confirmedAt: NOW });
+    expect(projectChangelogView([done], done.confirmedHealth, undefined, NOW).health.proposal).toBe(
+      undefined,
     );
   });
 });
@@ -262,7 +336,7 @@ describe("changelog store", () => {
     expect(methods.get("workboard.changelog.list")?.opts).toEqual({ scope: "operator.read" });
     expect(methods.get("workboard.changelog.update")?.opts).toEqual({ scope: "operator.write" });
     expect((await list()).health).toEqual({
-      proposal: { ...health, entryId: entry.id },
+      proposal: { ...health, entryId: entry.id, differs: true },
       freshness: "fresh",
     });
 

@@ -200,6 +200,7 @@ export default {
       stale: "Cards moved since the last entry.",
       very_stale: "The health was confirmed over a week ago, and cards moved since.",
     },
+    changelogChipLabel: "Board health: {health}. {note}",
     changelogConfirmed: "confirmed",
     changelogProposed: "Proposed:",
     changelogProposalPending: "A proposed health waits for you",
@@ -213,6 +214,7 @@ export default {
     changelogMarkReviewed: "Mark reviewed",
     changelogEdit: "Edit",
     changelogNarrative: "Changelog entry text",
+    changelogNarrativeRequired: "The entry text cannot be empty.",
     changelogCards: "{count} cards",
     changelogDiffstat: "{files} files +{added} −{deleted}",
     changelogVerdict: {
@@ -220,10 +222,7 @@ export default {
       rework: "sent back by {by}",
       missed: "decided by {by}",
     },
-    changelogDecidedBy: {
-      agent: "the agent",
-      operator: "you",
-    },
+    changelogDecidedBy: { agent: "the agent", operator: "you" },
     changelogReworkRounds: "{rounds} rework rounds",
     openOfficeViewer: "Open in new tab",
     officeFrameTitle: "Office",

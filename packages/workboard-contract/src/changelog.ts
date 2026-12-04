@@ -76,8 +76,17 @@ export type WorkboardChangelogView = {
   health: {
     /** The health the operator confirmed last. */
     confirmed?: WorkboardChangelogConfirmedHealth;
-    /** The newest entry's proposal, while unconfirmed and different from `confirmed`. */
-    proposal?: { level: WorkboardHealthLevel; reason: string; entryId: string };
+    /**
+     * The newest entry's proposal while the operator has not confirmed that
+     * entry. `differs` is whether its level differs from `confirmed`; an
+     * unconfirmed proposal at the confirmed level still re-confirms.
+     */
+    proposal?: {
+      level: WorkboardHealthLevel;
+      reason: string;
+      entryId: string;
+      differs: boolean;
+    };
     freshness: WorkboardChangelogFreshness;
   };
 };

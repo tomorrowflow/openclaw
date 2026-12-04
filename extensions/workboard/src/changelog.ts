@@ -39,14 +39,21 @@ function within(at: number | undefined, window: ChangelogWindow): at is number {
 
 /**
  * When a card moved: it completed, its PR merged, or a review round was sent
- * back. A rework is the decision that reopened the round (the operator's, or
+ * back. A merge moves the board when the sync observed it (`checkedAt`, which
+ * the sync writes once, with the first merged read), not when GitHub merged
+ * it: the sync can lag the merge by minutes or a Gateway outage, and a merge
+ * dated before a window's end but recorded after it would otherwise fall in
+ * no window. A rework is the decision that reopened the round (the operator's, or
  * the deciding agent's at rung b or c), not an advisory `Verdict: rework`.
  */
 function cardMovement(card: WorkboardCard) {
   const handoff = nodeTicketTarget(card)?.worktree?.handoff;
+  const pullRequest = handoff?.phase === "published" ? handoff.pullRequest : undefined;
+  const merged = pullRequest?.state === "merged" && pullRequest.mergedAt !== undefined;
   return {
     completedAt: card.completedAt,
-    mergedAt: handoff?.phase === "published" ? handoff.pullRequest?.mergedAt : undefined,
+    mergedAt: merged ? pullRequest.mergedAt : undefined,
+    mergeObservedAt: merged ? pullRequest.checkedAt : undefined,
     reworkedAt: (card.reviewDecisions ?? []).flatMap((decision) =>
       decision.kind === "operator_decision" &&
       decision.outcome === "rework" &&
@@ -95,7 +102,7 @@ export function projectChangelogFacts(
       continue;
     }
     const moved = cardMovement(card);
-    if (within(moved.completedAt, window) || within(moved.mergedAt, window)) {
+    if (within(moved.completedAt, window) || within(moved.mergeObservedAt, window)) {
       facts.cards.push(cardFact(card, moved.mergedAt));
     }
     for (const at of moved.reworkedAt) {
@@ -126,7 +133,7 @@ export function lastChangelogMovement(cards: readonly WorkboardCard[]): number |
       continue;
     }
     const moved = cardMovement(card);
-    for (const at of [moved.completedAt, moved.mergedAt, ...moved.reworkedAt]) {
+    for (const at of [moved.completedAt, moved.mergeObservedAt, ...moved.reworkedAt]) {
       if (at !== undefined && (last === undefined || at > last)) {
         last = at;
       }
@@ -171,9 +178,15 @@ export function projectChangelogView(
   now: number,
 ): WorkboardChangelogView {
   const newest = entries[0];
+  // The newest entry stays open to confirmation until the operator confirms it,
+  // even at the level already confirmed: that re-confirms and resets very_stale.
   const proposed =
-    newest && !newest.confirmedHealth && newest.proposedHealth.level !== confirmed?.level
-      ? { ...newest.proposedHealth, entryId: newest.id }
+    newest && !newest.confirmedHealth
+      ? {
+          ...newest.proposedHealth,
+          entryId: newest.id,
+          differs: newest.proposedHealth.level !== confirmed?.level,
+        }
       : undefined;
   return {
     entries,
