@@ -1,9 +1,11 @@
 // Workboard tests cover a project board's changelog: the facts an entry snapshots, its freshness, and the operator's edits.
 import { expectDefined } from "@openclaw/normalization-core";
-import type { WorkboardCard } from "@openclaw/workboard-contract";
+import type { WorkboardCard, WorkboardChangelogView } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
 import { changelogFreshness, projectChangelogFacts } from "./changelog.js";
+import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { NODE_TARGET, publishedRounds } from "./node-ticket.test-support.js";
+import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 import { readPayload } from "./tools.test-support.js";
@@ -242,6 +244,45 @@ describe("changelog store", () => {
         kind: "baseline",
         proposedHealth: { level: "at_risk", reason: "The verifier node is offline." },
       },
+    });
+  });
+
+  it("lets a write-scope operator review, edit, and confirm the health", async () => {
+    const store = await projectBoard();
+    const entry = await store.writeChangelogEntry({
+      boardId: "app",
+      narrative: "Start.",
+      proposedHealth: health,
+    });
+    const { api, methods, invoke } = createGatewayMethodCapture();
+    registerWorkboardGatewayMethods({ api, store });
+    const list = async (): Promise<WorkboardChangelogView> =>
+      (await invoke("workboard.changelog.list", { boardId: "app" })).mock.calls[0]?.[1];
+
+    expect(methods.get("workboard.changelog.list")?.opts).toEqual({ scope: "operator.read" });
+    expect(methods.get("workboard.changelog.update")?.opts).toEqual({ scope: "operator.write" });
+    expect((await list()).health).toEqual({
+      proposal: { ...health, entryId: entry.id },
+      freshness: "fresh",
+    });
+
+    await invoke("workboard.changelog.update", { id: entry.id, narrative: "Start, corrected." });
+    const edited = expectDefined((await list()).entries[0], "edited entry");
+    expect(edited.narrative).toBe("Start, corrected.");
+    expect(edited.reviewedAt).toEqual(expect.any(Number));
+    expect(edited.confirmedHealth).toBeUndefined();
+
+    await invoke("workboard.changelog.update", {
+      id: entry.id,
+      confirmHealth: { level: "at_risk", reason: "Waiting on a node." },
+    });
+    expect((await list()).health).toEqual({
+      confirmed: {
+        level: "at_risk",
+        reason: "Waiting on a node.",
+        confirmedAt: expect.any(Number),
+      },
+      freshness: "fresh",
     });
   });
 });

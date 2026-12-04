@@ -57,6 +57,8 @@ describe("workboard gateway method registry", () => {
       "workboard.boards.upsert",
       "workboard.boards.archive",
       "workboard.boards.delete",
+      "workboard.changelog.list",
+      "workboard.changelog.update",
       "workboard.boards.revealSecret",
       "workboard.sessionsBoard.read",
       "workboard.sessionsBoard.update",
