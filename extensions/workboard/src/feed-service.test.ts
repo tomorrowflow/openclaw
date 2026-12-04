@@ -1,10 +1,16 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginService } from "../api.js";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { createWorkboardFeedService } from "./feed-service.js";
 import type { WorkboardCardFeed } from "./feed.js";
 import { nudgeContext } from "./lifecycle-sync.test-support.js";
+import {
+  finishNodeTicket,
+  moveDoneAfterReviewDeadline,
+  postVerdict,
+  removeTempRoots,
+} from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
 type Bindings = PluginRuntime["channel"]["bindings"];
@@ -76,7 +82,73 @@ function fakeScheduler(clock: { at: number }) {
   return { jobs, scheduler, runJob };
 }
 
+afterEach(() => {
+  removeTempRoots();
+});
+
 describe("workboard board feed", () => {
+  it("keeps an undecided round's verdict hidden in the thread until the operator decides it", async () => {
+    const { store, card, handoffs, warn } = await finishNodeTicket({});
+    await handoffs.resume(warn);
+    await store.upsertBoard({
+      id: "default",
+      orchestration: {
+        feed: { channel: "discord", to: "chan-1", operatorId: "op-1", agentId: "chef" },
+      },
+    });
+    const fake = fakeChannel();
+    const subagent = {
+      run: vi.fn<PluginRuntime["subagent"]["run"]>(async () => ({ runId: "run-1" })),
+      waitForRun: vi.fn<PluginRuntime["subagent"]["waitForRun"]>(async () => ({ status: "ok" })),
+      getSessionMessages: vi.fn<PluginRuntime["subagent"]["getSessionMessages"]>(async () => ({
+        messages: [{ role: "assistant", content: "It waits for your decision." }],
+      })),
+      deleteSession: vi.fn<PluginRuntime["subagent"]["deleteSession"]>(async () => {}),
+    };
+    const { scheduler, runJob } = fakeScheduler({ at: Date.now() });
+    const feed = createWorkboardFeedService({
+      store,
+      openState: () => fakeState(),
+      channel: fake.channel,
+      github: { token: () => undefined },
+      subagent,
+      config: () => ({}),
+    });
+    await feed.start({ ...nudgeContext(vi.fn()), scheduler });
+    try {
+      await feed.sync();
+      await postVerdict(store, card.id, "Verdict: rework: the flag name is wrong");
+      await feed.sync();
+      expect(fake.posts().at(-1)).toBe(
+        "thread-1 dev: Verdict posted. It stays hidden until you decide this round.",
+      );
+      await feed.claim(
+        { content: "what did dev say?", senderId: "op-1", channel: "discord", isGroup: true },
+        {
+          channelId: "discord",
+          pluginBinding: {
+            ...(await fake.bindOwned.mock.results[0]?.value),
+            data: { cardId: card.id, boardId: "default" },
+          },
+        },
+      );
+      await runJob(`workboard-feed-answer:${card.id}`);
+      const message = subagent.run.mock.calls[0]?.[0].message;
+      expect(message).toContain("Last review verdict: Verdict posted. It stays hidden");
+      expect(message).not.toContain("the flag name is wrong");
+
+      await moveDoneAfterReviewDeadline(store, card.id);
+      await feed.sync();
+      expect(fake.posts().slice(-3)).toEqual([
+        `thread-1 Workboard: ${card.id.slice(0, 8)} is done.`,
+        "thread-1 dev: Verdict: rework: the flag name is wrong",
+        "thread-1 chef: It waits for your decision.",
+      ]);
+    } finally {
+      await feed.stop();
+    }
+  });
+
   it("projects one card into one thread and takes the operator's replies as comments", async () => {
     const store = createWorkboardSqliteTestStore();
     await store.upsertBoard({
