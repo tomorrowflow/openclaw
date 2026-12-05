@@ -2440,7 +2440,8 @@ version) and rule title. Each group gets one card on the board:
 
 - created in `triage`, never started, with the title `[SEC-<nn>] <rule>`, where
   `nn` is one past the highest `[SEC-nn]` title on the board (two digits at
-  least), the label `security`, and notes listing the severity, scanner, rule,
+  least), the kind `security` (a pink stripe on the board, like a bug's red
+  one), the label `security`, and notes listing the severity, scanner, rule,
   product link, and each location (`file:line`) with a link to its observation.
 - found again by its idempotency key `sec:<product>:<hash of scanner|rule>`,
   which `metadata.automation.security` also holds with a digest of the

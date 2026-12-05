@@ -48,7 +48,7 @@ describe("Workboard security service", () => {
       "[SEC-07] python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
     ]);
     for (const card of cards) {
-      expect(card).toMatchObject({ status: "triage", labels: ["security"] });
+      expect(card).toMatchObject({ status: "triage", kind: "security", labels: ["security"] });
       expect(card.agentId).toBeUndefined();
       expect(card.metadata?.automation?.idempotencyKey).toBe(
         card.metadata?.automation?.security?.key,
