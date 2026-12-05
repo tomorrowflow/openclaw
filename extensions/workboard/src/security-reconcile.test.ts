@@ -88,6 +88,7 @@ describe("reconcileSecurityBoard", () => {
     expect(sql).toMatchObject({
       boardId: "voice-diary",
       status: "triage",
+      kind: "security",
       labels: ["security"],
       idempotencyKey: expect.stringMatching(/^sec:voice-diary:[0-9a-f]{12}$/),
     });

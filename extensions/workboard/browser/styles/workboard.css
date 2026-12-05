@@ -5486,6 +5486,10 @@ workboard-inline-text {
   --workboard-kind-color: var(--danger);
 }
 
+[data-kind="security"] {
+  --workboard-kind-color: var(--session-color-pink);
+}
+
 [data-kind="retro"] {
   --workboard-kind-color: var(--session-color-purple);
 }

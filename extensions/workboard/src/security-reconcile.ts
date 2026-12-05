@@ -90,6 +90,7 @@ export function reconcileSecurityBoard(params: {
           boardId: params.boardId,
           title: cardTitle(number, group.rule),
           status: "triage",
+          kind: "security",
           labels: ["security"],
           idempotencyKey: group.key,
           notes: [

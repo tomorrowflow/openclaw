@@ -436,6 +436,7 @@ export default {
       prototype: "Prototype",
       research: "Research",
       bug: "Bug",
+      security: "Security",
       retro: "Retro",
     },
     fieldAgent: "Agent",
