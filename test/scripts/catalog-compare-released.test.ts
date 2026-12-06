@@ -223,7 +223,7 @@ describe("catalog compare released publish gate", () => {
 
 describe("catalog compare released --check", () => {
   // Fake releases that list no provider plugins and ship only v1/v2 readers.
-  function runCheck(schemaVersion: number, args: string[], refreshSource?: string) {
+  function runCheck(schemaVersion: number, args: string[]) {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "catalog-check-test-")));
     const bin = path.join(root, "bin");
     fs.mkdirSync(bin);
@@ -231,28 +231,11 @@ describe("catalog compare released --check", () => {
     fs.writeFileSync(
       path.join(bin, "npm"),
       `#!/bin/sh
-[ "$1" = install ] && mkdir -p node_modules/openclaw/dist && echo '"official-external-provider-catalog.json" function validateAndSanitizeRemoteModelCatalogBundleV2(' > node_modules/openclaw/dist/listing.mjs
+[ "$1" = install ] && mkdir -p node_modules/openclaw/dist && echo '"official-external-provider-catalog.json" function validateAndSanitizeRemoteModelCatalogBundleV2(' > node_modules/openclaw/dist/listing.mjs && echo '{"version":"2099.1.1"}' > node_modules/openclaw/package.json
 exit 0
 `,
       { mode: 0o755 },
     );
-    if (refreshSource) {
-      fs.writeFileSync(path.join(root, "reader.mjs"), refreshSource);
-      fs.writeFileSync(
-        path.join(bin, "npm"),
-        [
-          "#!/bin/sh",
-          '[ "$1" = install ] || exit 0',
-          "dest=node_modules/openclaw",
-          'mkdir -p "$dest/dist/plugin-sdk"',
-          'cp "$MOCK_READER" "$dest/dist/listing.mjs"',
-          'echo \'{"type":"module","version":"2099.1.1"}\' > "$dest/package.json"',
-          "echo 'export {};' > \"$dest/dist/plugin-sdk/llm.js\"",
-          "exit 0",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
-    }
     const bundle = path.join(root, "bundle.json");
     fs.writeFileSync(bundle, JSON.stringify({ schemaVersion, providers: {}, models: [{}] }));
     const result = spawnSync(
@@ -266,7 +249,6 @@ exit 0
           OPENCLAW_HOME: root,
           OPENCLAW_STATE_DIR: path.join(root, "state"),
           TMPDIR: path.join(root, "tmp"),
-          MOCK_READER: path.join(root, "reader.mjs"),
         },
       },
     );
@@ -274,42 +256,129 @@ exit 0
     return result;
   }
 
-  it.skipIf(process.platform === "win32")(
-    "lets the stable reader reach its own native broker",
-    () => {
-      const reader = `import fs from "node:fs";
-// official-external-provider-catalog.json: synthetic release has no external providers.
-import { randomBytes } from "node:crypto";
-import net from "node:net";
-import path from "node:path";
-import os from "node:os";
-function validateAndSanitizeRemoteModelCatalogBundleV3(e) { return e; }
-function captureRuntimeConfigAsyncReader() { return async () => ({}); }
-async function refreshRemoteModelCatalog() {
-  const name = "oc-br-" + randomBytes(16).toString("hex");
-  const candidate = path.join(os.tmpdir(), name, "resource.sock");
-  const endpoint = Buffer.byteLength(candidate) <= 103 ? candidate : path.join("/tmp", name, "resource.sock");
-  fs.mkdirSync(path.dirname(endpoint), { mode: 0o700 });
-  const broker = net.createServer((socket) => socket.on("data", (bytes) => socket.end("echo " + bytes)));
-  await new Promise((resolve, reject) => broker.once("error", reject).listen(endpoint, resolve));
-  try {
-    const reply = await new Promise((resolve, reject) => {
-      let text = "";
-      net.connect(endpoint).on("data", (chunk) => (text += chunk)).on("end", () => resolve(text)).on("error", reject).end("ping");
-    });
-    if (reply !== "echo ping") throw new Error("broker socket reply: " + reply);
-    return { status: "updated", models: 1 };
-  } finally {
-    await new Promise((resolve) => broker.close(resolve));
-    fs.rmdirSync(path.dirname(endpoint));
-  }
-}
-export { refreshRemoteModelCatalog, captureRuntimeConfigAsyncReader };`;
-      const result = runCheck(3, ["--releases", "2099.1.1"], reader);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toContain("v3 on openclaw@2099.1.1: updated, 1/1 rows");
-    },
-  );
+  // 2026.11.10-beta.1 shipped whitespace-minified chunks; the declaration-at-line-start
+  // search found no refresh there and failed every publish from 2026-11-19.
+  const V3_READER = "function validateAndSanitizeRemoteModelCatalogBundleV3(e){return e}";
+  const MINIFIED_CHUNK = `const t=1;${V3_READER}async function refreshRemoteModelCatalog(e){return{status:\`updated\`,models:1}}function captureRuntimeConfigAsyncReader(){return async()=>({})}export{refreshRemoteModelCatalog as n,captureRuntimeConfigAsyncReader as r,t};`;
+  const CONFIG_ENTRY = "export function captureRuntimeConfigAsyncReader(){return async()=>({})}";
+  // Plugin loading dials the release's native resource broker at /tmp/oc-br-*/resource.sock;
+  // redirected to the fake upstream, it read HTTP bytes as a frame length and no plugin loaded.
+  const BROKER_SOCKET_REFRESH = `import fs from "node:fs"; import net from "node:net";
+export async function refreshRemoteModelCatalog() {
+  const dir = fs.mkdtempSync("/tmp/oc-br-");
+  const endpoint = dir + "/resource.sock";
+  const broker = net.createServer((socket) => socket.on("data", (data) => socket.end("echo " + data)));
+  await new Promise((resolve) => broker.listen(endpoint, resolve));
+  const reply = await new Promise((resolve, reject) => {
+    let text = "";
+    net.connect(endpoint).on("data", (chunk) => (text += chunk)).on("end", () => resolve(text)).on("error", reject).end("ping");
+  });
+  broker.close();
+  fs.rmSync(dir, { recursive: true });
+  if (reply !== "echo ping") throw new Error("broker socket reply: " + reply);
+  return { status: "updated", models: 1 };
+}`;
+  // A released PluginLoadFailureError carries its plugin registry; Node's dump of it filled
+  // the reported log tail and hid the message.
+  const REGISTRY_ERROR_REFRESH = `export async function refreshRemoteModelCatalog() {
+  const plugins = Array.from({ length: 40 }, (_, index) => ({ id: "plugin-" + index, status: "error", error: "AggregateError: Native resource creation cleanup failed" }));
+  throw Object.assign(new Error("plugin load failed", { cause: new Error("first real error") }), { registry: { plugins } });
+}`;
+  it.each([
+    ["runs a whitespace-minified release's refresh", { "chunk-a1.mjs": MINIFIED_CHUNK }, undefined],
+    [
+      "runs the refresh from its stable entry",
+      {
+        "chunk-a1.mjs": V3_READER,
+        "model-catalog/remote-refresh.js":
+          "export async function refreshRemoteModelCatalog(){return{status:'updated',models:1}}",
+        "config/config.js": CONFIG_ENTRY,
+      },
+      undefined,
+    ],
+    [
+      "lets the release reach its own native resource broker socket",
+      {
+        "chunk-a1.mjs": V3_READER,
+        "model-catalog/remote-refresh.js": BROKER_SOCKET_REFRESH,
+        "config/config.js": CONFIG_ENTRY,
+      },
+      undefined,
+    ],
+    [
+      "reports a reader failure by its message and causes, not its properties",
+      {
+        "chunk-a1.mjs": V3_READER,
+        "model-catalog/remote-refresh.js": REGISTRY_ERROR_REFRESH,
+        "config/config.js": CONFIG_ENTRY,
+      },
+      /Error: plugin load failed\n[\s\S]*\[cause\] Error: first real error/,
+    ],
+    [
+      "fails a v3 reader whose stable entry lost the refresh",
+      { "chunk-a1.mjs": MINIFIED_CHUNK, "model-catalog/remote-refresh.js": "export {}" },
+      "remote-refresh.js does not export refreshRemoteModelCatalog",
+    ],
+    [
+      "fails a v3 reader without a runnable refresh",
+      { "chunk-a1.mjs": V3_READER },
+      "released reader entry point not found",
+    ],
+  ])("%s", (_name, files: Record<string, string>, expectedError) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "catalog-reader-test-")));
+    try {
+      const release = path.join(root, "release");
+      for (const [file, source] of Object.entries({
+        "package.json": '{"version":"2099.1.1"}',
+        "dist/listing.mjs": '"official-external-provider-catalog.json"',
+        "dist/plugin-sdk/llm.js": "export function streamSimple(){}",
+        ...Object.fromEntries(Object.entries(files).map(([name, text]) => [`dist/${name}`, text])),
+      })) {
+        fs.mkdirSync(path.dirname(path.join(release, file)), { recursive: true });
+        fs.writeFileSync(path.join(release, file), source);
+      }
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      fs.mkdirSync(path.join(root, "tmp"));
+      fs.writeFileSync(
+        path.join(bin, "npm"),
+        `#!/bin/sh\n[ "$1" = install ] && mkdir -p node_modules/openclaw && cp -R '${release}/.' node_modules/openclaw/\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      const bundle = path.join(root, "bundle.json");
+      fs.writeFileSync(bundle, JSON.stringify({ schemaVersion: 3, models: [{}] }));
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/catalog-compare-released.mts",
+          "--check",
+          "--candidate",
+          bundle,
+          "--releases",
+          "2099.1.1",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${bin}:${process.env.PATH ?? ""}`,
+            HOME: root,
+            OPENCLAW_HOME: root,
+            OPENCLAW_STATE_DIR: path.join(root, "state"),
+            TMPDIR: path.join(root, "tmp"),
+          },
+        },
+      );
+      if (expectedError) {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(expectedError);
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe("v3 on openclaw@2099.1.1: updated, 1/1 rows");
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("skips releases without a reader for the candidate's wire version, by name", () => {
     const result = runCheck(3, ["--releases", "2099.1.1"]);
@@ -318,5 +387,74 @@ export { refreshRemoteModelCatalog, captureRuntimeConfigAsyncReader };`;
       "v3 on openclaw@2099.1.1: no v3 reader, skipped",
       "v3: no checked release reads v3 yet",
     ]);
+  });
+
+  // The 2026.10.33 provider plugins declare the peer `openclaw >=2026.11.4`; resolving
+  // it moved the 2026.10.33 install to 2026.11.5 and the publish gate checked 2026.11.5 twice.
+  it.each([
+    ["keeps the release when a plugin peer wants a newer openclaw", "", undefined],
+    ["fails setup when npm installs another openclaw anyway", "always", "openclaw@2099.2.0"],
+  ])("%s", (_name, swap, expectedError) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "catalog-peer-test-")));
+    try {
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      fs.mkdirSync(path.join(root, "tmp"));
+      // npm resolving the peer moves the root openclaw unless peers are ignored.
+      fs.writeFileSync(
+        path.join(bin, "npm"),
+        `#!/bin/sh
+[ "$1" = view ] && { echo 2099.1.1; exit 0; }
+manifest() { mkdir -p "node_modules/$1"; echo "{\\"version\\":\\"$2\\"}" > "node_modules/$1/package.json"; }
+case "$*" in
+*openclaw@2099.1.1*)
+  manifest openclaw 2099.1.1
+  mkdir -p node_modules/openclaw/dist
+  echo '"official-external-provider-catalog.json" "npmSpec": "@openclaw/foo-provider"' > node_modules/openclaw/dist/listing.mjs ;;
+*@openclaw/foo-provider@2099.1.1*)
+  manifest @openclaw/foo-provider 2099.1.1
+  case "$*" in *--legacy-peer-deps*) [ "${swap}" = always ] && manifest openclaw 2099.2.0 ;; *) manifest openclaw 2099.2.0 ;; esac ;;
+esac
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      const bundle = path.join(root, "bundle.json");
+      fs.writeFileSync(bundle, JSON.stringify({ schemaVersion: 3, models: [{}] }));
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/catalog-compare-released.mts",
+          "--check",
+          "--candidate",
+          bundle,
+          "--releases",
+          "2099.1.1",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${bin}:${process.env.PATH ?? ""}`,
+            HOME: root,
+            OPENCLAW_HOME: root,
+            OPENCLAW_STATE_DIR: path.join(root, "state"),
+            TMPDIR: path.join(root, "tmp"),
+          },
+        },
+      );
+      const installed = path.join(
+        root,
+        "tmp/openclaw-catalog-compare-released/2099.1.1/node_modules/openclaw/package.json",
+      );
+      if (expectedError) {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain(`npm installed ${expectedError}`);
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(fs.readFileSync(installed, "utf8")).version).toBe("2099.1.1");
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

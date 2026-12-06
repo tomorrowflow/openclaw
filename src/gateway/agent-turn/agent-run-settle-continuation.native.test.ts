@@ -2,7 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -19,8 +19,8 @@ import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import {
   ensureCanonicalUserProfileForEmail,
   setCanonicalUserProfileDisplayName,
@@ -257,7 +257,11 @@ describe("requester-settle processing survives later user turns", () => {
         await complete(original);
       }
       if (outcome === "transient") {
-        await releaseAfterFailure(original, new Error("Synthetic pre-consumption failure"));
+        await releaseAfterFailure(
+          original,
+          new Error("Synthetic pre-consumption failure"),
+          controller.signal,
+        );
       } else {
         await release(original);
       }
@@ -390,32 +394,22 @@ describe("requester-settle processing survives later user turns", () => {
     },
   );
 
-  it.each([false, true])("reopens interrupted completion input (direct=%s)", async (direct) => {
-    const prepareCompletion = (overrides: Partial<TurnParams> = {}) =>
-      prepare({
-        ...(direct
-          ? {
-              settleWakeReplay: undefined,
-              subagentCompletions: [{ runId: "child", sessionKey: sourceSessionKey }],
-            }
-          : {}),
-        ...overrides,
-      });
+  it("reopens the same consumed settle input after the shutdown owner interrupts it", async () => {
     const controller = new AbortController();
-    const original = await prepareCompletion({ abortSignal: controller.signal });
+    const original = await prepare({ abortSignal: controller.signal });
     await original.recorder!.persistApproved();
     controller.abort(createAgentRunRestartAbortError());
     await original.recorder!.waitForPendingInputSettlement!();
     expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "restart" });
     await release(original, "interrupted");
     rotateAgentEventLifecycleGeneration();
-    const replay = await prepareCompletion();
+    const replay = await prepare();
     expectNoReconciliation(replay);
     await replay.recorder!.persistApproved();
     await expectUserInputs(scope(), 1);
     await complete(replay);
     await release(replay);
-    await expectCompletedReplay(await loadTranscriptEvents(scope()), prepareCompletion);
+    await expectCompletedReplay(await loadTranscriptEvents(scope()));
   });
 
   it("cannot publish a cancellation after losing completion authority", async () => {
@@ -635,7 +629,7 @@ it.each([
     const clientFor = (displayName: string | null, profileId = profile.id, resumed = false) =>
       createSyntheticPluginRuntimeClient({
         operatorRunAuthority: resumed
-          ? createAdmittedRunOperatorAuthority({ profileId, scopes: [], assertCurrent() {} })
+          ? createTestOperatorAuthority({ profileId, scopes: [] })
           : undefined,
         agentToolCaller: resumed
           ? undefined

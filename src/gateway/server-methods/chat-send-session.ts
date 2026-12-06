@@ -9,7 +9,6 @@ import {
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   prepareSessionCapabilityRead,
   withPreparedSessionCapabilityRead,
@@ -272,32 +271,10 @@ export async function prepareChatSendSession(params: {
       return { ok: false as const, error: creationError };
     }
   }
-  // Stop does not start a turn or depend on the parent session being readable.
-  const lineageSelection = request.stopCommand
-    ? undefined
+  // Stop starts no turn, so it must not depend on reading the parent session.
+  const resolvedSessionModel = request.stopCommand
+    ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
-  const resolvedSessionModel =
-    lineageSelection?.modelRef ?? resolveSessionModelRef(cfg, entry, agentId);
-  const inheritedModel = lineageSelection?.inherited ? lineageSelection.modelRef : undefined;
-  if (
-    inheritedModel &&
-    !isDeepStrictEqual(
-      chatSendPreparationConfig(cfg, agentId, entry, request, sessionKey, inheritedModel),
-      chatSendPreparationConfig(
-        params.context.getRuntimeConfig(),
-        agentId,
-        entry,
-        request,
-        sessionKey,
-        inheritedModel,
-      ),
-    )
-  ) {
-    throw new Error("Session preparation changed; retry.");
-  }
-  const resolvedSessionAuthProvider = resolveProviderIdForAuth(resolvedSessionModel.provider, {
-    config: cfg,
-  });
   const timeoutMs = resolveAgentTimeoutMs({ cfg, overrideMs: p.timeoutMs });
   const now = Date.now();
 
@@ -308,8 +285,6 @@ export async function prepareChatSendSession(params: {
       requestedSessionId,
       backingSessionId,
       resolvedSessionModel,
-      ...(inheritedModel ? { inheritedModel } : {}),
-      resolvedSessionAuthProvider,
       timeoutMs,
       now,
     },
@@ -385,7 +360,6 @@ export function withCurrentChatSendSession<T>(params: {
     session.entry,
     preparationRequest,
     session.sessionKey,
-    session.inheritedModel,
   );
   const assertConfigCurrent = () => {
     const currentConfig = params.getRuntimeConfig();
@@ -402,7 +376,6 @@ export function withCurrentChatSendSession<T>(params: {
           session.entry,
           preparationRequest,
           session.sessionKey,
-          session.inheritedModel,
         ),
       )
     ) {
@@ -483,7 +456,9 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
 }): Promise<ErrorShape | undefined> {
   const { request, session, client, context } = params;
   const { entry, cfg, agentId, sessionKey, resolvedSessionModel } = session;
+  // Without a configured model there is no native runtime to restrict.
   if (
+    !resolvedSessionModel ||
     request.turnKind !== "main" ||
     request.stopCommand ||
     (!entry && session.requestedSessionId) ||
@@ -510,7 +485,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
   const restrictionFor = (
     config: OpenClawConfig,
     selectedEntry: Parameters<typeof resolveSessionNativeRuntimeRestriction>[0]["entry"],
-    model: typeof resolvedSessionModel,
+    model: NonNullable<typeof resolvedSessionModel>,
     persistedEntry?: SessionEntry,
   ) =>
     resolveSessionNativeRuntimeRestriction({
@@ -573,14 +548,22 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     agentId,
     getRuntimeConfig: context.getRuntimeConfig,
   });
+  // An uncreated session runs on the configured default unless it inherits a parent's pick,
+  // which a configuration change does not replace.
+  const configuredModel = resolveSessionModelRef(cfg, undefined, agentId);
+  const inheritsParentModel =
+    configuredModel?.provider !== resolvedSessionModel.provider ||
+    configuredModel.model !== resolvedSessionModel.model;
   const currentModelFor = (config: OpenClawConfig) =>
-    session.inheritedModel ?? resolveSessionModelRef(config, undefined, agentId);
+    inheritsParentModel ? resolvedSessionModel : resolveSessionModelRef(config, undefined, agentId);
   const preparedRestriction = await prepareSessionCapabilityRead(() => {
     const currentConfig = context.getRuntimeConfig();
     const currentModel = currentModelFor(currentConfig);
-    return readAgentRuntimeRestrictionErrorDetails(
-      restrictionFor(currentConfig, prepared.entry, currentModel)?.details,
-    );
+    return currentModel
+      ? readAgentRuntimeRestrictionErrorDetails(
+          restrictionFor(currentConfig, prepared.entry, currentModel)?.details,
+        )
+      : undefined;
   });
   let committed: Awaited<ReturnType<typeof commitReplySessionInitialization>>;
   try {
@@ -608,6 +591,7 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
           session.sessionRoutingChanged(currentConfig) ||
           currentCreation.actor?.id !== prepared.entry.createdActor?.id ||
           resolveCreatorSandbox(currentConfig, currentCreation) !== prepared.entry.sandbox ||
+          !currentModel ||
           currentModel.provider !== resolvedSessionModel.provider ||
           currentModel.model !== resolvedSessionModel.model ||
           currentRestriction?.reason !== details.reason ||

@@ -16,8 +16,7 @@ import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { getPluginExecutionFrame } from "../plugins/plugin-instance-invocation.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
-import { isStartupConfigStateRead } from "./artifact-preserving-state-reads.js";
+import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
 import {
   registerOpenClawStateDatabaseAsyncResource,
   registerOpenClawStateDatabaseLifecycleListener,
@@ -231,6 +230,7 @@ class StateReadSource {
 
   constructor(readonly state: ReadRuntime) {}
 
+  /** Adopts the producer's command; borrowed mutable inputs must be captured by that producer. */
   createTransport(
     command: OpenClawStateReadCommand,
     onChunk?: OpenClawStateReadOptions["onChunk"],
@@ -267,7 +267,6 @@ type ReadTask = ReturnType<ReadPool["runTask"]>;
 
 // Methods are shared; cancellation, command bytes, and failed cleanup remain per read.
 class StateReadTransport {
-  private readonly capturedCommand: OpenClawStateReadCommand;
   private readonly tasks = new Map<ReadTask, { retire: boolean }>();
   private closed = false;
   private closing: Promise<void> | undefined;
@@ -275,15 +274,12 @@ class StateReadTransport {
   private chunksDrained: (() => void) | undefined;
 
   constructor(
-    command: OpenClawStateReadCommand,
+    private readonly capturedCommand: OpenClawStateReadCommand,
     private readonly source: StateReadSource,
     private readonly onChunk?: OpenClawStateReadOptions["onChunk"],
     private readonly onChunkAsync?: OpenClawStateReadOptions["onChunkAsync"],
     private readonly awaitedOnly = false,
-  ) {
-    // Immutable owner snapshots can cross preparation waits without another private copy.
-    this.capturedCommand = isDeeplyFrozenPlainData(command) ? command : structuredClone(command);
-  }
+  ) {}
 
   private async closeTask(task: ReadTask): Promise<void> {
     await task.close(this.tasks.get(task)?.retire ? { retire: true } : undefined);
@@ -346,46 +342,36 @@ class StateReadTransport {
       // Maintenance reuses this reader; standalone inspection releases it before metadata loads.
       const retireAfterRead =
         !pool.retained && !context.maintenanceScope && readCommand.type !== "admit";
-      // One-shot CLI cleanup owns the isolate; successful reads release native handles here.
-      const releaseInPlace = retireAfterRead && getDatabaseProcessRole() === "cli-oneshot";
-      const waitForAdmission = isStartupConfigStateRead();
       const prepareDispatch = async () => {
         const physicalLocation = resolveSqliteDatabaseFilePath(location);
-        if (!waitForAdmission) {
-          await authority.acquire(() => undefined);
-        }
         try {
-          const turn = acquireSqliteDatabaseAdmissionTurn(physicalLocation, [], undefined, () => {
-            authority.signal.throwIfAborted();
-            context.admission.assertCurrent();
-          });
+          const turn = acquireSqliteDatabaseAdmissionTurn(physicalLocation, [], undefined, () =>
+            authority.assertCurrent(),
+          );
           if (turn) {
             releaseAdmission = await turn;
           }
-          const validateDispatch = async () => {
-            // Queue admission can outlive the captured file at this pathname.
-            if (expectedIdentity !== undefined) {
-              assertDatabaseFileIdentity(await stat(physicalLocation, { bigint: true }), {
-                key: expectedIdentity,
-              });
-              authority.assertCurrent();
-            }
-            return request;
-          };
-          if (waitForAdmission) {
+          authority.assertCurrent();
+          // Queue admission can outlive the captured file at this pathname.
+          if (expectedIdentity !== undefined) {
+            assertDatabaseFileIdentity(await stat(physicalLocation, { bigint: true }), {
+              key: expectedIdentity,
+            });
             authority.assertCurrent();
-            return await validateDispatch();
           }
-          return await authority.acquire(validateDispatch);
+          return request;
         } catch (error) {
           releaseAdmission?.();
           releaseAdmission = undefined;
           throw error;
         }
       };
-      // Retry only dispatch preparation, using the release's existing per-read admission budget.
       const task = pool.pool.runTask(
-        waitForAdmission ? async () => await authority.acquire(prepareDispatch) : prepareDispatch,
+        prepareStateReadAdmission(
+          context.admission.databasePath,
+          authority.signal,
+          prepareDispatch,
+        ),
         {
           signal: authority.signal,
           inputBytes: requestBytes(request),
@@ -429,8 +415,7 @@ class StateReadTransport {
         let outcome: OpenClawStateReadOutcome;
         try {
           const reply = await task.result;
-          cleanup.retire =
-            (retireAfterRead && !releaseInPlace) || Boolean(reply.nativeCleanupFailure);
+          cleanup.retire = retireAfterRead || Boolean(reply.nativeCleanupFailure);
           outcome = decodeOpenClawStateReadReply(reply);
         } catch (error) {
           outcome = { error };
@@ -441,9 +426,6 @@ class StateReadTransport {
         cleanup.retire ||= "error" in outcome;
         if (retireAfterRead && !("error" in outcome)) {
           await this.closeTask(task);
-          if (!cleanup.retire) {
-            await closeReadResources(pool.pool);
-          }
         }
         return outcome;
       })();

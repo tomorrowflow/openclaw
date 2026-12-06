@@ -6,7 +6,6 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -31,14 +30,13 @@ import {
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
+import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
 import {
   assertCronModelJobAllowed,
   cronCreateMatchesCallerScope,
   cronJobMatchesCallerScope,
-  cronPatchSessionRefsMatchCaller,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
@@ -57,10 +55,13 @@ import {
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
-  assertValidCronUpdatePatch,
-  captureCronCreatorSession,
   captureCronPromptInference,
   captureCronUpdatedInferenceBinding,
+  resolveCronReminderAccountEdit,
+} from "./cron-inference-account.js";
+import {
+  assertValidCronUpdatePatch,
+  captureCronCreatorSession,
   normalizeCronUpdateRequest,
 } from "./cron-input-validation.js";
 import {
@@ -71,6 +72,7 @@ import {
   respondInvalidCronParams,
   respondMissingCronJobId,
   respondCronJobNotFound,
+  respondCronPatchOutsideCallerScope,
   respondRefusedCronAgent,
   resolveCronScopedToolEditRefusal,
   scopedCronJobHandler,
@@ -106,6 +108,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       preserveCronGetWireMessage: true,
     },
   ),
+  "cron.acknowledgeFailure": cronAcknowledgeFailureHandler,
   ...cronScratchHandlers,
   "cron.add": cronAddHandler,
   "cron.bind": cronBindHandler,
@@ -118,11 +121,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     sessionMutationCommitGuard,
     hasCurrentClientAuthority,
   }) => {
-    assertActiveAgentRuntimeAuthority(client, context);
     sessionMutationCommitGuard?.();
-    if (hasCurrentClientAuthority?.() === false) {
-      throw new Error("Automation caller authority is no longer active");
-    }
     let candidate: unknown;
     let normalizedPatch: CronJobPatch | null;
     try {
@@ -168,23 +167,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    // Released clients encode account selection and key recovery as model-only agentTurn patches.
-    // Authorize the original request, but persist only the binding for a system event.
-    const accountOnly =
-      currentJob.payload.kind === "systemEvent" &&
-      patch.payload?.kind === "agentTurn" &&
-      typeof patch.payload.model === "string" &&
-      Object.keys(patch).length === 1 &&
-      Object.keys(patch.payload).length === 2 &&
-      Boolean(currentJob.inferenceBinding || splitTrailingAuthProfile(patch.payload.model).profile);
-    const convertsUnboundReminder =
-      currentJob.payload.kind === "systemEvent" &&
-      patch.payload?.kind === "agentTurn" &&
-      !accountOnly &&
-      !currentJob.inferenceBinding &&
-      !currentJob.runtimeAuthority &&
-      !currentJob.runtimeAuthorityRecoveryRequired &&
-      !currentJob.ownerTransferPending;
+    const { accountOnly, convertsUnboundReminder } = resolveCronReminderAccountEdit(
+      currentJob,
+      patch,
+    );
     const definitionPatch = accountOnly ? {} : patch;
     const expectedRevision =
       p.expectedConfigRevision ??
@@ -207,19 +193,18 @@ export const cronHandlers: GatewayRequestHandlers = {
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
     let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
-    let operatorCapture: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
+    let operatorCapture:
+      | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
+          assertOperatorSourceCurrent?: () => void;
+        })
+      | undefined;
     // The native process is authorized by whoever approves it now; the payload keeps its requester.
     let processSource: OperatorRunRecoverySnapshot | undefined;
     let operatorSourceExecutionRevision: string | undefined;
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     let creatorSessionId: string | undefined;
-    if (callerScope && !callerScope.manageAll && "agentId" in patch) {
-      respondInvalidCronParams(respond, "cron.update", "agentId cannot be changed by caller scope");
-      return;
-    }
-    if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
-      respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    if (respondCronPatchOutsideCallerScope(patch, callerScope, respond)) {
       return;
     }
     if (
@@ -302,7 +287,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       return nextJob;
     };
     try {
-      streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec, context);
+      streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
       capture = resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
@@ -351,7 +336,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       if (!runtimeAuthority) {
-        const caller = { client, context, signal };
+        const caller = { client, context, signal, hasCurrentClientAuthority };
         inference = convertsUnboundReminder
           ? await captureCronPromptInference(nextJob, cfg, caller, { editingScope: creatorScope })
           : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
@@ -416,7 +401,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         updateOptions.streamOperatorSource = processSource;
       }
       if (currentJob.streamSandbox && streamExecPolicy && !streamExecPolicy.sandboxContext) {
-        assertActiveAgentRuntimeAuthority(client, context);
         throw new TypeError("Change this sandbox stream from its original sandbox session.");
       }
       if (streamExecPolicy) {
@@ -425,7 +409,6 @@ export const cronHandlers: GatewayRequestHandlers = {
           client,
           callerScope,
           sessionMutationCommitGuard,
-          hasCurrentClientAuthority,
           retainExecutionPolicy: true,
         });
         if (!updateOptions) {
@@ -444,7 +427,6 @@ export const cronHandlers: GatewayRequestHandlers = {
             (currentJob.streamSandbox.scopeKey !== streamSandbox.scopeKey ||
               currentJob.streamSandbox.sessionId !== streamSandbox.sessionId)
           ) {
-            assertActiveAgentRuntimeAuthority(client, context);
             throw new TypeError("Change this sandbox stream from its original sandbox session.");
           }
           updateOptions.streamSandbox = streamSandbox;
@@ -495,7 +477,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                 lockedJob,
               );
               if (lockedRequiresStreamExec && !streamExecPolicy) {
-                streamExecPolicy = resolveCronStreamExecPolicy(client, true, context);
+                streamExecPolicy = resolveCronStreamExecPolicy(client, true);
               }
               const execPolicy = lockedRequiresStreamExec ? streamExecPolicy : undefined;
               const nextJob = await validateUpdate(lockedJob);
@@ -586,18 +568,16 @@ export const cronHandlers: GatewayRequestHandlers = {
           { sessionMutationCommitGuard, hasCurrentClientAuthority },
         );
         const identity = client?.internal?.agentRuntimeIdentity;
-        const validateAuthority = context.validateAgentRuntimeApprovalAuthority;
-        if (identity && validateAuthority && commitGuard && callerScope?.currentJobId === jobId) {
+        if (identity && commitGuard && callerScope?.currentJobId === jobId) {
           commitGuard = bindCronSelfRemovalCommitGuard(
             jobId,
             identity.operationalRunInstance,
             commitGuard,
             () => {
-              if (
-                !validateAuthority(identity) ||
-                readCronCallerScope(client)?.currentJobId !== jobId
-              ) {
-                throw new TypeError("cron self-removal authority is no longer active");
+              if (readCronCallerScope(client)?.currentJobId !== jobId) {
+                throw new TypeError(
+                  "This cron run no longer owns the job; remove it from the Cron page.",
+                );
               }
             },
           );
@@ -636,8 +616,7 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.runs": cronRunsHandler,
 };
 
-// The existing one-use grant is request-scoped; the original runtime identity
-// stays intact so deferred cron commits still fence the exact admitted run.
+// The existing one-use management grant remains request-scoped.
 for (const [method, handler] of Object.entries(cronHandlers)) {
   const invoke: GatewayRequestHandler = async (args) => {
     const identity = args.client?.internal?.agentRuntimeIdentity;
@@ -647,7 +626,6 @@ for (const [method, handler] of Object.entries(cronHandlers)) {
     const grant = identity.cronManagementGrant;
     let succeeded = false;
     const run = async () => {
-      assertActiveAgentRuntimeAuthority(args.client, args.context);
       await handler({
         ...args,
         respond: (...response) => {
@@ -659,7 +637,6 @@ for (const [method, handler] of Object.entries(cronHandlers)) {
             method === "cron.runs" ||
             method === "cron.history"
           ) {
-            assertActiveAgentRuntimeAuthority(args.client, args.context);
             getCronManagementAuthority(identity)?.();
           }
           succeeded = response[0];

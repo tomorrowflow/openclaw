@@ -5,9 +5,9 @@ import type {
   WorkboardEvent,
   WorkboardExecutionTarget,
   WorkboardLaunchState,
-  WorkboardResultEvidence,
   WorkboardReviewDecision,
   WorkboardStartRequest,
+  WorkboardVerification,
   WorkboardWorkspace,
   WorkboardWorkspaceAccess,
 } from "@openclaw/workboard-contract";
@@ -54,18 +54,16 @@ export type WorkboardCardPatch = WorkboardCardInput;
 /** Internal builders carry launch state separately from untrusted metadata. */
 export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
-  ownedEvidence?: WorkboardResultEvidence[];
   ownedStartRequest?: WorkboardStartRequest;
   ownedReviewDecisions?: WorkboardReviewDecision[];
 };
 /** Splits a trusted builder's patch into the public patch and the options that carry its owned parts. */
 export function splitOwnedCardPatch(owned: WorkboardOwnedCardPatch) {
-  const { ownedLaunch, ownedEvidence, ownedStartRequest, ownedReviewDecisions, ...patch } = owned;
+  const { ownedLaunch, ownedStartRequest, ownedReviewDecisions, ...patch } = owned;
   return {
     patch,
     owned: {
       automationLaunch: ownedLaunch,
-      automationEvidence: ownedEvidence,
       startRequest: ownedStartRequest,
       reviewDecisions: ownedReviewDecisions,
     },
@@ -83,8 +81,8 @@ export type WorkboardUpdateCardOptions = {
   /** Replaces the card's review decisions; built only where Workboard records one. */
   reviewDecisions?: WorkboardReviewDecision[];
   automationLaunch?: WorkboardLaunchState;
-  /** Replaces automation.evidence; built only by Workboard's evidence writers. */
-  automationEvidence?: WorkboardResultEvidence[];
+  /** Replaces automation.verifications; built only by workboard_verify. */
+  automationVerifications?: WorkboardVerification[];
   allowMetadataDependencyLinks?: boolean;
   enforceStatusHolds?: boolean;
   event?: Omit<WorkboardEvent, "id" | "at">;
@@ -159,13 +157,10 @@ export type WorkboardCompleteInput = WorkboardMutationScope & {
   proofId?: unknown;
   artifacts?: unknown;
   createdCardIds?: unknown;
-  /** Optional worker claims; never required and never checked before completion. */
-  claims?: unknown;
 };
 export type WorkboardVerifyInput = {
   scope?: unknown;
   outcome?: unknown;
-  claimId?: unknown;
   proofId?: unknown;
   artifactId?: unknown;
   runId?: unknown;

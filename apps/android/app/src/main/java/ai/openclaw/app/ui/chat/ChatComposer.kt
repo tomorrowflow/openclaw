@@ -105,18 +105,7 @@ internal class ChatComposerTextDraftStore(
     to: ChatComposerOwner,
   ) {
     if (from == to) return
-    val movedGuard = synchronized(restoreGuards) {
-      var moved = false
-      restoreGuards.replaceAll { _, owner ->
-        if (owner == from) {
-          moved = true
-          to
-        } else {
-          owner
-        }
-      }
-      moved
-    }
+    synchronized(restoreGuards) { restoreGuards.replaceAll { _, owner -> if (owner == from) to else owner } }
     val draft = drafts.remove(from)
     val existing = drafts[to]
     var changed = false
@@ -127,7 +116,7 @@ internal class ChatComposerTextDraftStore(
       }
     }
     if (draft == null) {
-      if (changed || movedGuard) publishSnapshot()
+      if (changed) publishSnapshot()
       return
     }
     recency.remove(from)
@@ -141,8 +130,7 @@ internal class ChatComposerTextDraftStore(
     mainSessionKey: String,
   ): Set<ChatComposerOwner> {
     val sources =
-      (recency + pendingSends.values.map(PendingChatComposerSend::owner) +
-        synchronized(restoreGuards) { restoreGuards.values.toList() })
+      (recency + pendingSends.values.map(PendingChatComposerSend::owner))
         .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
     sources.forEach { source -> migrate(from = source, to = to) }
     return sources

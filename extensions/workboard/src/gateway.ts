@@ -247,14 +247,12 @@ function sessionsBoardPage(
 }
 
 /**
- * Interactive Sessions-board writes wait in the store's mutation queue, so the
- * caller's full Gateway authority (transport, role/scope/profile authorization,
- * in-process lifetime) is rechecked immediately before the SQLite write.
+ * Interactive Sessions-board writes wait in the store's mutation queue. Keep
+ * the request lifetime and session fences immediately before the SQLite write.
  */
 function sessionsBoardCaller(
   context: Pick<
     GatewayMethodContext,
-    | "hasCurrentClientAuthority"
     | "sessionMutationAuthorization"
     | "sessionAccessAuthority"
     | "sessionMutationCommitGuard"
@@ -264,9 +262,6 @@ function sessionsBoardCaller(
   return {
     assertCurrent() {
       context.signal?.throwIfAborted();
-      if (context.hasCurrentClientAuthority?.() === false) {
-        throw new Error("Caller authority is no longer active.");
-      }
       context.sessionAccessAuthority?.assertCurrent();
       context.sessionMutationAuthorization?.assertCurrent();
       context.sessionMutationCommitGuard?.();
@@ -742,25 +737,17 @@ export function registerWorkboardGatewayMethods(params: {
     };
   });
   register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) => {
+    const boardId = readStringParam(request.params, "boardId", { required: true });
     const sessionKey = readStringParam(request.params, "sessionKey", { required: true });
-    const result = await sessionsBoard().move(
-      readStringParam(request.params, "boardId", { required: true }),
+    const columnId = readStringParam(request.params, "columnId", { required: true });
+    const { placement, ...result } = await sessionsBoard().move(
+      boardId,
       sessionKey,
-      readStringParam(request.params, "columnId", { required: true }),
+      columnId,
       sessionsBoardCaller(request),
     );
     const page = sessionsBoardPage(result);
-    if (!page.nextCursor || page.sessions.some((row) => row.key === sessionKey)) {
-      return page;
-    }
-    // Include the authoritative moved row, even if its canonical index is outside
-    // the first page. Preserve the window and the order of all other rows.
-    const preferred = result.sessions.find((row) => row.key === sessionKey);
-    if (!preferred) {
-      return page;
-    }
-    const sessions = [preferred, ...page.sessions.slice(0, -1)];
-    return { ...page, sessions, nextCursor: sessions.at(-1)?.key };
+    return placement ? { ...page, placement } : page;
   });
   register("workboard.cards.stats", READ_SCOPE, ({ params: input }) =>
     store.stats({ boardId: input.boardId }),

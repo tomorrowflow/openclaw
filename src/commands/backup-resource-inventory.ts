@@ -82,8 +82,10 @@ export type BackupResourceInventory = BackupResourcePolicy &
 const MANAGED_STATE_ROOTS = [
   "dev",
   "git",
+  "git-install",
   "npm",
   "npm-runtime",
+  // Legacy bundled-plugin dependency cache (before 2026.5.2): never read, kept on disk.
   "plugin-runtime-deps",
   "tmp",
   "tools",

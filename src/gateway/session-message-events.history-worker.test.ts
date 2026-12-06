@@ -11,9 +11,7 @@ import { setupGatewaySessionsTestHarness } from "./test/server-sessions.test-hel
 
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 
-test("invalidates selected-session history when a transcript publication rejects", async ({
-  signal,
-}) => {
+test("invalidates selected-session history when a transcript publication rejects", async () => {
   const { storePath } = await createSessionStoreDir();
   const target = {
     agentId: "main",
@@ -42,12 +40,7 @@ test("invalidates selected-session history when a transcript publication rejects
   using _ = vi
     .spyOn(historyWorker, "readSessionHistoryPageInWorker")
     .mockRejectedValueOnce(new Error("history worker failed"));
-  const changed = waitForSessionEvent(
-    ws,
-    "sessions.changed",
-    { sessionKey: target.sessionKey },
-    signal,
-  );
+  const changed = waitForSessionEvent(ws, "sessions.changed", { sessionKey: target.sessionKey });
   emitSessionTranscriptUpdate({ target, message, messageId: "msg-rejected" });
   const invalidation = await changed;
   expect(invalidation.payload).toMatchObject({ sessionKey: target.sessionKey, phase: "message" });
@@ -60,9 +53,9 @@ test("invalidates selected-session history when a transcript publication rejects
   expect(history.payload?.messages).toMatchObject([message]);
 });
 
-test.for(["by-id", "count"] as const)(
+test.each(["by-id", "count"] as const)(
   "delivers selected-session %s updates after worker overload",
-  async (read, { signal }) => {
+  async (read) => {
     const { storePath } = await createSessionStoreDir();
     const target = {
       agentId: "main",
@@ -90,9 +83,8 @@ test.for(["by-id", "count"] as const)(
     void cleanup;
     const subscribeRes = await rpcReq(ws, "sessions.messages.subscribe", { key: "main" });
     expect(subscribeRes).toMatchObject({ ok: true, payload: { key: target.sessionKey } });
-    // Overload recovery shares the test deadline; a separate probe timeout rejects slow delivery.
     const waitForEvent = (event: string) =>
-      waitForSessionEvent(ws, event, { sessionKey: target.sessionKey }, signal);
+      waitForSessionEvent(ws, event, { sessionKey: target.sessionKey });
     const update = {
       target,
       message: {
@@ -139,7 +131,7 @@ test.for(["by-id", "count"] as const)(
   },
 );
 
-test("delivers a count-path session update when the store topology changes", async ({ signal }) => {
+test("delivers a count-path session update when the store topology changes", async () => {
   const { storePath } = await createSessionStoreDir();
   const target = {
     agentId: "main",
@@ -165,12 +157,7 @@ test("delivers a count-path session update when the store topology changes", asy
   void cleanup;
   await rpcReq(ws, "sessions.messages.subscribe", { key: "main" });
 
-  const nextMessage = waitForSessionEvent(
-    ws,
-    "session.message",
-    { sessionKey: target.sessionKey },
-    signal,
-  );
+  const nextMessage = waitForSessionEvent(ws, "session.message", { sessionKey: target.sessionKey });
   // Pending store discovery must not cost the sequence-less update its live delivery.
   sessionChanges.emit({ all: true, scope: "stores" });
   emitSessionTranscriptUpdate({ target, message });

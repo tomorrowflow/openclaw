@@ -7,6 +7,7 @@ import {
   captureResidentUserProfileAccess,
   prepareUserProfileCatalog,
 } from "../state/user-profile-list.js";
+import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
@@ -40,10 +41,12 @@ export function createActivitySummaryAuthority({
   };
   return {
     operatorOwned: Boolean(profileId),
-    assertCurrent(this: void) {
-      assertOwnerCurrent();
-      authority?.assertCurrent();
-    },
+    assertCurrent: assertOwnerCurrent,
+    /**
+     * The owner's run authority, or why the owner may not run a recap now. A
+     * refusal is a state for the caller to publish, never a retry; other disabled
+     * reasons stay with the caller's selection.
+     */
     async prepare(
       this: void,
       sessionEntry?: SessionEntry,
@@ -69,40 +72,35 @@ export function createActivitySummaryAuthority({
       // Resolve historical aliases once; effect checks retain the same catalog
       // and canonical identity without rebuilding the alias set.
       const source = captureResidentUserProfileAccess(profileId);
-      const readRole = () => {
-        const profile = source.assertCurrent();
-        if (
-          profile.id !== canonicalProfileId ||
-          (profile.role || null) !== assignedRole ||
-          (profile.githubLogin ?? null) !== githubLogin
-        ) {
-          throw new Error("Activity recap operator role changed");
-        }
-        return resolveOperatorRolePolicyForAssignment(
-          canonicalProfileId,
-          assignedRole,
-          getConfig(),
-          githubLogin,
-        );
-      };
-      const deniesAgent = (role: ReturnType<typeof readRole>) =>
-        role && role.agents !== "*" && !role.agents.includes(agentId);
-      if (deniesAgent(readRole())) {
+      assertOwnerCurrent();
+      const profile = source.assertCurrent();
+      if (
+        profile.id !== canonicalProfileId ||
+        (profile.role || null) !== assignedRole ||
+        (profile.githubLogin ?? null) !== githubLogin
+      ) {
+        // A read race between the catalog and the resident row, not a refusal.
+        throw new Error("session owner's role changed during preparation");
+      }
+      const role = resolveOperatorRolePolicyForAssignment(
+        canonicalProfileId,
+        assignedRole,
+        getConfig(),
+        githubLogin,
+        operatorRoleSubject(profile),
+      );
+      if (role && role.agents !== "*" && !role.agents.includes(agentId)) {
         return refuse("agent-denied");
       }
       authority = captureChannelOperatorRunAuthority({
         profileId: canonicalProfileId,
+        canonicalIdentity: { profileId: canonicalProfileId },
         assignedRole,
         githubLogin,
+        openclawIdAccountIds: original.openclawIdAccountIds,
         scopes: [],
         gatewayAccessGrant: null,
         getRuntimeConfig: getConfig,
-        assertCurrent: () => {
-          assertOwnerCurrent();
-          if (deniesAgent(readRole())) {
-            throw new Error("Activity recap operator role cannot access this agent");
-          }
-        },
       });
       const cfg = getConfig();
       const utility = resolveUtilityModelSelectionForAgent({

@@ -38,6 +38,7 @@ import {
   withPluginCache,
 } from "./plugin-cache.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
+import { pluginInvocationContext } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { createOwnedInstance } from "./plugin-instance.test-support.js";
 import { PluginInvocationScope } from "./plugin-invocation-scope.js";
@@ -183,7 +184,7 @@ it.each([undefined, false])(
   },
 );
 
-it("owns service callbacks when startup and reload inherit closed caller custody", async () => {
+it("owns service callbacks after startup and reload callers finish", async () => {
   class CallerFacts {
     readonly owner = "service-start-caller";
   }
@@ -226,6 +227,7 @@ it("owns service callbacks when startup and reload inherit closed caller custody
       apiVersion: 2,
       id: "scheduled-context",
       start({ scheduler: serviceScheduler, config }) {
+        expect(pluginInvocationContext.getStore()).toBeUndefined();
         scopes.push(serviceScheduler);
         configs.push(config);
         resources.push(new AsyncResource("service-start", { requireManualDestroy: true }));

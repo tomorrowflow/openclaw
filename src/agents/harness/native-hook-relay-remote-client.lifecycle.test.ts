@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
-import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
+import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { invokeRemoteNativeHookRelay } from "./native-hook-relay-remote-client.js";
 
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
@@ -18,10 +18,7 @@ vi.mock("@openclaw/fs-safe/advanced", () => ({
 // mock-isolation: Control native request error and physical-close events independently.
 vi.mock("node:https", () => ({ request: boundary.request }));
 
-afterEach(() => vi.unstubAllEnvs());
-
 it.each(["response", "error"] as const)("joins the socket after %s delivery", async (mode) => {
-  vi.stubEnv("NODE_USE_ENV_PROXY", undefined);
   const entered = createDeferred();
   const response = Object.assign(new EventEmitter(), { statusCode: 200 });
   const request = Object.assign(new EventEmitter(), {
@@ -55,7 +52,7 @@ it.each(["response", "error"] as const)("joins the socket after %s delivery", as
       return { error };
     },
   );
-  await Promise.race([entered.promise, operation]);
+  await entered.promise;
   if (mode === "response") {
     deliver?.(response);
     response.emit(
@@ -76,7 +73,7 @@ it.each(["response", "error"] as const)("joins the socket after %s delivery", as
     request.emit("error", new Error("private transport detail"));
     expect(request.destroy).toHaveBeenCalledOnce();
   }
-  await nextEventLoopTurn();
+  await Promise.resolve();
   expect(completed).toBe(false);
   request.emit("close");
   expect(await result).toEqual(

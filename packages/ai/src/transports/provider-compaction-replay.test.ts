@@ -1,6 +1,6 @@
 import type { AssistantMessage, Context, ProviderReplayState } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createZeroUsage } from "../usage.test-support.js";
@@ -30,6 +30,7 @@ import {
   requiresCompactionReplayRefresh as requiresRefresh,
   resolveCompactionReplayEligibility as resolveEligibility,
   resolveCompactionReplayPressure as measurePressure,
+  resolveCompactionReplayPressureWithImages,
 } from "./provider-compaction-replay.js";
 
 const model = makeProviderModel("openai-responses", "openai", "gpt-5.6-luna", {
@@ -100,7 +101,6 @@ describe("compaction replay owner rewrites", () => {
     });
     // 123 provider output tokens + 4 plaintext chars + three metadata allowances.
     expect(pressure?.prefixTokens).toBe(130);
-    expect(pressure?.measuredTokens).toBeUndefined();
   });
 
   it("invalidates a checkpoint when replacing content in its covered prefix", () => {
@@ -431,7 +431,8 @@ describe("canonical compaction replay pressure", () => {
       { content: later.content, usage: { cost: later.usage.cost } },
     ]);
     expect(plan?.messages[0]).not.toHaveProperty("usage.contextUsage");
-    expect(plan?.messages[1]).not.toHaveProperty("usage.contextUsage");
+    // Later usage measures the replayed window and anchors pressure without a wire binding.
+    expect(plan?.messages[1]).toMatchObject({ usage: { contextUsage: { totalTokens: 2_001 } } });
     expect(owner.usage.contextUsage.totalTokens).toBe(90_001);
     expect(later.usage.contextUsage.totalTokens).toBe(2_001);
   });
@@ -452,6 +453,23 @@ describe("canonical compaction replay pressure", () => {
       { type: "compaction", encrypted_content: "opaque" },
     ];
     captureWindow(owner, output);
-    expect(replayPressure([owner])?.prefixTokens).toBe(465); // Images + file, URL and metadata.
+    const imageEstimate = vi.fn(() => 100);
+    const estimate = { ...estimator, image: imageEstimate };
+    expect(measurePressure([owner], model, replayIdentity, estimate)?.prefixTokens).toBe(465);
+    expect(imageEstimate.mock.calls).toEqual([[], []]);
+    const estimateImageBlock = vi.fn((block: Record<string, unknown>) =>
+      block.image_url === image.image_url ? 42 : 100,
+    );
+    expect(
+      resolveCompactionReplayPressureWithImages(
+        [owner],
+        model,
+        replayIdentity,
+        estimate,
+        estimateImageBlock,
+      )?.prefixTokens,
+    ).toBe(407); // Only the inline image should change the original 465-token estimate.
+    expect(estimateImageBlock.mock.calls).toEqual([[image], [remoteImage]]);
+    expect(imageEstimate).toHaveBeenCalledTimes(2);
   });
 });

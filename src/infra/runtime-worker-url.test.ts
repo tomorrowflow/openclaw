@@ -43,7 +43,9 @@ function expectRuntimeArgs(
     fileURLToPath(url),
   ]);
   expect(resolveRuntimeWorkerThreadExecArgv(url, runtime)).toEqual(
-    needsLoader ? ["--import", import.meta.resolve("tsx/esm")] : [],
+    needsLoader
+      ? ["--import", expect.stringMatching(/^file:.*\/infra\/runtime-worker-loader\.(?:mjs|js)$/)]
+      : [],
   );
   expect(runtimeNeedsTypeScriptLoader(fileURLToPath(url), runtime)).toBe(needsLoader);
 }

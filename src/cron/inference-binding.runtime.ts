@@ -28,7 +28,7 @@ import {
   resolveCronModelSelectionOwner,
 } from "./isolated-agent/model-selection.js";
 
-/** Capture an owner; null means an explicit, validated native login or configured-key recovery. */
+/** Capture a current owner; null means a validated configured-key or native CLI selection. */
 export async function captureCronInferenceBinding(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -43,8 +43,6 @@ export async function captureCronInferenceBinding(params: {
   runtimeSessionEntry?: Pick<SessionEntry, "agentRuntimeOverride">;
   /** Existing stored-account edits retain this runtime; native adoption must also work without it. */
   recordedRuntime?: string;
-  /** Recover onto a configured host key only when this retired stored profile is absent. */
-  recoverConfiguredKeyFrom?: string;
   authorizeProfile?: (profileId: string, inherited: boolean) => Promise<(() => void) | undefined>;
   retainAuthorization?: (authority: AuthProfileAuthorization) => void;
 }): Promise<CronInferenceBinding | null | undefined> {
@@ -215,12 +213,7 @@ export async function captureCronInferenceBinding(params: {
     if (attempt?.kind !== "profile") {
       // A configured key keeps the job unbound, the same rule its runs follow.
       const source = attempt?.plan.credentialSource;
-      if (
-        params.recoverConfiguredKeyFrom &&
-        !Object.hasOwn(store.profiles, params.recoverConfiguredKeyFrom) &&
-        source?.kind === "direct" &&
-        (source.evidence === "environment" || source.evidence === "provider-config")
-      ) {
+      if (isConfiguredKeyAuthSource(source)) {
         const { runtime } = resolveExecution(params.runtimeSessionEntry);
         if (params.recordedRuntime && params.recordedRuntime !== runtime) {
           throw new Error(
@@ -229,7 +222,7 @@ export async function captureCronInferenceBinding(params: {
         }
         return null;
       }
-      if (source?.kind === "direct" && !isConfiguredKeyAuthSource(source)) {
+      if (source?.kind === "direct") {
         throw new Error(
           "Automation requires a stored inference account or a key in the environment or provider config. Select an account with model@profile.",
         );
@@ -335,7 +328,7 @@ export async function acquireCronInferenceAuthorization(params: {
       error.code === "MCP_AUTHORIZATION_RETIRED"
     ) {
       throw new Error(
-        `${label} runs on account ${params.binding.profileId}, which was removed or signed out. Sign in again, or choose another account: openclaw automations edit ${jobId} --model <provider/model>@<profileId> (list accounts: openclaw models auth list).`,
+        `${label} runs on account ${params.binding.profileId}, which was removed or signed out. Sign in again, or choose another account: openclaw automations edit ${jobId} --model <provider/model>@<profileId> (list accounts: openclaw gateway call models.authStatus). To use a key in the environment or provider config instead: openclaw automations edit ${jobId} --model <provider/model>.`,
         { cause: error },
       );
     }

@@ -13,7 +13,6 @@ import {
 } from "../../../../extensions/qa-lab/api.js";
 import type { SessionsListResult } from "../../../../src/gateway/session-utils.types.js";
 import {
-  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../../helpers/openai-responses-sse.js";
@@ -33,6 +32,8 @@ const PARENT_READY = "QA-VISIBLE-CHILD-PARENT-READY";
 const PARENT_DONE = "QA-VISIBLE-CHILD-PARENT-DONE";
 const REPLY_STEP_MARKER = "Agent-to-agent reply step";
 const ANNOUNCE_STEP_MARKER = "Agent-to-agent announce step";
+const COMPLETION_CHECK =
+  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
 
 type ProviderRequest = {
   model: string;
@@ -53,7 +54,7 @@ type ToolReceipt = {
   delivery?: { status: string };
 };
 type RequestEvidence = {
-  kind: "title" | "parent" | "parent-check" | "child";
+  kind: "title" | "recap" | "completion-check" | "parent" | "child";
   replyStep: boolean;
   announceStep: boolean;
 };
@@ -108,11 +109,13 @@ async function startProofProvider() {
         userTexts.findLast((text) => !isInternalRuntimeContextCarrierText(text)) ?? "";
       const kind = developerText.includes("Generate a concise session title")
         ? "title"
-        : body.model === "qa-child"
-          ? "child"
-          : isCompletionCheckRequest(rawBody)
-            ? "parent-check"
-            : "parent";
+        : developerText.includes("Write an Activity recap for someone scanning their tasks")
+          ? "recap"
+          : userText === COMPLETION_CHECK
+            ? "completion-check"
+            : body.model === "qa-child"
+              ? "child"
+              : "parent";
       const evidence: RequestEvidence = {
         kind,
         replyStep: developerText.includes(REPLY_STEP_MARKER),
@@ -128,10 +131,13 @@ async function startProofProvider() {
         });
       if (kind === "title") {
         reply("Visible child send proof");
-      } else if (kind === "parent-check") {
-        reply("NO_REPLY");
       } else if (evidence.replyStep || evidence.announceStep) {
         reply(evidence.replyStep ? "REPLY_SKIP" : "ANNOUNCE_SKIP");
+      } else if (kind === "recap") {
+        reply("Visible child send proof activity");
+      } else if (kind === "completion-check") {
+        // The same turn is checking for unfinished work, not receiving another child reply.
+        reply("NO_REPLY");
       } else if (kind === "child") {
         reply(CHILD_MARKER);
       } else {
@@ -304,7 +310,6 @@ it("returns the waited reply inline without an announce run against the child", 
   await waitForRun(provider.spawn);
   await waitUntilIdle();
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(1);
-  expect(provider.requests.filter((request) => request.kind === "parent-check")).toHaveLength(1);
 
   await sendTurn(PROMPT_SEND, PARENT_DONE);
   await waitForRun(provider.send);
@@ -323,7 +328,6 @@ it("returns the waited reply inline without an announce run against the child", 
   });
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(2);
   expect(provider.requests.filter((request) => request.kind === "parent")).toHaveLength(4);
-  expect(provider.requests.filter((request) => request.kind === "parent-check")).toHaveLength(2);
   expect(
     provider.requests.filter((request) => request.replyStep || request.announceStep),
   ).toHaveLength(0);

@@ -1,6 +1,8 @@
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
-import type { TranscriptDisplayTurn } from "./speaker-labels.js";
-import type { TranscriptsSummary } from "./summary.js";
+import type {
+  TranscriptSessionDescriptor,
+  TranscriptUtterance,
+  TranscriptsSummary,
+} from "./types.js";
 
 export type TranscriptReadEntry = {
   session: TranscriptSessionDescriptor;
@@ -25,8 +27,7 @@ export type TranscriptSummarySnapshot = {
   nextSequence: number;
   stoppedAt?: string;
   summaryRevision: string;
-  turns: TranscriptDisplayTurn[];
-  utteranceCount: number;
+  utterances: TranscriptUtterance[];
 };
 
 export type TranscriptSummaryWriteGuard = Pick<

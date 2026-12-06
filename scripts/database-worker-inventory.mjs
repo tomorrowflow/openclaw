@@ -638,6 +638,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/state/openclaw-state-db-delivery-queue-backfill.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["hasLegacyDeliveryQueueFailureCompactionWork"],
+        evidence:
+          "Read-only Doctor plan only: hasDeliveryQueueBackfillWork, called from planOpenClawStateDatabaseDoctorRepair (Doctor schema preparation) on a read-only connection; no Gateway runtime caller.",
+      },
+    ],
+  ],
+  [
     "src/state/openclaw-state-db-legacy-backfills.ts",
     [
       {
@@ -717,6 +728,12 @@ const reviewedOperations = new Map([
   [
     "src/config/sessions/session-cold-storage-navigation.ts",
     [
+      {
+        tier: "T3",
+        operations: ["retainSessionColdNavigationInTransaction"],
+        evidence:
+          "Runtime callers execute in session-cold-storage-worker.ts under the archive mutation worker. The only direct non-worker caller is scripts/perf/restart-resume-measure.ts preparing its explicitly selected synthetic fixture before measurement; no Gateway call bypasses the worker owner.",
+      },
       {
         tier: "T3",
         operations: ["backfillSessionColdNavigationInTransaction"],
@@ -1402,18 +1419,6 @@ const reviewedOperations = new Map([
     ],
   ],
   [
-    "src/infra/gateway-lock-recovery-namespace.ts",
-    [
-      {
-        tier: "T2",
-        operations: ["classifyGatewayLockProcessNamespace"],
-        guard: "holder && databasePath && isLegacyGatewayLeaseLock(holder)",
-        evidence:
-          "Physical Gateway lock admission reads only the selected SQLite gateway-owner lease before reclaiming a namespace-less, explicit Gateway-role owner older than five minutes. Native callers are gateway-state-owner-record.ts stale-lock/access admission and gateway-lock.ts historical-lock admission/discovery. Modern owners never enter this branch; runtime lease renewals remain worker-owned.",
-      },
-    ],
-  ],
-  [
     "src/infra/gateway-owner-lease.ts",
     [
       {
@@ -1439,6 +1444,23 @@ const reviewedOperations = new Map([
         operations: ["withOpenClawStateStartupMigrationCheckpointDatabase"],
         evidence:
           "Startup checkpoint callers only: startup-migration-checkpoint.ts:84,157 serves CLI startup-config-preflight.ts admission/heartbeat/release; gateway-owner-lease.ts:253,282 claims/releases the process lock, whose runtime heartbeat already uses openclaw-state-lease-heartbeat.ts. Other shared-state writes remain T1.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-cold-storage-reset-files.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["retainSessionColdFilesForReset"],
+        evidence:
+          "Archive/reclamation workers transfer file ownership in their existing writer transaction. Native use is confined to offline full-store reset or the lifecycle maintenance finalizer.",
+      },
+      {
+        tier: "T3",
+        operations: ["readRetainedSessionColdFiles", "clearRetainedSessionColdFiles"],
+        evidence:
+          "The offline scoped-reset owner reads and clears this group; portable backup clears it only in the private snapshot worker.",
       },
     ],
   ],
@@ -2145,13 +2167,14 @@ const reviewedOperations = new Map([
         operations: [
           "readUserPreferences",
           "writeUserPreferences",
+          "upsertUserPreferenceValues",
           "deleteUserPreference",
           "selectUserPreferenceValues",
           "readPreferenceKeys",
           "mergeUserPreferences",
         ],
         evidence:
-          "Preference read/write dispatch at user-preferences.worker.ts:52,74; merge/GitHub helpers only in user-profile-writes.worker.ts:375,425,482 and openclaw-state-read.worker.ts:616; private key scans serve these worker writers",
+          "Preference read/write dispatch at user-preferences.worker.ts:52,74; merge/GitHub helpers only in user-profile-writes.worker.ts:375,425,482 and openclaw-state-read.worker.ts:616; acknowledgements and profile merges share the same worker-owned preference upsert",
       },
     ],
   ],
@@ -2208,17 +2231,6 @@ const reviewedOperations = new Map([
         operations: ["listTranscriptArchivesFromDatabase"],
         evidence:
           "Durable archive enumeration reaches this query through transcript, Memory corpus, and usage-cost workers. session-transcript-inventory-runtime.ts returns an empty archive inventory for memory actors. Synchronous history/SDK readers retain the shared durable kernel. The shared list kernel remains mixed.",
-      },
-    ],
-  ],
-  [
-    "src/config/sessions/session-store-target-inventory.ts",
-    [
-      {
-        tier: "W",
-        operations: ["readSessionStoreTargetInventory.prepareRead"],
-        evidence:
-          "Only session-transcript.worker.ts calls readSessionStoreTargetInventory. Its prepareRead closure owns the cold-maintenance database probe; other exports perform host filesystem qualification and remain unclassified.",
       },
     ],
   ],
@@ -3799,6 +3811,10 @@ const exceptionModules = new Set([
 ]);
 const cliModules = new Map([
   [
+    "src/config/sessions/session-cold-storage-reset-siblings.ts",
+    "Only the offline scoped reset in session-accessor.sqlite-reset.ts checks other stores for references to the selected cold files.",
+  ],
+  [
     "src/gateway/worker-environments/retained-owner-recovery.ts",
     "Only database-restore-session-dependencies.ts invokes this offline repair under exclusive local-state custody and its synchronous shared-state transaction",
   ],
@@ -3813,6 +3829,10 @@ const cliModules = new Map([
   [
     "scripts/perf/session-cold-navigation.ts",
     "Explicit developer-only measurement of cold archive publication, navigation backfill and bounded reads on synthetic state; no runtime imports or Gateway callers",
+  ],
+  [
+    "scripts/perf/session-cold-writer.mjs",
+    "Explicit developer-only writer-hold and restore benchmark on synthetic state; no runtime imports or Gateway callers",
   ],
   [
     "scripts/perf/session-cold-selection.ts",
@@ -4072,8 +4092,13 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
       : [
           "--files",
           "--null",
-          "-g",
-          "*.{ts,tsx,js,mjs,mts,cts,cjs}",
+          // Match Git membership: type filters keep ignore rules (a positive -g glob would list
+          // ignored build outputs), and tracked hidden stubs stay in the source set.
+          "--hidden",
+          "--type-add",
+          "inventory:*.{ts,tsx,js,mjs,mts,cts,cjs}",
+          "--type",
+          "inventory",
           ...roots.filter((dir) => fs.existsSync(path.join(root, dir))),
         ],
     { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
@@ -4323,11 +4348,23 @@ function render(rows) {
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const args = process.argv.slice(2);
-  if (args.length !== 1 || !["--write", "--check", "--json"].includes(args[0])) {
-    console.error("Usage: node scripts/database-worker-inventory.mjs --write|--check|--json");
+  const snapshot = args.length === 2 && args[0] === "--json" && args[1] === "--snapshot";
+  if (!snapshot && (args.length !== 1 || !["--write", "--check", "--json"].includes(args[0]))) {
+    console.error(
+      "Usage: node scripts/database-worker-inventory.mjs --write|--check|--json [--snapshot]",
+    );
     process.exitCode = 2;
   } else {
-    const rows = inventory();
+    /** @type {{ root: string; ref: string; staged: boolean; sources: [string, string][]; trace: boolean } | undefined} */
+    const request = snapshot ? JSON.parse(fs.readFileSync(0, "utf8")) : undefined;
+    const rows = request
+      ? inventory(request.root, request.ref, request.staged, new Map(request.sources), {
+          observer: request.trace
+            ? (phase, facts) =>
+                console.error("[inventory-phase] " + JSON.stringify({ phase, facts }))
+            : undefined,
+        })
+      : inventory();
     if (args[0] === "--json") {
       console.log(
         JSON.stringify(

@@ -81,13 +81,13 @@ export function isConfirmedLowercasedLegacyAlias(
   const eventId = matrixDmThreadEventId(normalizedKey);
   if (eventId) {
     const delivery = deliveryContextFromSession(entry);
-    return delivery?.channel === "matrix" && entryThreadId(entry) === eventId;
+    return delivery?.channel === "matrix" && delivery.threadId === eventId;
   }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
-  const targetMatches = requiresFoldedSessionKeyAliasProof(normalizedBaseKey)
-    ? entryDeliveryTargets(entry).some((target) => normalizedBaseKey.includes(target))
-    : deliveryContextFromSession(entry)?.channel === "matrix";
+  const targetMatches = entryDeliveryTargets(entry).some((target) =>
+    normalizedBaseKey.includes(target),
+  );
   if (!targetMatches) {
     return false;
   }
@@ -109,18 +109,14 @@ export function hasMismatchedCaseSensitiveDeliveryProof(
     const delivery = deliveryContextFromSession(entry);
     return (
       (delivery?.channel !== undefined && delivery.channel !== "matrix") ||
-      (entryThreadId(entry) !== "" && entryThreadId(entry) !== eventId)
+      (delivery?.threadId !== undefined && delivery.threadId !== eventId)
     );
   }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targets = entryDeliveryTargets(entry);
   // Existing delivery metadata is treated as proof against folding to a different opaque target.
-  if (
-    requiresFoldedSessionKeyAliasProof(normalizedBaseKey) &&
-    targets.length > 0 &&
-    !targets.some((target) => normalizedBaseKey.includes(target))
-  ) {
+  if (targets.length > 0 && !targets.some((target) => normalizedBaseKey.includes(target))) {
     return true;
   }
   const storedThreadId = entryThreadId(entry);

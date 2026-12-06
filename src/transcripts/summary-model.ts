@@ -13,9 +13,14 @@ import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
+import { createTranscriptSpeakerLabels } from "./speaker-labels.js";
 import { runSummaryWork } from "./summary-work.js";
-import type { TranscriptsSummary } from "./summary.js";
+import { summarizeTranscripts } from "./summary.js";
+import type {
+  TranscriptSessionDescriptor,
+  TranscriptUtterance,
+  TranscriptsSummary,
+} from "./types.js";
 
 const MODEL_SUMMARY_INPUT_MAX_CHARS = 48_000;
 const MODEL_SUMMARY_TIMEOUT_MS = 20_000;
@@ -144,7 +149,7 @@ export async function summarizeTranscriptsWithModel(params: {
   cfg: OpenClawConfig;
   agentId: string;
   session: TranscriptSessionDescriptor;
-  base: TranscriptsSummary;
+  utterances: TranscriptUtterance[];
   hasSpeakerAliases?: boolean;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -161,11 +166,19 @@ export async function summarizeTranscriptsWithModel(params: {
     const primary = resolveNativeModelPrimary(params.cfg, params.agentId);
     const utility = resolveUtilityModelRefForAgent({ cfg: params.cfg, agentId: params.agentId });
     const models = [utility, primary].filter((ref) => Boolean(ref?.trim()));
-    const { base } = params;
-    if (!models.length || !base.transcript.length) {
+    if (!models.length || !params.utterances.length) {
       return undefined;
     }
-    const citeTurns = params.hasSpeakerAliases === true;
+    let citeTurns = params.hasSpeakerAliases ?? false;
+    const base = summarizeTranscripts(
+      params,
+      createTranscriptSpeakerLabels(() => {
+        citeTurns = true;
+      }),
+    );
+    if (!base.transcript.length) {
+      return undefined;
+    }
     // Inference reaches the agent tool graph. Load it only for a selected model,
     // inside the deadline, so fallback-only notes do not load the agent runtime.
     const {

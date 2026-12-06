@@ -2,6 +2,7 @@
 import { isIP } from "node:net";
 import { constants } from "node:os";
 import path from "node:path";
+import { valid as validSemver } from "semver";
 import { resolveStateDir } from "../config/paths.js";
 import {
   publicConfigIssueMessage,
@@ -52,7 +53,11 @@ import {
   updateRunReportInputFromResult,
 } from "./update-run-report.js";
 import { updateRunStepKey } from "./update-run-step-key.js";
-import { isFailedUpdateStep, updateRunWarningMessages } from "./update-run-step.js";
+import {
+  isFailedUpdateStep,
+  projectUpdateRunResultSteps,
+  updateRunWarningMessages,
+} from "./update-run-step.js";
 import type { UpdateRunResult } from "./update-runner-types.js";
 import { resolvePublicUpdateStepId } from "./update-step-identity.js";
 import type { UpdateStepResult } from "./update-step-result.js";
@@ -124,8 +129,7 @@ function sanitizeFactIdentifier(value: string, context: UpdateFailureReportConte
   }
   // DNS names are not check/reason/plugin identifiers. Numeric versions remain public facts.
   return isIP(value) ||
-    (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) &&
-      !isPublicReleaseVersion(value))
+    (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) && !validSemver(value))
     ? "[redacted-host]"
     : sanitizeReportField(value, context);
 }
@@ -192,7 +196,7 @@ function resolveUpdateTarget(
     // Revalidate their scalar payloads before adding the fixed display words.
     const version = explicit.startsWith("version ") ? explicit.slice("version ".length) : null;
     if (version && isPublicReleaseVersion(version)) {
-      return `version ${sanitizeReportField(version, context)}`;
+      return `version ${version}`;
     }
     const channel = explicit.endsWith(" channel")
       ? normalizeUpdateChannel(explicit.slice(0, -" channel".length))
@@ -200,10 +204,10 @@ function resolveUpdateTarget(
     if (channel) {
       return `${channel} channel`;
     }
-    return /^[0-9a-f]{7,64}$/u.test(explicit) || isPublicUpdateSelector(explicit)
-      ? explicit
-      : input.recordedRun?.target?.sha === explicit
-        ? "[redacted-sha]"
+    return /^[0-9a-f]{7,64}$/u.test(explicit)
+      ? publicCommit(explicit)
+      : isPublicUpdateSelector(explicit)
+        ? explicit
         : "[redacted-tag]";
   }
   return truncateUtf8Prefix(
@@ -489,10 +493,9 @@ export async function prepareUpdateFailureReport(
           return `Plugin convergence (${code})${pluginId ? `; plugin ${pluginId}` : ""}: ${diagnostic}`;
         }),
       )),
-      ...updateRunWarningMessages([
-        ...(recordedRun?.steps ?? []),
-        ...updateRunReportInputFromResult(input.result).steps,
-      ])
+      ...updateRunWarningMessages(
+        projectUpdateRunResultSteps({ steps: recordedRun?.steps ?? [] }, input.result.steps).steps,
+      )
         .slice(-3)
         .map((message) => redactPublicSupportDiagnosticLine(message, context)),
     ]),

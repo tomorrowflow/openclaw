@@ -10,12 +10,12 @@ import {
   suppressOpenAIResponsesCompaction,
   type OpenAIResponsesReplayMode,
 } from "../transports/openai-responses-compaction-replay.js";
-import { recordResponsesContextUsage } from "../transports/openai-responses-context-usage.js";
 import {
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
+import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -284,14 +284,11 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             signal: options?.signal,
           }
         : undefined;
-    const terminal = await processResponsesStream(hookedOpenAIStream, output, stream, model, {
+    await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
-      resolveServiceTier: (responseTier, originalTier) =>
-        responseTier ??
-        (requestedTier === "priority" || requestedTier === "default"
-          ? requestedTier
-          : originalTier),
+      resolveServiceTier: (responseTier) =>
+        responseTier ?? normalizeOpenAIServiceTier(requestedTier),
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),
@@ -299,17 +296,6 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         sessionId: options?.sessionId,
       }),
     });
-
-    if (terminal && admittedRequest && !options?.signal?.aborted) {
-      recordResponsesContextUsage(
-        output,
-        model,
-        options,
-        admittedRequest,
-        terminal.output,
-        "provider",
-      );
-    }
     finalizeTransportStream({ stream, output, signal: options?.signal });
   } catch (error) {
     itemRecovery?.reject(error);

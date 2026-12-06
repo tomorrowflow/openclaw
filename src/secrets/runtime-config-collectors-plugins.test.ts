@@ -91,15 +91,11 @@ describe("collectPluginConfigAssignments", () => {
     });
   });
 
-  it.each([{}, { example: { enabled: true } }, { example: { enabled: true, config: {} } }])(
-    "skips contract discovery when no plugin config can match a path",
-    (entries) => {
-      const context = collectAssignments(asConfig({ plugins: { entries } }));
-      expect(context.assignments).toEqual([]);
-      expect(context.warnings).toEqual([]);
-      expect(loadPluginManifestRegistryForPluginRegistryMock).not.toHaveBeenCalled();
-    },
-  );
+  it("does not load plugin metadata for empty entries", () => {
+    const context = collectAssignments(asConfig({ plugins: { entries: {} } }));
+    expect(context.assignments).toEqual([]);
+    expect(loadPluginManifestRegistryForPluginRegistryMock).not.toHaveBeenCalled();
+  });
 
   it("keeps dotted plugin identities and plugin-local route paths distinct", () => {
     const pluginIds = ["foo.config.bar", "foo"] as const;

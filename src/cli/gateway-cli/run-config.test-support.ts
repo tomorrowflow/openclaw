@@ -77,7 +77,7 @@ export function completeGatewayRunSnapshot(
   } satisfies ConfigFileSnapshot;
 }
 
-export function registerGatewayRestartPortTests({
+export function registerGatewayRunConfigGuardTests({
   configState,
   runGatewayLoop,
   runUnconfigured,
@@ -118,11 +118,7 @@ export function registerGatewayRestartPortTests({
       },
     );
   });
-}
 
-export function registerInvalidConfigResetTests(configState: {
-  snapshot: Record<string, unknown>;
-}) {
   it.each([null, "raw", "path"] as const)("guards invalid-config dev reset: %s", async (change) => {
     const { clearGatewayRunConfigEnvironment, prepareGatewayRunBootstrap, recheckGatewayRunReset } =
       await import("./pre-bootstrap.js");

@@ -70,33 +70,36 @@ it("ignores headers without the generated explanation or with unknown fields", (
   const generated = annotateInterSessionPromptText("x", { kind: "inter_session" });
   const unknownField = generated.replace("isUser=false", "sourceRole=user isUser=false");
   expect(readInterSessionPromptEnvelope(unknownField)).toBeUndefined();
-  const unknownRelation = generated.replace("isUser=false", "sourceRelation=peer isUser=false");
-  expect(readInterSessionPromptEnvelope(unknownRelation)).toBeUndefined();
   expect(readInterSessionPromptEnvelope(`quoted ${generated}`)).toBeUndefined();
 });
-it("marks only explicit scheduled execution inputs as hidden at creation", () => {
-  const execution = { kind: "internal_system", sourceTool: "cron_execution" } as const;
-  const message = {
-    role: "user",
-    content: "[cron:daily Daily check] Check the queue.",
-    timestamp: 1,
-  } as const;
-  expect(applyInputProvenanceToUserMessage(message, execution)).toEqual({
-    ...message,
-    provenance: execution,
-    display: false,
-  });
-  const recorded = { ...message, provenance: execution };
-  expect(applyInputProvenanceToUserMessage(recorded, undefined)).toMatchObject({ display: false });
-  expect(message).not.toHaveProperty("display");
-  const human = { ...message, provenance: { kind: "external_user" } as const };
-  expect(applyInputProvenanceToUserMessage(human, execution)).toBe(human);
-  const announcement = {
-    ...message,
-    provenance: { kind: "internal_system", sourceTool: "cron" } as const,
-  };
-  expect(applyInputProvenanceToUserMessage(announcement, execution)).toBe(announcement);
-});
+it.each(["cron_execution", "session_state"])(
+  "hides only explicit %s execution inputs",
+  (sourceTool) => {
+    const execution = { kind: "internal_system", sourceTool } as const;
+    const message = {
+      role: "user",
+      content: "[cron:daily Daily check] Check the queue.",
+      timestamp: 1,
+    } as const;
+    expect(applyInputProvenanceToUserMessage(message, execution)).toEqual({
+      ...message,
+      provenance: execution,
+      display: false,
+    });
+    const recorded = { ...message, provenance: execution };
+    expect(applyInputProvenanceToUserMessage(recorded, undefined)).toMatchObject({
+      display: false,
+    });
+    expect(message).not.toHaveProperty("display");
+    const human = { ...message, provenance: { kind: "external_user" } as const };
+    expect(applyInputProvenanceToUserMessage(human, execution)).toBe(human);
+    const announcement = {
+      ...message,
+      provenance: { kind: "internal_system", sourceTool: "cron" } as const,
+    };
+    expect(applyInputProvenanceToUserMessage(announcement, execution)).toBe(announcement);
+  },
+);
 
 it.each([
   ["internal_system", "cron_execution", true],
@@ -110,22 +113,3 @@ it.each([
     expect(preserves({ kind, sourceTool })).toBe(expected);
   },
 );
-
-it("preserves verified opening provenance without promoting a quoted assignment", () => {
-  const parent = {
-    ...interSession,
-    sourceTool: "sessions_spawn",
-    sourceRelation: "parent" as const,
-  };
-  const body = "\n    Save the demo profile.\n";
-  const prompt = annotateInterSessionPromptText(body, normalizeInputProvenance(parent));
-  expect(prompt).toMatch(/^\[Spawning-parent assignment\]/);
-  expect(prompt).toContain("This is the opening assignment from your parent");
-  expect(readInterSessionPromptEnvelope(prompt)?.provenance).toEqual(parent);
-  expect(annotateInterSessionPromptText(prompt, parent)).toBe(prompt);
-  expect(stripInterSessionPromptPrefixForDisplay(prompt)).toBe(body);
-  const peerPrompt = annotateInterSessionPromptText(prompt, interSession);
-  expect(peerPrompt).not.toContain("sourceRelation=parent");
-  expect(peerPrompt).toContain("not a direct end-user instruction");
-  expect(stripInterSessionPromptPrefixForDisplay(peerPrompt)).toBe(body);
-});

@@ -179,11 +179,17 @@ export class DiscordVoiceReceive {
       entry,
       userId,
       enqueuePlayback: (playbackEntry: VoiceSessionEntry, task: () => Promise<void>) => {
-        playbackEntry.playbackQueue = playbackEntry.playbackQueue
+        const playback = (playbackEntry.playbackQueue ?? Promise.resolve())
           .then(task)
           .catch((err: unknown) =>
             logger.warn(`discord voice: playback failed: ${formatErrorMessage(err)}`),
           );
+        playbackEntry.playbackQueue = playback;
+        void playback.then(() => {
+          if (playbackEntry.playbackQueue === playback) {
+            playbackEntry.playbackQueue = undefined;
+          }
+        });
       },
     };
   }
@@ -235,6 +241,7 @@ export class DiscordVoiceReceive {
     let failed = false;
     let resetReceiveRecovery = false;
     const acceptPacket = (frame: DiscordAudioFrame) => {
+      const { pcm } = frame;
       if (failed || !frame.packet.byteLength || stream.destroyed) {
         stream.acknowledge(frame);
         return;
@@ -246,7 +253,7 @@ export class DiscordVoiceReceive {
       }
       // Reset in worker-message order, before asynchronous recording/admission.
       // A queued healthy frame must not erase another speaker's later failure.
-      if (!resetReceiveRecovery && frame.pcm.byteLength > 0 && this.params.isEntryCurrent(entry)) {
+      if (!resetReceiveRecovery && pcm.byteLength > 0 && this.params.isEntryCurrent(entry)) {
         resetReceiveRecovery = true;
         this.resetDecryptFailureState(entry);
       }
@@ -255,7 +262,7 @@ export class DiscordVoiceReceive {
         startedAt: frame.receivedAt,
         recordingEpoch: frame.recordingEpoch,
       };
-      input.write({ pcm: Buffer.from(frame.pcm), receipt, frame });
+      input.write({ pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), receipt, frame });
     };
     const endInput = () => input.end();
     let aborted = false;

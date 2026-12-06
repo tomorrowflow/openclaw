@@ -219,6 +219,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     await settleCurrentReadPreparations([
       resolveAgentRuntimePrompt({
         remoteWorkspace: params.remoteWorkspace,
+        sandboxed: params.setup.sandbox?.enabled,
+        execOverrides: attempt.execOverrides,
         config: attempt.config,
         preparedGitCoauthorPrompt: attempt.gitCoauthorPrompt,
         preparedSessionEntry,
@@ -431,6 +433,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       config: attempt.config,
       preparedModelRuntime: attempt.preparedModelRuntime,
       preparedTtsPreferences,
+      prepareSessionProjectGuidance: attempt.prepareSessionProjectGuidance,
       agentId: params.setup.sessionAgentId,
       workspaceDir: params.setup.effectiveWorkspace,
       runtimeCwd: params.setup.effectiveCwd,

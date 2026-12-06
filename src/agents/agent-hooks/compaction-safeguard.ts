@@ -14,7 +14,10 @@ import {
   type CompactionProvider,
 } from "../../plugins/compaction-provider.js";
 import { recoverCompactionSafeguardFailure } from "../compaction-summary-refusal.js";
-import { summarizeCompactionHistory } from "../compaction.js";
+import {
+  formatWarmCompactionSummaryInstructions,
+  summarizeCompactionHistory,
+} from "../compaction.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "../copilot-dynamic-headers.js";
 import type { AgentMessage, SessionTreeEntry } from "../runtime/index.js";
 import type { SessionModelUsageSink } from "../sessions/compaction/runtime.js";
@@ -469,7 +472,7 @@ export async function executeCompactionSafeguard(
     const qualityGuardMaxRetries = resolveQualityGuardMaxRetries(runtime?.qualityGuardMaxRetries);
 
     const summaryFacts = prepared
-      ? { ...prepared.facts.summary, reconciliationMessages: [] }
+      ? { ...prepared.facts.summary, oracleMessages: [] }
       : prepareCompactionSafeguardSummary({
           history,
           preparation: requireFullPreparation(ctx),
@@ -484,9 +487,8 @@ export async function executeCompactionSafeguard(
       requiredAskContext,
       preservedTurnsSection: preservedTurnsSectionLocal,
     } = summaryFacts;
-    const reconciliationCount = prepared
-      ? prepared.facts.reconciliationCount
-      : summaryFacts.reconciliationMessages.length;
+    const historyCount = prepared?.facts.historyCount ?? summaryFacts.oracleMessages.length;
+    let summarizeHistory = historyCount > 0 && summaryFacts.reconcile;
     const turnPrefixCount = prepared?.facts.turnPrefixCount ?? turnPrefixMessages.length;
 
     let correctiveInstructions = "";
@@ -500,14 +502,30 @@ export async function executeCompactionSafeguard(
       return compactionResult(summary, { qualityDegraded: true });
     };
 
-    for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+    for (let attempt = 0; attempt < totalAttempts;) {
       let splitTurnSectionLocal = "";
       let splitTurnSummaryLocal = "";
       let historySummary = "";
       const producerLosses = new Set<CompactionLoss>();
+      // The warm request holds the whole history, split turn included, in one request.
+      // Corrective attempts keep the bounded summarizer.
+      const warmSummary =
+        attempt === 0 && !prepared && summarizeHistory ? event.warmSummary : undefined;
       try {
-        historySummary =
-          reconciliationCount > 0
+        if (warmSummary) {
+          try {
+            historySummary = await warmSummary(
+              formatWarmCompactionSummaryInstructions(historySummaryParams),
+              signal,
+            );
+          } catch (error) {
+            signal.throwIfAborted();
+            // Its owner falls back to the client compactor; record no safeguard failure.
+            log.warn(`Compaction safeguard: warm summary failed: ${formatErrorMessage(error)}`);
+            return { cancel: true };
+          }
+        } else {
+          historySummary = summarizeHistory
             ? await (prepared
                 ? prepared.summarize("history", {
                     ...historySummaryParams,
@@ -516,15 +534,16 @@ export async function executeCompactionSafeguard(
                   })
                 : compactionSafeguardDeps.summarizeCompactionHistory({
                     ...historySummaryParams,
-                    messages: summaryFacts.reconciliationMessages,
+                    messages: summaryFacts.oracleMessages,
                     customInstructions: correctiveInstructions,
                     previousSummary,
                   }))
             : buildStructuredFallbackSummary(previousSummary);
+        }
 
         historySummary = reconcileRequestSelection(historySummary);
 
-        if (preparation.isSplitTurn && turnPrefixCount > 0) {
+        if (!warmSummary && preparation.isSplitTurn && turnPrefixCount > 0) {
           const splitTurnFocusLabel = "Additional context from /compact";
           const splitTurnFocus = wrapUntrustedInstructionBlock(
             splitTurnFocusLabel,
@@ -597,6 +616,16 @@ export async function executeCompactionSafeguard(
           : undefined,
       );
 
+      // Only skip the model when the fitted checkpoint actually carries the recent turns.
+      if (
+        !summarizeHistory &&
+        historyCount > 0 &&
+        finalized.suffixTrimmed &&
+        !finalized.summary.includes(preservedTurnsSectionLocal.text.trimStart())
+      ) {
+        summarizeHistory = true;
+        continue;
+      }
       if (!qualityGuardEnabled) {
         return compactionResult(finalized.summary);
       }
@@ -643,7 +672,7 @@ export async function executeCompactionSafeguard(
           "required quality facts exceed finalized artifact budget",
         );
       }
-      if (reconciliationCount === 0 || attempt >= totalAttempts - 1) {
+      if (!summarizeHistory || attempt >= totalAttempts - 1) {
         const reasonCodes = [...new Set(quality.reasons.map((reason) => reason.split(":", 1)[0]))];
         return degrade(
           bestSummary.summary,
@@ -664,6 +693,7 @@ export async function executeCompactionSafeguard(
       correctiveInstructions = qualityFeedbackReasons
         ? `${qualityFeedbackInstruction}\n${budgetInstruction}\n\n${qualityFeedbackReasons}`
         : `${qualityFeedbackInstruction}\n${budgetInstruction}`;
+      attempt += 1;
     }
 
     throw new Error("Compaction safeguard exhausted summary attempts without a decision.");

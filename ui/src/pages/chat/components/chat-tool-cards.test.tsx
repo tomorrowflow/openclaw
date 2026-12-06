@@ -14,7 +14,7 @@ import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { mountSolid as mountComponent } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { attachHistoryActivity } from "../chat-history-request.ts";
+import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
@@ -413,8 +413,8 @@ it.each([
     itemId: "collaboration-call",
     toolCallId: "collaboration-call",
     kind: "tool",
-    name: "browser",
-    title: "Browse page",
+    name: "subagents",
+    title: "Delegate task",
     phase: "end",
     ...(status ? { status } : { summary: "Outcome unknown" }),
   } satisfies AgentActivityItem);
@@ -429,8 +429,8 @@ it.each([
       {
         type: "toolCall",
         id: "collaboration-call",
-        name: "browser",
-        arguments: { action: "snapshot" },
+        name: "subagents",
+        arguments: { task: "Check the report" },
       },
     ],
   };
@@ -445,17 +445,8 @@ it.each([
     [history.messages[0], false],
   ] as const) {
     const group = createToolGroup("outcome", [createMessageEntry("call", message)]);
-    view.render([group], {
-      showReasoning: false,
-      runActive,
-      isToolMessageExpanded: () => true,
-      isToolExpanded: () => false,
-    });
+    view.render([group], { showReasoning: false, runActive, isToolMessageExpanded: () => false });
     await settleToolBridges(container);
-    if (status === "blocked" || status === undefined) {
-      expect(textOf(container, ".chat-tool-row [role=status]")).toBe(label);
-      expect(query(container, "button.chat-tool-row[aria-expanded=false]")).not.toBeNull();
-    }
     view.render([group], {
       showReasoning: false,
       runActive,

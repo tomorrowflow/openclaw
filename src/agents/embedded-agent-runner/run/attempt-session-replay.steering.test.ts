@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { recordDeliveredCommandExchange } from "../../../config/sessions/command-transcript.js";
 import type { Context } from "../../../llm/types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
@@ -13,6 +14,67 @@ import { removeTrailingMidTurnPrecheckAssistantError } from "./attempt-transcrip
 import { MidTurnPrecheckSignal } from "./midturn-precheck.js";
 
 registerAgentSessionLoopTestLifecycle();
+
+it.each(["legacy", "worker"] as const)(
+  "answers the original request when a status command lands before %s replay admission",
+  async (mode) => {
+    await withInterruptedTurn(
+      false,
+      async (fixture) => {
+        const recordStatus = async () => {
+          const exchange = await recordDeliveredCommandExchange({
+            ...fixture.target,
+            expectedSessionId: fixture.target.sessionId,
+            commandText: "/status",
+            replyText: "Status command reply",
+            commandId: "concurrent-status",
+            replyId: "concurrent-status-reply",
+            contextFreeCommand: true,
+          });
+          expect(exchange.ok).toBe(true);
+        };
+        await withReplaySession(
+          fixture,
+          false,
+          async (session, submit) => {
+            const requests: Context["messages"][] = [];
+            streamMocks.streamSimple.mockImplementation((_model, context) => {
+              requests.push(structuredClone(context.messages));
+              const answer = holdAssistantResponse("Original request answered.");
+              answer.release();
+              return answer.response;
+            });
+
+            await submit();
+
+            expect(session.getLastAssistantText()).toBe("Original request answered.");
+            expect(requests).toHaveLength(1);
+            const request = JSON.stringify(requests[0]);
+            expect(request.split(fixture.attempt.prompt)).toHaveLength(2);
+            expect(request).not.toContain("/status");
+            expect(request).not.toContain("Status command reply");
+            const persisted = await SessionManager.openAsync(fixture.target);
+            const messages = persisted
+              .getBranch()
+              .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+            expect(messages.map(({ role }) => role)).toEqual([
+              "user",
+              "user",
+              "assistant",
+              "assistant",
+            ]);
+            expect(messages[1]).toMatchObject({
+              content: [{ type: "text", text: "/status" }],
+              excludeFromContext: true,
+            });
+          },
+          { beforeStart: recordStatus },
+        );
+      },
+      { interruptedTurn: false, selectedOwner: mode === "worker", admittedReceipt: true },
+    );
+  },
+);
 
 it("resumes the unfinished keyed turn across accepted steering without growing its prompt", async () => {
   await withInterruptedTurn(
@@ -46,7 +108,7 @@ it("resumes the unfinished keyed turn across accepted steering without growing i
             await submit();
             // The ingress has handed off this persisted steer; it no longer owns
             // a separate live pending request when recovery opens the next attempt.
-            steering.finishPendingInput!("interrupted");
+            steering.releasePendingInput!();
             await removeTrailingMidTurnPrecheckAssistantError({
               activeSession: session,
               sessionManager,
@@ -65,7 +127,7 @@ it("resumes the unfinished keyed turn across accepted steering without growing i
         expect(JSON.stringify(requests[2])).toContain("Also include the appendix");
         expect(JSON.stringify(requests[2])).toContain("Already read: use this completed result");
       } finally {
-        steering.finishPendingInput!("interrupted");
+        steering.finishPendingInput!("interrupted", "failed");
       }
     },
     { interruptedTurn: false, toolProgress: true },
@@ -132,7 +194,7 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
           expect(sessionManager.getLeafEntry()?.id).toBe(entries.at(-1)!.id);
         });
       } finally {
-        followUp.finishPendingInput!("interrupted");
+        followUp.finishPendingInput!("interrupted", "failed");
       }
     },
     { interruptedTurn: false, toolProgress: true, compactedInput: true, admittedReceipt: true },

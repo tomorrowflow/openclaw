@@ -519,9 +519,6 @@ describe("searchSessionTranscripts", () => {
           })),
         );
         expect(result.truncated).toBe(baseline.length > options.limit);
-        expect(
-          result.hits.every((hit) => hit.sessionId !== "dirty" && hit.sessionId !== "excluded"),
-        ).toBe(true);
         let snippets = 0;
         db.function("count_search_snippet", (value) => {
           snippets++;

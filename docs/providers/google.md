@@ -1,5 +1,5 @@
 ---
-summary: "Google Gemini setup (AI Studio API key, Vertex AI, optional CLI runtime, and multimodal tools)"
+summary: "Google Gemini setup (Gemini API key, Vertex AI, optional CLI runtime, and multimodal tools)"
 title: "Google (Gemini)"
 read_when:
   - You want to use Google Gemini models with OpenClaw
@@ -9,7 +9,7 @@ read_when:
 The Google plugin provides access to Gemini models through Google AI Studio, plus image generation, media understanding (image/audio/video), text-to-speech, and web search via Gemini Grounding.
 
 - Provider: `google`
-- Auth: `GEMINI_API_KEY` or `GOOGLE_API_KEY`
+- Auth: Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`
 - API: Google Gemini API
 - Default model: `google/gemini-4-argon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
@@ -17,11 +17,11 @@ The Google plugin provides access to Gemini models through Google AI Studio, plu
 
 ## Getting started
 
-For most installations, use a Google AI Studio API key. Use `google-vertex` when
+For most installations, use a Gemini API key. Use `google-vertex` when
 the Gateway already runs inside a managed Google Cloud environment.
 
 <Tabs>
-  <Tab title="AI Studio API key">
+  <Tab title="Gemini API key">
     **Recommended for:** standard Gemini API access.
 
     <Steps>
@@ -82,17 +82,17 @@ the Gateway already runs inside a managed Google Cloud environment.
 
   <Tab title="Gemini CLI runtime">
     **Advanced use only:** run a standard `google/*` model through an installed
-    Gemini CLI while keeping authentication on the supported AI Studio API-key
+    Gemini CLI while keeping authentication on the supported Gemini API key
     path.
 
     OpenClaw does not offer new Gemini CLI OAuth or Antigravity OAuth setup.
     [Google ended consumer Gemini CLI Login with Google access on June 18, 2026](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals),
     and the [Antigravity terms](https://antigravity.google/terms) prohibit
     third-party tools from accessing the service through Antigravity OAuth. Use
-    an AI Studio API key or Vertex AI instead.
+    a Gemini API key or Vertex AI instead.
 
     <Steps>
-      <Step title="Configure Google AI Studio">
+      <Step title="Configure a Gemini API key">
         Complete the API-key setup in the first tab. OpenClaw must have a usable
         `google` API-key profile before the CLI runtime can be selected.
       </Step>
@@ -132,7 +132,7 @@ the Gateway already runs inside a managed Google Cloud environment.
     </Steps>
 
     - Runtime: `google-gemini-cli`
-    - Auth: selected Google AI Studio API-key profile
+    - Auth: selected Gemini API key profile
     - Model refs: `google/*`
 
     `google-gemini-cli` is the CLI backend the bundled Google plugin registers.
@@ -142,7 +142,7 @@ the Gateway already runs inside a managed Google Cloud environment.
 
     Existing valid Gemini CLI OAuth profiles remain executable for compatibility,
     but OpenClaw cannot create or repair them. If one breaks, replace it with a
-    Google AI Studio API-key profile.
+    Gemini API key profile.
 
     `google-gemini-cli/*` refs remain legacy compatibility aliases. New configs
     should use `google/*` model refs plus the explicit runtime selection above.
@@ -151,8 +151,21 @@ the Gateway already runs inside a managed Google Cloud environment.
 </Tabs>
 
 <Note>
-`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google`) updates the configured primary model to `google/gemini-4-argon`.
+`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-argon`.
 </Note>
+
+## Google AI Ultra plan
+
+OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan at no extra cost, within Google's daily per-model limits. The plan and a Gemini API key are two sign-in methods of the same `google` provider, and model refs stay `google/<model>`.
+
+- **Sign in:** **Models → Add a provider → Google (Google AI Ultra plan or Gemini API key) → Sign in with Google (AI Ultra)**, `/login google` in a private chat, or `openclaw models auth login --provider google`.
+- **Models:** `google/gemini-4-hydrogen`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `google/gemini-3.5-flash-lite` and `google/gemini-flash-lite-latest`. A Gemini API key runs them too.
+- **Plan and API key together:** OpenClaw uses the plan, and plan requests cost $0 in OpenClaw usage reports. A plan turn never moves to your Gemini API key unless you set an explicit auth order. Requests follow Google's [Unpaid Services Terms](https://aistudio.google.com/docs/terms#unpaid-services); for Paid Services data terms, use a Gemini API key.
+- <a id="sign-in-again-every-week"></a>**Staying signed in:** If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again. See [Staying signed in](/providers/google-ai-ultra-plan#staying-signed-in).
+- <a id="sign-in-from-another-computer"></a>**Another computer:** see [Signing in from another computer](/providers/google-ai-ultra-plan#signing-in-from-another-computer).
+- <a id="sign-out-and-disconnect"></a>**Sign out and disconnect:** see [Sign out or disconnect](/providers/google-ai-ultra-plan#sign-out-or-disconnect).
+
+See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for models and thinking levels, daily limits, and troubleshooting.
 
 ## Gemini 4 Argon
 
@@ -303,9 +316,9 @@ remain omitted.
 ## Image generation
 
 The bundled `google` image-generation provider defaults to
-`google/gemini-3.1-flash-image`.
+`google/gemini-nano-banana-2.1`.
 
-- Also supports `google/gemini-nano-banana-2.1` and `google/gemini-3-pro-image`
+- Also supports `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
 - Generate: up to 4 images per request
 - Edit mode: enabled, up to 5 input images (up to 14 reference images on `google/gemini-nano-banana-2.1`)
 - Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on `google/gemini-nano-banana-2.1`), and `resolution` (`1K`, `2K`, `4K`)
@@ -318,7 +331,7 @@ To use Google as the default image provider:
     defaults: {
       mediaModels: {
         image: {
-          primary: "google/gemini-3.1-flash-image",
+          primary: "google/gemini-nano-banana-2.1",
         },
       },
     },
@@ -591,6 +604,76 @@ Camera frames do not pass through the Gateway. Backend-only realtime voice
 providers can also run through the generic Gateway relay transport, which
 keeps provider credentials on the Gateway.
 </Note>
+
+### Gemini 4 Live: optional proactive video
+
+With a Google API key configured for [Talk](/nodes/talk), select `gemini-4-live`
+for a conversation. To let Gemini speak when it sees a change, opt in with
+`proactiveVideo`:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live",
+      transport: "provider-websocket",
+      providers: { google: { proactiveVideo: true } },
+    },
+  },
+}
+```
+
+Start Video Talk and enable the camera. The setting does **not** open a camera,
+start screen sharing, or override browser permission. Only the existing camera
+stream can supply frames; turn the camera off to stop sending them. Gateway
+relay, Phone and Meet audio bridges do not send camera frames. Without
+`proactiveVideo`, video remains available on demand. Proactive video can increase
+usage and requires `turnCoverage` to include all video (the default or
+`all-input`). See [Google's proactive video guide](https://aistudio.google.com/docs/live-api/capabilities#proactive-video).
+
+For fast replies, leave `thinkingLevel` unset or use `minimal`. With `low`,
+`medium` or `high`, tools are non-blocking and OpenClaw sends one final result
+without scheduling or interim consult responses. Spoken progress does not end the
+interaction. This model does not use `thinkingBudget`. The default Google Talk
+model remains `gemini-3.1-flash-live-preview`.
+
+### Gemini 4 Live Translate: audio interpreter
+
+To interpret incoming speech into Spanish rather than have an assistant answer
+it, select the translation model and start an **audio** Talk session:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live-translate",
+      providers: {
+        google: {
+          targetLanguageCode: "es",
+          echoTargetLanguage: false,
+          translationInstruction: "Keep product names untranslated.",
+        },
+      },
+    },
+  },
+}
+```
+
+Use a [supported BCP-47 target language](https://aistudio.google.com/docs/live-api/live-translate#supported-languages).
+The default is English (`en`); by default speech already in the target language
+produces no audio. Set `echoTargetLanguage: true` to repeat it instead. Leave
+`speakerVoice` unset to mirror each speaker, or set a Google preset such as
+`Kore` for one voice throughout. Custom voice IDs are not supported. Get each
+speaker's consent before streaming their speech or using voice replication.
+
+Translate takes audio only: no camera frames, text, greetings, agent persona or
+function calls. `translationInstruction` is optional and applies only at session
+setup; use it for a glossary or register, not assistant tasks. Start a new
+session to change the target, instruction or voice. On the direct browser path,
+the Gateway locks the setup into a single-use v1beta token; the Google key stays
+on the Gateway. The audio relay uses the same translation settings.
 
 For maintainer live verification, run
 `OPENAI_API_KEY=... GEMINI_API_KEY=... node --import tsx scripts/dev/realtime-talk-live-smoke.ts`.

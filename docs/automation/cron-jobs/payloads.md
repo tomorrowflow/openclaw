@@ -46,6 +46,7 @@ The weekly Skill Workshop curator (declaration key `skill-collection-review:<age
 </ParamField>
 <ParamField path="--thinking" type="string">
   Thinking level override (`off|minimal|low|medium|high|xhigh|adaptive|max|ultra`). Available levels still depend on the selected model and agent runtime.
+  When the model catalog lists supported levels, the Control UI asks you to choose one before saving a new model and level combination. If an existing job has a level the model no longer offers, you can still pause it or edit other settings.
 </ParamField>
 <ParamField path="--clear-thinking" type="boolean">
   On `automations edit`, removes the per-job thinking override. Cannot combine with `--thinking`.
@@ -127,12 +128,12 @@ automation management remains self-scoped.
 
 The same applies to a new `isolated` or `current` `agentTurn` job that an
 authenticated operator turn links to its creating conversation. The job retains
-the creator's source privately, runs in its own detached session, and rechecks
-the original operator scopes, role, device, and access grant at each occurrence
-and before its effects. If the device or grant is revoked, or the role changes,
-the next occurrence is refused with a message asking you to recreate the
-automation from an authenticated turn, and the job is disabled. A revocation
-during a run stops that run's remaining operator effects.
+the creator's source privately and runs in its own detached session. Each
+occurrence checks the original operator scopes, role, device, access grant, and
+model restrictions once when it starts. A later revocation or policy change
+applies to the next occurrence, which is refused with a message asking you to
+recreate the automation from an authenticated turn; the job is then disabled.
+The already-started occurrence keeps its captured restriction until it finishes.
 Rotating a shared Gateway token or password refuses jobs created through it. A job
 created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) follows
 its proxy user's grant instead: changing `trustedProxies`, `userHeader`, or
@@ -141,15 +142,27 @@ its identity scopes, or leaving trusted-proxy mode refuses it.
 
 The link names the creating conversation by key. After a message edit, branch
 switch, or reset, a linked detached job keeps that conversation's workspace,
-memory, and sandbox requirement, and still rechecks the creator's device and grant.
+memory, and sandbox requirement. A new occurrence checks the creator's device and grant.
 A removed or archived conversation pauses the job.
 
 An older detached job that names its creating conversation only by session key
-can read that conversation's current memory without binding. It can read private
-memory only if the requester recorded on the job is verified as an owner at
-admission and the root conversation is a direct chat. The run keeps its own
-board, workspace, and sandbox. A missing or archived conversation, or a change
-of job owner, leaves it on run-session memory instead of pausing it.
+reads that conversation's current memory: the owner's private memory when an
+owner created it in their direct chat, otherwise only that conversation's
+memory. A recorded requester is checked at each occurrence first. Its board,
+workspace, and sandbox stay its own, and a removed or archived conversation
+leaves it running without that memory instead of pausing it. Binding it is not
+needed for memory.
+
+An agent-created job cannot use another conversation’s saved workspace or
+worktree, even when the same person owns both conversations. OpenClaw rejects
+that target when you create, retarget, edit the execution, or enable the job.
+Create the automation from an authenticated turn in the target conversation
+with `sessionTarget: "session:<that conversation’s session key>"` instead.
+Existing invalid jobs can still be paused, renamed, or removed; recreate them
+from their intended conversation rather than changing workspace paths or
+relaxing filesystem restrictions. Named sessions without a saved workspace
+binding and operator-created jobs retain their existing behavior. The run-time
+check remains in place if a target acquires a workspace binding after creation.
 
 Stored jobs are unchanged: a source is never inferred for an existing job, so
 jobs created before this behavior keep their recorded ownership check. Binding
@@ -161,14 +174,14 @@ an authenticated operator turn (such as `cron.add` from the CLI), or another
 conversation. An authenticated owner update can bind it again
 to the updated task. Executable edits without that authentication discard it.
 Display-only edits and disabling or re-enabling the job preserve its stored
-source; names, schedules, and other executable inputs remain bound. A fresh
-owner capture applies only to the definition captured, even if another manager
-edits the job before the update commits. Disabling or removing a job still
+source. Definition edits apply to the next occurrence, not one already running.
+A fresh owner capture applies only to the definition captured, even if another
+manager edits the job before the update commits. Disabling or removing a job still
 cancels its active occurrence; re-enabling it does not revive that cancelled
 occurrence. A turn the occurrence already started in another session, for
 example with `sessions_send`, belongs to that session: it keeps running when the
-occurrence ends or the job is removed, and still revalidates the operator's
-role, device, and access grant.
+occurrence ends or the job is removed. Queued or replayed work checks current
+authority when it starts.
 
 A continuation waits for its current conversation turn to finish before reading
 the current job and checking its source at launch. Trigger-supplied context does
@@ -179,8 +192,9 @@ a terminal failure instead of repeatedly retrying the same authority error.
 While an `at` agent-turn continuation in an explicitly named conversation waits
 for a result, it can call `automations` with `action: "next_check"` and `in: "3m"`
 to rearm that same job. It does not create a new job or change its task, target,
-or permissions. Without a next-check proposal, ordinary one-shot completion and
-`deleteAfterRun` behavior are unchanged.
+or permissions. If you pause the job after that run finishes, resuming the same
+schedule restores the pending check at its original time. Without a next-check
+proposal, ordinary one-shot completion and `deleteAfterRun` behavior are unchanged.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -204,7 +218,12 @@ preserve the recorded source. Changes to model-facing names, prompts, tools, sch
 or other executable behavior need fresh source authorization and clear the old source
 when none is present. Remote management alone cannot supply local-source authorization,
 and older jobs without a provable origin remain blocked until reauthorized or recreated
-from a fresh authorized source.
+from a fresh authorized source. Blocked jobs are discoverable: `openclaw automations status`
+reports a `reauthorizationRequired` count, and each affected job's details and list entries
+carry a `reauthorizationRequired` flag. Re-saving the job's tool cap from the creator's
+authenticated turn records a fresh origin and unblocks the job without changing its
+account-scoped authority; recreating it from the intended account is the fallback when the
+creator turn is unavailable.
 
 Scheduled turns can also `edit`, `delete`, `pin`, and `unpin` Discord messages.
 Agent-created jobs use their recorded creator account and Discord's delegated
@@ -249,7 +268,8 @@ while the response is pending.
 
 Main-session system events use the main session’s model, not the scheduled subagent model. New reminders follow the chat’s current inference account on each run. Creating the reminder does not pin an account, and running Doctor later does not change that. For reminders saved by older releases, repairing Doctor adopts an eligible stored account so the original job can continue. An environment SecretRef needs no stored account. If Doctor imports a literal provider key into a stored account, it also adopts that account for the saved event. To record an account explicitly, run `openclaw automations edit <jobId> --model <current-session-model>@<profileId>`. This binds the account without pinning the model or changing the event text, schedule, or ID. Without a configured model, the event cannot complete.
 
-New scheduled prompts, including `--session main --message`, privately retain their selected stored inference account and compatible authentication route. Converting an unbound reminder to a scheduled prompt records the account selected for the new prompt. A job created on a configured key has no stored account to record. If its route later requires a stored account, select that account explicitly on the job; changing the conversation alone does not authorize the switch. OAuth and API keys can remain enabled together:
+New isolated agent-turn jobs privately retain their selected stored inference account
+and compatible authentication route. OAuth and API keys can remain enabled together:
 changing interactive defaults, profile order, or the job’s plain model selection does
 not switch the job’s account or billing route. Automatic ownership remains distinct
 from an explicit user profile pin. Token refresh within the same authorization is
@@ -270,6 +290,16 @@ scheduled model falls back without retaining that model's account.
 
 To change an account deliberately, update the job with a model/profile selection,
 for example `--model "openai/gpt-4.1@work"`. This captures a fresh authorization.
+To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
+
+If the recorded account was removed or signed out, an explicit plain-model edit
+such as `openclaw automations edit <jobId> --model openai/gpt-4.1` can release the
+dead binding when that model selects a key in the environment or provider config.
+The edit preserves the job and its history, and cannot change its recorded runtime
+on the same provider. A remaining stored account still requires an explicit
+`model@profile` selection. Valid bindings, unrelated edits, and
+`--clear-model` keep the recorded account.
+
 For legacy jobs without a recorded inference owner, `openclaw doctor --fix` records
 the account the job's next unbound run would use: an explicit selection, or else the
 first account in the run's normal account order, ignoring temporary rate-limit
@@ -288,9 +318,9 @@ can be valid when credentials are inherited from the shared store; Doctor checks
 effective credentials before reporting a missing profile. It does not remove a
 missing profile from account order or recreate its credentials automatically.
 
-Managed updates and the standard container entrypoint run repairing Doctor before
-activation. A manual source upgrade must include `openclaw doctor --fix` before
-starting the Gateway. Startup checks potentially unmigrated host-account jobs in the background without
+Gateway boot and `openclaw doctor --fix` use the same account-adoption owner for
+legacy host-account jobs, including after a container image replacement.
+Startup checks potentially unmigrated host-account jobs in the background without
 delaying cron readiness or operations. The scan has a five-second aggregate budget;
 if it expires, one warning reports how many jobs were not checked and points to
 `openclaw doctor --lint` for a complete check. Startup does not capture credentials
@@ -337,7 +367,7 @@ An explicit update from an authorized native creator can adopt its runtime autho
 An authorized `--model anthropic/<model>@anthropic:claude-cli` edit can replace a
 stored account with Claude CLI’s native login when the job’s execution route uses
 that CLI. This preserves the job’s identity, history and tool cap; ordinary
-model or default changes never clear a stored account.
+model or default changes never clear an available stored account.
 Moving a job to an agent with a different credential owner requires explicit account adoption.
 Tool and delivery accounts remain separate from the inference account.
 
@@ -406,7 +436,9 @@ Use a normal final reply for a visible result and `NO_REPLY` for silence.
 or `needs_attention`). `no_change` needs no summary; every other outcome requires
 a trimmed summary of 1–2000 characters. Repeating the accepted result returns it
 again; a different second result is rejected. It records the result without
-sending a notification by itself. Structured results are retained in run history. After a
+sending a notification by itself. In the Control UI, run history shows each recorded outcome.
+An enabled job that reports `blocked` or `needs_attention` keeps its summary visible in
+Automations through quiet checks. Reporting `progress` or `done` clears that notice. After a
 successful run, the last meaningful result is saved with the job and included as
 bounded context in its next prompt, even when the final reply is silent. Quiet
 checks and execution failures do not overwrite that result or append result

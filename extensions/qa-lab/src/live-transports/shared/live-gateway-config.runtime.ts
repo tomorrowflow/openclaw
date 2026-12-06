@@ -4,7 +4,7 @@ type GatewayConfigClient = {
   call: (method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<unknown>;
 };
 
-export async function waitForLiveQaGatewayConfigApplied(params: {
+async function waitForLiveQaGatewayConfigApplied(params: {
   expectedHash: string;
   gateway: GatewayConfigClient;
   timeoutMs: number;

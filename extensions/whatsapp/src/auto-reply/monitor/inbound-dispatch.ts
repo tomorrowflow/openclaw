@@ -20,6 +20,12 @@ import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outboun
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  getMentionIdentities,
+  getPrimaryIdentityId,
+  getSelfIdentity,
+  identitiesOverlap,
+} from "../../identity.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
@@ -163,7 +169,20 @@ export function buildWhatsAppInboundTransportContext(
   };
 }
 
+function resolveNativeMentionFacts(msg: AdmittedWebInboundMessage, authDir?: string) {
+  const mentions = getMentionIdentities(msg, authDir);
+  if (mentions.length === 0) {
+    return {};
+  }
+  const self = getSelfIdentity(msg, authDir);
+  return {
+    explicitlyMentionedBot: mentions.some((mention) => identitiesOverlap(self, mention)),
+    mentionedUserIds: mentions.flatMap((mention) => getPrimaryIdentityId(mention) ?? []),
+  };
+}
+
 export async function prepareWhatsAppInboundContext(params: {
+  authDir?: string;
   bodyForAgent?: string;
   combinedBody: string;
   command?: BuildChannelInboundEventContextParams["command"];
@@ -227,6 +246,7 @@ export async function prepareWhatsAppInboundContext(params: {
           canDetectMention: conversationKind === "group",
           wasMentioned,
           requireMention: params.msg.groupMention?.requireMention,
+          ...resolveNativeMentionFacts(params.msg, params.authDir),
         }
       : undefined;
   const commands =
@@ -596,6 +616,11 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
+      if (params.transport.suppressReplyQuotes) {
+        normalizedOutboundPayload.replyToId = undefined;
+        normalizedOutboundPayload.replyToTag = false;
+        normalizedOutboundPayload.replyToCurrent = false;
+      }
       const normalizedDeliveryPayload =
         deliveryPayload.text === undefined
           ? { ...normalizedOutboundPayload, text: undefined }
@@ -618,22 +643,16 @@ export function createWhatsAppReplyPlan(params: {
         return false;
       }
       const context = params.context;
-      const currentMessageId = params.transport.correlationId;
-      let replyToId: string | null = null;
-      if (payload.replyToId !== null) {
-        const explicitPayloadReplyToId = normalizeOptionalString(payload.replyToId);
-        if (explicitPayloadReplyToId) {
-          replyToId = explicitPayloadReplyToId;
-        } else {
-          const hasVisibleInboundReplyTarget =
-            Boolean(normalizeOptionalString(context.ReplyToId)) ||
-            Boolean(normalizeOptionalString(context.ReplyToIdFull));
-          const currentInboundMessageId = normalizeOptionalString(currentMessageId);
-          if (info.kind === "final" && hasVisibleInboundReplyTarget && currentInboundMessageId) {
-            replyToId = currentInboundMessageId;
-          }
-        }
-      }
+      const swipeReplyTarget =
+        info.kind === "final" &&
+        (normalizeOptionalString(context.ReplyToId) ||
+          normalizeOptionalString(context.ReplyToIdFull))
+          ? normalizeOptionalString(params.transport.correlationId)
+          : undefined;
+      const replyToId =
+        params.transport.suppressReplyQuotes || payload.replyToId === null
+          ? null
+          : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {
         prepareRuntimeHandoff: (cfg) =>
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,

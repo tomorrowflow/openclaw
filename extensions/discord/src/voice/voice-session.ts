@@ -3,8 +3,7 @@ import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { Client } from "../internal/discord.js";
-import { formatMention } from "../mentions.js";
-import { parseDiscordTarget } from "../target-parsing.js";
+import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
 import { resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
@@ -357,7 +356,6 @@ export class DiscordVoiceSessions {
       voiceSessionKey: voiceRoute.sessionKey,
       route,
       audio,
-      playbackQueue: Promise.resolve(),
       processingQueue: Promise.resolve(),
       conversations: new DiscordVoiceConversationQueue(),
       readAudioInputBudget,

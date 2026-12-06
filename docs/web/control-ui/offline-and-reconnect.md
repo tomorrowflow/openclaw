@@ -18,6 +18,9 @@ pane header, for example **Reconnecting… · Saved conversation**, without movi
 header controls or the transcript. Resolving a session link or loading
 history does not imply a lost connection.
 
+In an already connected tab, the sidebar's agent switcher can still open the
+selected agent's conversation while the Gateway reconnects.
+
 Returning to a suspended tab or regaining network connectivity can recover a
 stale connection. These signals do not retry a connection that requires a page
 reload, corrected credentials, or a new pairing request. Follow the displayed
@@ -442,7 +445,8 @@ or suspension, and red when disconnected or a refresh is required. The sidebar f
 explains the interruption without moving the page and briefly shows **Connected** after recovery.
 With the sidebar collapsed, a flag beside the avatar appears for four seconds on status changes.
 Hover or focus the avatar to reopen it. If the flag would cover a composer or other writing
-controls, the avatar tooltip carries the status instead. The tooltip is hidden while the flag is visible.
+controls, the avatar tooltip shows only the connection status. Hovering or focusing the avatar
+shows no tooltip during normal operation or while the flag is visible.
 On mobile, status replaces the header breadcrumb and badges the menu button; opening the drawer
 shows the full footer row. Initial connection attempts use the two-second grace;
 an observed connection close shows status immediately.
@@ -486,6 +490,9 @@ Sign-in failures use the sign-in flow, and a required dashboard refresh uses its
 retrying the connection does not replace either action. Live updates and realtime/session actions pause until the connection
 returns. Chat remains editable without a pre-queue helper. The conversation-specific outbox
 summary appears only after a message is queued, alongside the actual queued message.
+Once a connected chat is ready and idle, it preloads the queue controls. If the
+Gateway then goes offline, you can read and remove the first queued message
+without reloading. This warmup skips hidden tabs and browsers using Save-Data.
 
 Ordinary text and attachment sends require successful admission to the current tab's
 Gateway/session-scoped browser outbox. Eligible messages resume automatically after connection

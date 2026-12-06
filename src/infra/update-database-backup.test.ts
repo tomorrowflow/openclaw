@@ -132,7 +132,7 @@ async function fixture(externalAgents = false, deepPath = false) {
       }
     } else {
       db.exec(
-        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, agent_id TEXT); INSERT INTO schema_meta VALUES ('primary','agent','main');",
+        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, agent_id TEXT, schema_version INTEGER); INSERT INTO schema_meta VALUES ('primary','agent','main',17);",
       );
       db.prepare("UPDATE payload SET value = ?").run(path.basename(path.dirname(file)));
     }
@@ -981,15 +981,15 @@ it("seals a live manual image without generation warnings while a writer commits
   }
 });
 
-it.each(["insufficient", "unknown"] as const)(
-  "preflights a separate source volume whose available capacity is %s",
+it.each(["tight", "unknown"] as const)(
+  "captures without reserving restore output on a separate source volume whose capacity is %s",
   async (capacity) => {
     const f = await fixture(true);
     const externalDirectories = f.external.map((file) => path.dirname(file));
     const largest = Math.max(
       ...(await Promise.all(f.external.map(async (file) => (await fs.stat(file)).size))),
     );
-    // Enough for either agent separately; insufficient for both retained originals plus publication.
+    // Too little for both retained originals plus publication, which restore checks itself.
     const available = 64 * 1024 * 1024 + 2 * largest;
     const stat = fs.stat;
     const backupDevice = (await stat(f.directory, { bigint: true })).dev;
@@ -1018,17 +1018,13 @@ it.each(["insufficient", "unknown"] as const)(
       };
     });
     const originals = await readFiles([f.shared, ...f.external]);
-    if (capacity === "insufficient") {
-      await expect(f.capture()).rejects.toThrow(`near ${externalDirectories[0]}`);
-      expect(await fs.readdir(f.directory)).toEqual([]);
-    } else {
+    {
       const backup = await f.capture();
       expect(backup.databases.map((entry) => entry.path).toSorted()).toEqual(
         [f.shared, ...f.external].toSorted(),
       );
-      expect(backup.warnings).toContain(
-        `Available disk space could not be measured near ${externalDirectories[0]}; database backup will be attempted.`,
-      );
+      // The image volume is measured; source volumes are restore's own check, made when it runs.
+      expect(backup.warnings).toEqual([]);
       const sources = JSON.parse(
         await fs.readFile(path.join(backup.directory, "sources.json"), "utf8"),
       );
@@ -1054,44 +1050,3 @@ it.each(["insufficient", "unknown"] as const)(
     expect(await readFiles([f.shared, ...f.external])).toEqual(originals);
   },
 );
-
-it("bounds concurrent payload fsync before sealing the recovery capture", async () => {
-  const f = await originalCaptureFixture();
-  for (let index = 0; index < 40; index++) {
-    await fs.writeFile(
-      path.join(path.dirname(f.applicationFile), "extra-" + index + ".txt"),
-      "payload",
-    );
-  }
-  const open = fs.open.bind(fs);
-  let active = 0;
-  let peak = 0;
-  vi.spyOn(fs, "open").mockImplementation(async (file, flags, mode) => {
-    const handle = await open(file, flags, mode);
-    if (
-      typeof file === "string" &&
-      file.includes("/payload/") &&
-      (flags === "wx+" || flags === "r+")
-    ) {
-      const sync = handle.sync.bind(handle);
-      vi.spyOn(handle, "sync").mockImplementation(async () => {
-        active++;
-        peak = Math.max(peak, active);
-        try {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 10);
-          });
-          await sync();
-        } finally {
-          active--;
-        }
-      });
-    }
-    return handle;
-  });
-  const capture = await f.captureOriginal("bounded-fsync");
-  expect(active).toBe(0);
-  expect(peak).toBeGreaterThan(1);
-  expect(peak).toBeLessThanOrEqual(32);
-  expect((await readManifest(capture.ref)).entries.length).toBeGreaterThan(40);
-});

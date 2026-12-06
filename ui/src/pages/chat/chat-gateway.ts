@@ -333,7 +333,7 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
         diagnosticOwnerRunId === payload.runId &&
         payload.errorMessage?.trim() &&
         (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
-          (errorKind && state.chatRunError?.kind !== errorKind))
+          (chatgptUsageLimitKind && state.chatRunError?.kind !== errorKind))
       ) {
         // Late diagnostics belong to the active, pending, or latest locally terminal run;
         // publishing them over a newer response falsely marks the new run failed.

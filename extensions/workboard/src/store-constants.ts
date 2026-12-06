@@ -389,7 +389,7 @@ export function workboardSlotBusyMessage(
 /** The card's status, board, agent, workspace, or target changed after the start read it. */
 export class WorkboardClaimAuthorityChangedError extends Error {
   constructor() {
-    super("card workspace authority changed before claim.");
+    super("card workspace or placement changed. Retry the claim.");
     this.name = "WorkboardClaimAuthorityChangedError";
   }
 }

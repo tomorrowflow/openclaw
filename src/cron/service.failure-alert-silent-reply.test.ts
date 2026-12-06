@@ -44,9 +44,9 @@ describe("CronService silent failure alerts", { concurrent: false }, () => {
             triggers: { enabled: true },
             failureAlert: { enabled: true, after: 1, cooldownMs: 0 },
           },
+          sendCronFailureAlert,
           admitScheduledOccurrence: ({ job }) =>
             admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
-          sendCronFailureAlert,
           runIsolatedAgentJob: async (runParams) =>
             await runCronIsolatedAgentTurn({
               ...runParams,

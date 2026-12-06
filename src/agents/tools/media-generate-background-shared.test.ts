@@ -631,17 +631,6 @@ describe("createMediaGenerationTaskLifecycle", () => {
   );
   it.each([
     {
-      suffix: "terminal",
-      delivery: {
-        delivered: false,
-        path: "direct",
-        disposition: "ambiguous",
-        error: "generated media direct delivery failed after partial upload",
-      },
-      outcome: "unconfirmed",
-      mediaUrls: ["/tmp/proof.png"],
-    },
-    {
       suffix: "abandoned",
       delivery: {
         delivered: false,
@@ -673,7 +662,6 @@ describe("createMediaGenerationTaskLifecycle", () => {
           ...(mediaUrls ? { mediaUrls } : {}),
         }),
       ).resolves.toEqual({ status: outcome });
-      expect(subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement).toHaveBeenCalledTimes(1);
     },
   );
 

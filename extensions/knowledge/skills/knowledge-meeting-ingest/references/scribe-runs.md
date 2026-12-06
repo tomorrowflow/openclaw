@@ -12,6 +12,9 @@ live run that stopped after digesting a meeting instead of finishing ingestion:
 [#197391](https://github.com/openclaw/openclaw/pull/197391). The per-run meeting
 target in step 5 addresses runs that ingested one meeting while others stayed
 pending ([#199744](https://github.com/openclaw/openclaw/pull/199744)). The
+`gone` state in step 3 addresses runs that failed every time on a pending
+meeting deleted from Granola
+([#202388](https://github.com/openclaw/openclaw/pull/202388)). The
 `insufficient evidence` and `review` outcomes address
 [unsupported meeting records](https://github.com/openclaw/openclaw/pull/205816).
 
@@ -27,7 +30,7 @@ time zone).
    `Start: YYYY-MM-DD`, the start date the prompt set when the page was
    created. Then one line per Granola meeting: meeting date, UUID,
    `updated_at` and a state: `done` (with the meeting page title), `no
-   transcript`, `insufficient evidence` (with the observed source
+   transcript`, `gone`, `insufficient evidence` (with the observed source
    version and brief reason), `review` (with the existing page title and
    reason), or `pending` (with why). Lines record outcomes only: never write
    resume notes, plans or instructions for a later run on the page.
@@ -38,8 +41,11 @@ time zone).
    the owner's meetings pass
    `involvement: {captured_by_me: true, listed_as_participant: true}`. Follow
    `next_cursor`. Add every `pending` meeting by UUID (read with
-   `get_meetings`), whatever its date, until its outcome is known. Skip
-   `done`, `no transcript`, `insufficient evidence` and `review`
+   `get_meetings`), whatever its date, until its outcome is known.
+   A `pending` meeting that `get_meetings` reports
+   as not found or inaccessible was deleted or unshared in Granola: record it
+   `gone` and go on to the other meetings; it is not a run failure. Skip
+   `done`, `no transcript`, `gone`, `insufficient evidence` and `review`
    meetings unless a later `updated_at` shows the note changed.
 4. **Dedup.** Before acquiring, `knowledge_grep` the UUID, then the meeting
    title, and read candidate meeting pages with the same date (±1 day). A

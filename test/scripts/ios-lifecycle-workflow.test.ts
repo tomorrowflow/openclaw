@@ -282,7 +282,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "does not mark concurrently built products prepared when simulator installation fails",
+  "does not compile when the simulator preparation tool cannot be installed",
   () => {
     const { result, commands, environment } = runSimulatorStep(
       "voice-slim-install-failed",
@@ -290,9 +290,7 @@ it.skipIf(process.platform === "win32")(
     );
     expect(result.status).toBe(28);
     expect(argsFor(commands, "installer")).toHaveLength(1);
-    expect(
-      argsFor(commands, "xcodebuild").filter((args) => args.includes("build-for-testing")),
-    ).toHaveLength(1);
+    expect(argsFor(commands, "xcodebuild")).toHaveLength(0);
     expect(environment).not.toContain("IOS_TEST_BUILD_PREPARED=true");
   },
 );
@@ -381,7 +379,14 @@ it.skipIf(process.platform === "win32").each([
   { owner: "apps/ios/Tests/TalkModeConfigParsingTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/TalkTranscriptCompletionTests.swift", groups: ["voice"] },
   { owner: "apps/ios/Tests/ChatSendHydrationTests.swift", groups: ["lifecycle"] },
-  { owner: "apps/ios/Tests/ChatSessionsCodingTests.swift", groups: ["lifecycle"] },
+  {
+    owner: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatSessionsCodingTests.swift",
+    groups: ["lifecycle"],
+  },
+  {
+    owner: "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ToolResultIngestionTransport.swift",
+    groups: ["lifecycle"],
+  },
   { owner: "apps/ios/UITests/OpenClawSnapshotUITests+Chat.swift", groups: ["lifecycle"] },
   { owner: "apps/ios/ThirdParty/ESPProvision/ESPProvision/ESPDevice.swift", groups: [] },
   { owner: "apps/ios/Tests/ESPSetupWireTests.swift", groups: [] },
@@ -426,6 +431,7 @@ it.skipIf(process.platform === "win32").each([
     }
     if (
       owner.endsWith("/ChatSessionsCodingTests.swift") ||
+      owner.endsWith("/ToolResultIngestionTransport.swift") ||
       owner.endsWith("/OpenClawSnapshotUITests+Chat.swift")
     ) {
       expect(test.args).toContain("-only-testing:OpenClawTests/ChatSessionsCodingTests");

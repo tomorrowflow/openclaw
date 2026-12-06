@@ -660,11 +660,7 @@ http.createServer((request, response) => {`,
           }),
         }),
       );
-      expect(gateway.cliCommand).toEqual({
-        executablePath: params.command.executablePath,
-        argsPrefix: [...(params.command.argsPrefix ?? [])],
-        cwd: gateway.tempRoot,
-      });
+      expect(gateway.cliCommand).toBeUndefined();
       pids();
       const denied = denyRemoval(gateway.tempRoot, "isolated state belongs to another UID");
       try {

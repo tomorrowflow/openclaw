@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -21,6 +20,7 @@ import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-trans
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
 import { resolveSkillResourceCandidates } from "../../skills/runtime/resource-candidates.js";
+import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
@@ -49,15 +49,16 @@ import {
   transferCoreTtsToolResultProvenance,
 } from "../tools/tts-tool-result-provenance.js";
 import { bindHostToolSurface } from "./host-bound-tool.js";
+import type { AgentHarnessHostCapabilityParams } from "./host-capability-internal.types.js";
 import type {
   AgentHarnessHostApprovalResult,
-  AgentHarnessHostCapabilityParams,
+  AgentHarnessHostCapabilities,
   HostToolSurfaceOptions,
-} from "./host-capability-internal.types.js";
-import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
+} from "./host-capability-types.js";
 import {
   bindHostContinuationRetryCount,
   captureRequiredWorkspaceToolFloor,
+  captureHostToolPolicyConfigReader,
   prepareHostWorkspaceReadiness,
 } from "./host-capability-workspace.js";
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
@@ -75,6 +76,7 @@ import { bindHostSkillCatalog, prepareHostSkillLibraryResources } from "./host-s
 import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
 import {
   bindHarnessHostSourceAuthority,
+  createHarnessHostLifetime,
   bindHarnessModelExecution,
   bindHarnessNativeSpawnAuthority,
   retainHarnessSource,
@@ -86,13 +88,7 @@ import { createSessionNodeAuthorities } from "./node-execution-authority.js";
 /** Creates a closure-bound capability before plugin invocation. */
 export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapabilityParams) {
   const attempt = params.attempt;
-  const hostConfig = attempt.config;
-  const workspaceRequired = attempt.requireWorkspaceOnly === true;
-  const readHostDelegationConfig = hostConfig ? createRuntimeConfigReader(hostConfig) : undefined;
-  const readToolDelegationConfig = (options: HostToolSurfaceOptions) =>
-    workspaceRequired || !options.config || options.config === hostConfig
-      ? readHostDelegationConfig
-      : createRuntimeConfigReader(options.config);
+  const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
   // Set by host policy preparation; a plugin cannot widen continuation lifetime through options.
   let toolPolicyScope: "conversation" | "turn" | undefined;
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
@@ -125,13 +121,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const { lifecycleGeneration } = delegatedAuthority;
   const { runId } = delegatedAuthority.operationalRunInstance;
   const coreTtsToolResults = new WeakSet<object>();
-  // Lexical closure must also fence work already past its entry guard. The
-  // result guards below cover exact authority loss that does not use close().
-  const capabilityAbortController = new AbortController();
-  const bindAbortSignal = (signal: AbortSignal | undefined) =>
-    signal
-      ? AbortSignal.any([signal, capabilityAbortController.signal])
-      : capabilityAbortController.signal;
+  const lifetime = createHarnessHostLifetime(
+    !attempt.sessionManager && attempt.sessionPersistence !== "detached"
+      ? operationalRunInstance
+      : undefined,
+  );
   const inheritedCaller = getGatewayToolCallerIdentity();
   const sourceCaller =
     inheritedCaller?.operationalRunInstance === operationalRunInstance
@@ -152,9 +146,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const boundGatewayContext = getGatewayContextResolver(attempt.admittedRunContext);
   const assertActive = bindHarnessHostSourceAuthority({
     attempt,
-    delegatedAuthority,
     sourceCaller,
-    isActive: () => !capabilityAbortController.signal.aborted,
+    isActive: () => !lifetime.signal.aborted,
     isGatewayCurrent: () =>
       !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
     inactiveError,
@@ -162,7 +155,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const callerIdentity = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: attempt.admittedRunContext,
     receiptAuthority: assertActive,
-    approvalSignals: [capabilityAbortController.signal, ...(attemptSignal ? [attemptSignal] : [])],
+    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
@@ -185,7 +178,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     attempt,
     config,
     assertActive,
-    signal: capabilityAbortController.signal,
+    signal: lifetime.signal,
   });
   const recorder = attempt.userTurnTranscriptRecorder;
   const sessionTarget = attempt.sessionTarget ? cloneSnapshot(attempt.sessionTarget) : undefined;
@@ -209,7 +202,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           },
           runId: attempt.runId,
           config,
-          abortSignal: bindAbortSignal(attempt.abortSignal),
+          abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
           assertCurrent: () => {
             assertActive();
             if (
@@ -227,6 +220,9 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         })
       : undefined;
   const skillsSnapshot = attempt.skillsSnapshot ? cloneSnapshot(attempt.skillsSnapshot) : undefined;
+  if (skillsSnapshot) {
+    prepareSkillReadIndex(skillsSnapshot);
+  }
   const getInstalledSkills = bindHostSkillCatalog({
     snapshot: skillsSnapshot,
     workspaceDir:
@@ -374,7 +370,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       observeResult,
       callerIdentity,
       hookContext: hookContextForOperation(options),
-      abortSignal: bindAbortSignal(attempt.abortSignal),
+      abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
       workspaceReadiness: workspaceReadiness.readiness,
     });
   const bindModelExecution: AgentHarnessHostCapabilities["bindModelExecution"] =
@@ -395,16 +391,18 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     libraryEntries: readonly SkillEntry[],
     nativeLocalExecution?: true,
     assertCurrent: () => void = assertActive,
-    readDelegationConfig = readToolDelegationConfig(options),
+    readDelegationConfig = readToolPolicyConfig(options),
   ) => {
     assertCurrent();
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
+    const resourceSnapshot = skillResourceSnapshot(options);
     return {
       options: {
         ...effectiveOptions,
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
         githubPublicationAvailable,
+        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
         // Native harnesses own creation-time listings and have no embedded prompt pin.
         githubPublicationConfigurationAware: undefined,
         // One host owns selection and launch. A plugin's mutable config or exec
@@ -422,14 +420,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         pluginExecutionAuthority: callerIdentity?.operatorAuthority,
         pluginExecutionSkillsSnapshot: skillsSnapshot,
         assertInvocationCurrent: assertCurrent,
+        prepareHostFileMutation: assertActive.prepareSessionSourceStorageEffect,
         nativeHarnessExecution: !denyToolCalls ? nativeLocalExecution : undefined,
         // Tool creation cannot certify the harness's additional execution gates.
         unverifiedExecutionPolicy: true as const,
       },
-      skillReadResources: resolveSkillResourceCandidates(
-        skillResourceSnapshot(options),
-        libraryEntries,
-      ),
+      skillReadResources: resolveSkillResourceCandidates(resourceSnapshot, libraryEntries),
     };
   };
   const bindCreatedTools = (
@@ -484,7 +480,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
     ...media.capabilities,
-    ...bindBoundedSeed(attempt, assertActive, withCaller, capabilityAbortController.signal, media),
+    ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
     preparedEnvironment: () => {
       assertActive.assertScopeCurrent();
@@ -520,7 +516,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       );
     },
     createToolSurfaceAsync: async (options, bindingOptions) => {
-      const readDelegationConfig = readToolDelegationConfig(options);
+      const readDelegationConfig = readToolPolicyConfig(options);
       const librarySelections = skillResourceSnapshot(options)?.librarySelections ?? [];
       const library = librarySelections.length
         ? await prepareHostSkillLibraryResources(librarySelections, assertActive)
@@ -540,7 +536,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           undefined,
           {
             assertCurrent: library?.assertCurrent ?? assertActive,
-            signal: bindAbortSignal(attemptSignal),
+            signal: lifetime.bindAbortSignal(attemptSignal),
           },
         ),
       );
@@ -705,7 +701,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         params.pluginId,
         requiredNodeCommands,
         assertActive,
-        bindAbortSignal(attempt.abortSignal),
+        lifetime.bindAbortSignal(attempt.abortSignal),
       );
       try {
         return await withPluginRuntimeGatewayRequestScope(
@@ -720,6 +716,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         release?.();
       }
     },
-    close: () => capabilityAbortController.abort(),
+    close: lifetime.bindCapabilities(capabilities),
   };
 }

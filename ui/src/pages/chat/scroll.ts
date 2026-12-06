@@ -163,7 +163,6 @@ function queueChatScroll(
       const scrollHeight = target.scrollHeight;
       const distanceFromBottom = scrollHeight - target.scrollTop - target.clientHeight;
       const contentGrew = scrollHeight > (host.chatLastScrollHeight ?? 0) + 1;
-      const contentHeightChanged = Math.abs(scrollHeight - (host.chatLastScrollHeight ?? 0)) > 1;
       host.chatLastScrollHeight = scrollHeight;
       const contentChanged = options.contentChanged ?? options.source !== "resize";
       const manualScroll = options.source === "manual";
@@ -175,8 +174,7 @@ function queueChatScroll(
         manualScroll ||
         effectiveForce ||
         (!host.chatFollowLocked &&
-          ((contentChanged && contentHeightChanged) ||
-            options.source === "resize" ||
+          (options.source === "resize" ||
             host.chatUserNearBottom ||
             distanceFromBottom < NEAR_BOTTOM_THRESHOLD));
 

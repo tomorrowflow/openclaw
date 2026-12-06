@@ -53,8 +53,35 @@ The existing route and history-boundary refresh contracts remain in effect.
 
 The `sessions_yield` description does not change with sibling tool availability.
 Per-turn prompt-hook tool restrictions gate execution while retaining the session's
-provider definitions. Genuine config, skill, and tool refreshes still apply; the
-tool set is not permanently frozen to the first request.
+provider definitions. The tool set and every definition are fixed at the first
+request of a prompt series, whatever starts a later turn (user, cron, wake, or
+restart recovery). A tool that a later turn builds but the series did not send
+waits for the next series; a pinned tool that a turn did not build stays listed
+and refuses its calls. A tool or plugin configuration change starts a new pin.
+
+With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
+`include` or `exclude` selections), every turn of a session builds the same list:
+
+- `message` is listed on every turn: user, cron, wake, subagent completion, and
+  child-session turns. A turn whose reply delivery or tool policy does not allow
+  the message tool refuses the call with a visible message. The turn's own
+  delivery rules still decide whether a send is allowed.
+- A run's `toolsAllow` (scheduled runs, queued follow-ups, and cross-session
+  events) and group `tools` / `toolsBySender` policy keep the session's tools
+  listed and refuse each call they do not allow with a visible message, including
+  calls made through `dispatch_action`. They refuse the same calls as when they
+  removed those tools from the list, so every sender in a group chat sends one list.
+- The deferred MCP tool directory is part of the system prompt's deferred-tool
+  section, not the `tool_search` definition. An MCP server that connects,
+  disconnects, or changes its tools later reaches the model as an appended
+  prompt update.
+
+These exceptions keep the earlier behavior, where `message`, `toolsAllow`, and
+sender policy filter the list: Tool Search off (`tools.toolSearch: false`) or
+disabled for a run (Code Mode, memory flush, and runs that disable Tool Search),
+`include` or `exclude` selections, and `mode: "directory"`. On these opt-out
+surfaces a later turn can still add a tool to the pinned list mid-session, for
+example `skills_read` or `skills_search`, by design.
 
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.
@@ -69,6 +96,18 @@ run on the internal channel, yet their system prompt still describes the
 session's own conversation, and the turn's routing arrives in its runtime context.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
+The automations definition depends only on config and session facts:
+`tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`
+and whether the session is a job-scoped automation session. Every turn of a
+conversation lists the same full shape, including agent reassignment, command
+payloads and on-exit schedules, whatever authority the turn holds, so a Gateway
+restart, a relay, a provider-review continuation or a goal resume keeps the same
+tool definitions. Each call is then checked against the turn's own authority:
+a turn without automation management cannot use those fields, and a
+management-only turn can only list, get, update, run, remove or bind
+automations. Caller-only configurations (`scope: "caller"`) keep the narrower
+schema for every turn. Delegated setup lists both approval routes; the
+requesting turn still decides where the approval goes.
 
 Restart and scheduled-turn orphan recovery use the same bounded model-history
 selection as session startup. Transcript-only metadata does not replace that
@@ -79,6 +118,14 @@ Internal wake and restart-recovery turns retain the same tool definitions and
 Code Mode catalog, including `screen`, without borrowing execution authority.
 The next operator declaration updates that session fact; current-turn execution
 gates and the live requesting-browser check still enforce calls.
+
+Message-tool listing uses configured channel capabilities and the recorded prompt
+source, not connection health or the current turn’s reaction grant. A WebChat
+operator declaration retains local prompt-reaction support even when the session
+keeps an external delivery route. A session with neither a supported source nor a
+configured messaging route omits the tool. This presentation-only omission does
+not become a permanent restriction on children or automations; their final policy
+and schema checks still apply.
 
 GitHub tool listing follows the session's Gateway publication capability and
 workspace support, not the current turn's operator or GitHub identity. Operator,
@@ -99,9 +146,16 @@ conversation. Reaction
 execution still requires the current prompt's live authority; an advertised
 action does not grant permission to execute it.
 
-Isolated settled-turn finalization uses a separate cache key scoped to the run.
-Its tool-free prompt and full transcript differ from the conversation request,
-so it does not replace the conversation's cache or history-diagnostic baseline.
+Settled-turn finalization (the request that asks for a final answer after a
+turn ends with only `NO_REPLY`) is one more request of that turn. On protocols
+where `tool_choice` is outside the cache key (OpenAI Responses and Anthropic
+Messages), it sends the turn's last request (system prompt, tools, parameters,
+cache key and history) unchanged, followed by its own new items and
+`tool_choice: none`, so it reads the turn's cached prefix and cannot call a
+tool. It falls back to a tool-free prompt under a run-scoped cache key on other
+protocols, when the provider rejected the turn's context, when the turn's
+prepared request was a `previous_response_id` delta, or when its last item is
+missing from the recovery's history.
 
 Inter-session messages steered into an active turn carry their source envelope
 on the first model request. Reopening the session replays the same envelope,
@@ -174,6 +228,80 @@ compaction boundary count as their cache key unless the caller supplies an
 explicit key. Operator, WebChat, private subagent completion, requester-settle,
 and recovery turns share this session-boundary identity. The current client and
 reply delivery route do not select a different cache key.
+
+## Warm compaction requests
+
+Automatic compaction at a request boundary sends its summary request as the
+session's next normal request: the same system prompt, tools, `tool_choice`,
+output limit, thinking settings, cache key and every earlier message, plus one
+appended user item that asks for the summary. The provider therefore reads the
+prompt prefix it already cached instead of processing a separate summarizer
+request. The appended item is sent once and is never replayed, so the Anthropic
+and Chat Completions transports place no cache marker on it. The history markers
+are the ones the normal request would carry, so the request writes only what that
+request would have written, such as a new user message. On routes without prompt
+caching the request is still correct and costs ordinary input.
+
+This applies on every built-in route except the native ChatGPT sign-in route,
+which uses its provider checkpoint at the same boundary, and sessions whose
+compaction belongs to a context engine, a registered compaction provider, or a
+separate `agents.defaults.compaction.model`. Manual `/compact` and overflow
+recovery keep their existing paths. See
+[Compaction](/concepts/compaction#warm-request-compaction).
+
+<a id="idle-keep-warm" />
+
+## Idle keep-warm
+
+When an interactive session goes idle with a large cached prompt, the Gateway
+sends one read-only prewarm request shortly before the provider's cache lifetime
+ends. The prewarm is the session's own next request (pinned system prompt and
+tool definitions, history, cache markers, cache key, thinking settings and
+`tool_choice`) with one trailing placeholder item that is never cached or
+answered, sent so that the provider generates no output:
+
+- Anthropic Messages (direct API, setup-token, compatible proxies, GitHub
+  Copilot Claude): `max_tokens: 0` without streaming. The reply is empty and
+  bills no output tokens.
+- OpenAI Responses: `prompt_cache_options.prewarm: true`, with the lifetime the
+  session already sends.
+
+The prewarm reads the cached prefix and so restarts its lifetime. Nothing is
+written to the transcript. Each prewarm records its usage as an internal
+`model.usage` diagnostic of a background session fork, like other forks.
+
+A session gets prewarms only when all of these hold:
+
+- The route has a known cache lifetime of at most one hour. Anthropic-style
+  routes use the cache-write tier the session's own responses reported (5 minutes
+  or 1 hour, so a proxy that forces 1 hour is handled). OpenAI Responses routes
+  use the documented 30-minute lifetime on the native API (GPT-5.6 and later).
+  Routes with an undocumented or no lifetime (ChatGPT sign-in, xAI, Gemini, Chat
+  Completions, local models) get none. A 12-hour lifetime gets none: a read
+  does not restart it.
+- The last reply settled on the session's current route, with no compaction,
+  reset or model change after it, and its prompt was at least 50,000 tokens.
+- A person used the session within one cache lifetime of its last request.
+  Automation runs, subagents and ACP sessions get none.
+- The request does not use Anthropic budget thinking, a forced tool or
+  structured output, which cannot be prewarmed without changing the cached
+  prefix.
+
+Prewarms stop when the user sends a message (the next turn re-anchors the
+schedule), after a miss (the prewarm read less than half the prompt or wrote
+more than it read), after an error (the provider pauses for 15 minutes), after
+12 hours, and after a budget that keeps all prewarms below half the cost of
+one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at
+most 24, or 3 when the route has no prices. A wake that arrives after the cache
+may have expired sends nothing.
+
+The schedule comes from stored facts: the transcript's last reply and the
+session row's `promptCacheKeepWarm` record of the last prewarm (its time, route,
+the reply it warmed and the prewarm count since the last human turn). A Gateway
+restart therefore resumes a series where it stopped. Cache-TTL pruning reads the
+same record as a cache touch, so a prewarmed cache is not pruned as expired.
+
+Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
 
 ## Primary knobs
 
@@ -636,7 +764,7 @@ History baselines share a 16 MiB budget for fingerprint strings and container ov
 
 The comparison baseline resets when the session ID changes, even if an isolated cron job reuses its provider cache key. Session reset, deletion, shutdown, and completion of a detached Skill Workshop review release the retired session's diagnostic fingerprints; resident sessions keep their cross-turn baselines. A fresh transcript can legitimately reuse fewer tokens than the previous run's final request. Within a session, `no tracked cache input change` means the tracked fingerprints stayed stable; it does not prove identical final provider payloads or diagnose cache expiry. Compare request timing and final payloads before attributing a drop to provider caching.
 
-For encoded provider requests, `providerPrefix` compares the serialized instructions, tools, and up to 512 input items. It names the first changed item, with bounded protocol fields for the first 32 items, such as `message:3.encrypted_content`, plus changed request parameters such as `parameters:prompt_cache_key`. Values and unknown field names are never logged. `order` means object key order changed without a tracked field-value change; it is wire evidence, not proof that the provider rendered different tokens. Beyond the item limit, a tail digest can detect changes but cannot locate the first differing item.
+For encoded provider requests, `providerPrefix` compares the serialized instructions, tools, and up to 512 input items. It names the first changed item, with bounded protocol fields for the first 32 items, such as `message:3.encrypted_content`, plus changed request parameters such as `parameters:prompt_cache_key`. Output caps (`max_tokens`, `max_completion_tokens`, `max_output_tokens`) are not compared: they do not change the prompt a prefix cache keys on, and Chat Completions routes re-clamp them from the remaining context on most requests, so a drop where only the cap changed reports `prefix-match`. Values and unknown field names are never logged. `order` means object key order changed without a tracked field-value change; it is wire evidence, not proof that the provider rendered different tokens. Beyond the item limit, a tail digest can detect changes but cannot locate the first differing item.
 
 A `continuation:` prefix means either request used `previous_response_id`. Its `wire-input` items are deltas, so differences between them do not establish rewritten conversation history. Compare the separate `historyRewrite` signal and the changed request parameters before attributing a cache miss. A matching full-history wire prefix also does not guarantee a hit: OpenAI must find an available matching cache boundary.
 
@@ -659,15 +787,18 @@ Mid-session changes (skills, workspace files, permissions, exec wakes,
 inter-session input, subagent completions) go out as appended deltas: an
 in-history system message where the route supports one (direct Anthropic API
 keys on prefix-binding Claude models, native OpenAI Responses), otherwise a
-user-role note. A tool that the session has not sent before extends the tool
-pin once.
-
-Reordering existing `##` sections appends a complete current system prompt in the new order, even when their text is unchanged. Ordinary edits still append only changed sections; the pinned prefix and earlier messages remain unchanged.
+user-role note. Tools change only at a rebuild point or a tool configuration
+change. Reordering existing `##` sections also appends an update, even when their
+text is unchanged. That update includes the complete current prompt in its new
+order; ordinary text edits still send only the changed sections. The pinned
+prefix and earlier messages remain unchanged.
 
 The session prompt rebuilds only at these points:
 
 - A new session: the first request, `/new`, or `/reset`.
 - An explicit compaction (`/compact` or automatic compaction).
+- A move from the default workspace into a project when the session had the
+  project move tool. The fresh series removes that tool and its guidance.
 - A model or provider switch, including a change of API, base URL, agent
   harness, tool surface (direct tools, tool search, or Code Mode), or the
   session's selected personal profile. The selection is a session fact (its
@@ -687,7 +818,6 @@ Known exceptions:
   Gemini's managed explicit caching or a proxy that misreads a trailing
   carrier. That route then drops the previous turn's carrier, which rewrites
   that turn's tail once.
-- A tool that the session has not sent before extends the tool pin once.
 - Routes that merge consecutive user turns (strict Chat Completions
   compatibility, Google, Bedrock) can rewrite the last message once. This
   happens when a turn with a prompt update ends without a stored assistant

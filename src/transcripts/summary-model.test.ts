@@ -5,13 +5,12 @@ import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
 import { resolveTranscriptsConfig } from "./config.js";
-import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./provider-types.js";
-import { createTranscriptSpeakerLabels } from "./speaker-labels.js";
-import type { TranscriptSummarySnapshot } from "./store-types.js";
+import { TranscriptsSummaryChangedError } from "./store-errors.js";
 import type { TranscriptsStore } from "./store.js";
-import { summarizeTranscriptsWithModel as enhanceTranscriptSummary } from "./summary-model.js";
+import { summarizeTranscriptsWithModel } from "./summary-model.js";
 import "./summary-model.runtime.js";
 import { summarizeTranscripts } from "./summary.js";
+import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const { runIsolatedCompletion, resolveSimpleCompletionSelectionForAgent } = vi.hoisted(() => ({
   runIsolatedCompletion: vi.fn(),
@@ -51,21 +50,6 @@ const params = {
   session,
   utterances,
 };
-
-function summarizeTranscriptsWithModel(
-  input: Omit<Parameters<typeof enhanceTranscriptSummary>[0], "base"> & {
-    utterances: TranscriptUtterance[];
-  },
-) {
-  let hasSpeakerAliases = input.hasSpeakerAliases;
-  const base = summarizeTranscripts(
-    input,
-    createTranscriptSpeakerLabels(() => {
-      hasSpeakerAliases = true;
-    }),
-  );
-  return enhanceTranscriptSummary({ ...input, hasSpeakerAliases, base });
-}
 
 function completion(text: string, model = "gpt-5.6-luna") {
   return { text, provider: "openai", model };
@@ -195,16 +179,13 @@ describe("model-backed transcript summaries", () => {
     }
   });
   it("stops utility fallbacks once a newer capture owner supersedes the summary", async () => {
-    const snapshot: TranscriptSummarySnapshot = {
-      inputRevision: "in",
-      nextSequence: 3,
-      summaryRevision: "s",
-      turns: utterances.map(({ text, speaker }) => ({ text, speakerLabel: speaker?.label ?? "" })),
-      utteranceCount: utterances.length,
-    };
+    const snapshot = { inputRevision: "in", nextSequence: 3, summaryRevision: "s", utterances };
     const store = {
       readSummarySnapshot: async () => snapshot,
-      writeSummary: async () => undefined,
+      writeSummary: async (...args: Parameters<TranscriptsStore["writeSummary"]>) => {
+        args[2]?.assertCurrent?.();
+        return undefined;
+      },
       summaryScope: () => "superseded-meeting",
     } as unknown as TranscriptsStore;
     const utilityModel = {
@@ -215,7 +196,7 @@ describe("model-backed transcript summaries", () => {
     const capture = {
       config: resolveTranscriptsConfig({}),
       cfg,
-      stateDir: process.cwd(),
+      stateDir: "/tmp/oc-t",
       store,
       session,
     };
@@ -227,11 +208,16 @@ describe("model-backed transcript summaries", () => {
       request.assertCurrent?.();
       return completion(JSON.stringify(notes), request.model);
     });
-    await persistTranscriptSummary(capture);
-    await newer?.stop();
-    expect(runIsolatedCompletion.mock.calls.map(([call]) => call.model)).toEqual([
-      "utility-test-model",
-    ]);
+    try {
+      await expect(persistTranscriptSummary(capture)).rejects.toBeInstanceOf(
+        TranscriptsSummaryChangedError,
+      );
+      expect(runIsolatedCompletion.mock.calls.map(([call]) => call.model)).toEqual([
+        "utility-test-model",
+      ]);
+    } finally {
+      await newer?.stop();
+    }
   });
   it("uses visible JSON notes while retaining deterministic transcript identity and participants", async () => {
     runIsolatedCompletion.mockResolvedValue(

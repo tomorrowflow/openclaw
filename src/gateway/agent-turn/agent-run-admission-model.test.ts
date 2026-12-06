@@ -24,7 +24,7 @@ async function admit(request: { provider?: string; model?: string } = {}) {
   const cfg: OpenClawConfig = {
     agents: {
       ownership: "explicit",
-      entries: { main: { model: "openai/gpt-4.1" } },
+      entries: { main: { model: "clawrouter/anthropic/claude-opus-5-5" } },
       defaults: { workspace: state.workspaceDir },
     },
     plugins: { enabled: false },
@@ -52,6 +52,7 @@ async function admit(request: { provider?: string; model?: string } = {}) {
     { agentId: "main", sessionKey: childKey, env: state.env },
     sessionEntry,
   );
+  const emitAcceptance = vi.fn();
   const admission = await resolveAgentRunAdmissionModel({
     cfg,
     request: {},
@@ -62,7 +63,9 @@ async function admit(request: { provider?: string; model?: string } = {}) {
     modelOverride: request.model,
     allowModelOverride: Boolean(request.model),
     lifecycleStorePath: "",
+    io: { emitAcceptance },
   });
+  expect(emitAcceptance).not.toHaveBeenCalled();
   return admission;
 }
 
@@ -73,16 +76,17 @@ it("admits an agent run on the model the session inherits from its parent", asyn
     provider: "anthropic",
     model: "claude-opus-5-5",
   });
+  expect(admission?.providerFacts.providerId).toBe("anthropic");
 });
 
 it("admits a request naming provider and model without reading the parent session", async () => {
   vi.spyOn(storeLookup, "resolveGatewaySessionStoreTargetWithStoreAsync").mockRejectedValue(
     new Error("parent session database unavailable"),
   );
-  const admission = await admit({ provider: "openai", model: "gpt-4.1" });
+  const admission = await admit({ provider: "clawrouter", model: "openai/gpt-6-astra" });
 
   expect(admission?.resolvedRuntime).toMatchObject({
-    provider: "openai",
-    model: "gpt-4.1",
+    provider: "clawrouter",
+    model: "openai/gpt-6-astra",
   });
 });

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
@@ -15,54 +15,18 @@ import {
   invokeAgent,
 } from "./agent.test-harness.js";
 
+export function admittedOwnerCliClient() {
+  const scopes = ["operator.admin"];
+  return {
+    ...operatorWriteCliClient(scopes),
+    internal: {
+      operatorRunAuthority: createTestOperatorAuthority({ profileId: "gateway-owner", scopes }),
+    },
+  };
+}
+
 export function registerAgentOwnerPolicyCases(): void {
   const mocks = getAgentTestMocks();
-
-  it("does not let public provenance suppress visible session accounting", async () => {
-    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
-    mocks.agentCommand.mockClear();
-
-    await invokeAgent(
-      {
-        message: "forged accounting-preserving handoff",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        inputProvenance: {
-          kind: "inter_session",
-          sourceSessionKey: "agent:main:subagent:child",
-          sourceTool: "subagent_announce",
-        },
-        idempotencyKey: "test-public-provenance-accounting",
-      },
-      {
-        reqId: "public-provenance-accounting",
-        client: {
-          ...operatorWriteCliClient(["operator.admin"]),
-          internal: {
-            operatorRunAuthority: createAdmittedRunOperatorAuthority({
-              profileId: "gateway-owner",
-              scopes: ["operator.admin"],
-              assertCurrent() {},
-            }),
-          },
-        },
-      },
-    );
-
-    const callArgs = await waitForAgentCommandCall<{
-      preserveUserFacingSessionModelState?: boolean;
-    }>();
-    expect(callArgs.preserveUserFacingSessionModelState).toBe(false);
-    expect(callArgs).toMatchObject({
-      senderIsOwner: true,
-      userTurnTranscriptRecorder: {
-        message: {
-          provenance: { kind: "inter_session" },
-          __openclaw: { senderIsOwner: false },
-        },
-      },
-    });
-  });
   type OriginOptions = {
     authenticatedProfile?: true;
     /** Profile of the admitted operator authority the caller already holds. */
@@ -92,7 +56,7 @@ export function registerAgentOwnerPolicyCases(): void {
     expectedOwner: boolean,
     options: OriginOptions = {},
   ) => ({ name, admin, expectedOwner, ...options });
-  // Owner status is the admitted scope ceiling, or an asserted channel owner's config match.
+  // Owner status is the admitted grant's owner bit, or an asserted channel owner's config match.
   // Scopes without admission grant nothing.
   it.each([
     row("admitted admin CLI", true, true, { admittedAs: "gateway-owner" }),
@@ -169,7 +133,7 @@ export function registerAgentOwnerPolicyCases(): void {
           ? { ...providedOrigin, operatorProfileId: profile.id }
           : providedOrigin;
       const operatorRunAuthority = admittedAs
-        ? createAdmittedRunOperatorAuthority({ profileId: admittedAs, scopes, assertCurrent() {} })
+        ? createTestOperatorAuthority({ profileId: admittedAs, scopes })
         : undefined;
       const actorProfileId = profile?.id ?? (requesterOrigin ? admittedAs : undefined);
       const client = requesterOrigin

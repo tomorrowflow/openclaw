@@ -75,8 +75,5 @@ export function isCompletionCheckRequest(body: string): boolean {
     parsed && typeof parsed === "object" && "input" in parsed && Array.isArray(parsed.input)
       ? (parsed.input as unknown[])
       : [];
-  return (
-    JSON.stringify(input.at(-1))?.includes("Continue unfinished work from the current results") ??
-    false
-  );
+  return JSON.stringify(input.at(-1)).includes("Continue unfinished work from the current results");
 }

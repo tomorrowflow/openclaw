@@ -7,10 +7,10 @@ export type ChatSendInternalOptions = {
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   goalResume?: SessionGoalOperation & { action: "resume" };
   trustedSystemInput?: boolean;
+  /** Source-authorized literal human input, restricted to this exact live backend. */
+  activeSteer?: { runId: string; profileId: string };
   /** The creation owner has validated an agent-authored opening turn and its source authority. */
   stageCreatedInput?: true;
-  /** Verified by the visible spawn owner; never a wire request field. */
-  spawningParentOpening?: true;
   transcript?: Parameters<typeof createGatewayChatUserTurnController>[0]["transcript"];
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   toolsAllow?: string[];

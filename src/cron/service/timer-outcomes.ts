@@ -9,11 +9,6 @@ import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
 import {
-  autoDisableCronJob,
-  maybeAutoDisableCronJobAfterRunFailure,
-  queueCronAutoDisableNotification,
-} from "./auto-disable.js";
-import {
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
@@ -115,6 +110,12 @@ export function applyJobResult(
     pacedNextRunAtMs: job.state.pacedNextRunAtMs,
     forcePreservedNextRunAtMs: job.state.forcePreservedNextRunAtMs,
   };
+  // Capture a borrowed occurrence before clearing its reservation marker. For a
+  // paused retry, that marker is the only deadline: nextRunAtMs is absent.
+  const oneShotOccurrenceAtMs =
+    opts.scheduleMode === "preserve"
+      ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
+      : undefined;
   // A provider's stated rate-limit reset bounds every retry: running earlier only hits it again.
   const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
   const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
@@ -222,10 +223,7 @@ export function applyJobResult(
   // An operator force-run borrows a future at-schedule; it cannot consume,
   // disable, or retry that scheduled occurrence. On-exit watchers also use
   // force, but their terminal callback owns and must retire the watched job.
-  const scheduleOwnershipAtMs = opts.scheduleOwnershipAtMs ?? result.startedAt;
-  const oneShotOccurrenceAtMs = resolveManualOneShotOccurrenceAtMs(job, scheduleOwnershipAtMs);
-  const preserveOneShotSchedule =
-    opts.scheduleMode === "preserve" && oneShotOccurrenceAtMs !== undefined;
+  const preserveOneShotSchedule = oneShotOccurrenceAtMs !== undefined;
   const ownsSchedule = opts.scheduleOwnership !== "stale";
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
@@ -248,7 +246,6 @@ export function applyJobResult(
     !oneShotNextCheck &&
     job.deleteAfterRun === true &&
     completionStatus === "succeeded";
-  let terminalRecurring = false;
   let terminalOneShot = false;
   // Set when a quick transient re-run is scheduled for a provider outage; finalize holds
   // the failure alert/repair until that retry ladder resolves.
@@ -273,44 +270,19 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
     }
     // A parent pause is not a failure: its own notice below replaces the skipped-run alert.
-    const failureNotification = result.parentUnavailable
-      ? undefined
-      : finalizeCronFailureNotifications(state, {
-          job,
-          alertConfig,
-          result,
-          completionStatus,
-          terminalRecurring,
-          terminalOneShot,
-          pendingTransientRetry,
-          replay: opts.replay,
-          deferredNotifications: opts.deferredNotifications,
-        });
-    if (terminalRecurring && failureNotification !== "queued") {
-      // Same contract as a terminal one-shot: the route-backed alert carries the
-      // safety notice; every other outcome keeps the in-app notice as before.
-      queueCronAutoDisableNotification({
+    if (!result.parentUnavailable) {
+      finalizeCronFailureNotifications(state, {
         job,
-        reason: "consecutive-failures",
-        consecutiveErrors: job.state.consecutiveErrors ?? 0,
+        alertConfig,
+        result,
+        completionStatus,
+        terminalOneShot,
+        pendingTransientRetry,
+        replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });
     }
-    if (terminalOneShot) {
-      autoDisableCronJob({
-        job,
-        reason: "consecutive-failures",
-        atMs: result.endedAt,
-        consecutiveErrors: job.state.consecutiveErrors ?? 0,
-        terminalOneShot: true,
-        failureNotificationDetail: result.failureNotificationDetail,
-        // Disabling the job is new information even when a prior alert was suppressed.
-        notify: failureNotification !== "queued" && !opts.replay,
-        deferredNotifications: opts.deferredNotifications,
-      });
-    }
-    // One-shot handling may already have disabled the job above; the notice
-    // belongs to the pause either way, sent once while the job was still enabled.
+    // The notice belongs to the pause, sent once while the job was still enabled.
     // A newer operator edit owns enablement, so a stale pause result changes nothing.
     if (result.parentUnavailable && ownsSchedule && previousScheduleState.enabled) {
       // The parent conversation is gone; pause until someone re-enables the job.
@@ -353,7 +325,8 @@ export function applyJobResult(
       // Missing account configuration does not revoke the job creator's authority.
       result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
     ) {
-      // A retired plugin or unusable continuation source cannot recover through retries.
+      // A permanent error here means a retired plugin or a refused operator source:
+      // the job can never run again as written.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -392,13 +365,12 @@ export function applyJobResult(
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
-          // Schedule retry with backoff (#24355).
-          if (scheduleNextRun(result.endedAt + retryDecision.backoffMs) !== undefined) {
-            pendingTransientRetry = holdsFailureNotificationForRetry(
-              job,
-              result,
-              retryDecision.retryCategory,
-            );
+          const backoffAtMs = result.endedAt + retryDecision.backoffMs;
+          if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            // A long provider reset must not hide the failure while the job waits.
+            pendingTransientRetry =
+              retryFloorMs <= backoffAtMs &&
+              holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
             state.deps.log.info(
               {
                 jobId: job.id,
@@ -447,30 +419,6 @@ export function applyJobResult(
       job.state.nextRunAtMs = previousScheduleState.nextRunAtMs;
       job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
       job.state.forcePreservedNextRunAtMs = previousScheduleState.nextRunAtMs;
-    } else if (
-      runFailed &&
-      isJobEnabled(job) &&
-      maybeAutoDisableCronJobAfterRunFailure({
-        job,
-        atMs: result.endedAt,
-        deferredNotifications: opts.deferredNotifications,
-        // The failure route owns the terminal notice when one resolves; the
-        // in-app notice is queued at finish only when no route can carry it.
-        notify: false,
-      })
-    ) {
-      terminalRecurring = true;
-      // Keep this after the ownership and immediate-preserve gates: those paths
-      // restore schedule state and would otherwise silently undo the disable.
-      state.deps.log.error(
-        {
-          jobId: job.id,
-          name: job.name,
-          consecutiveErrors: job.state.consecutiveErrors,
-          error: result.error,
-        },
-        "cron: auto-disabled job after consecutive run failures",
-      );
     } else if (result.status === "error" && isJobEnabled(job)) {
       const retryDecision = resolveTransientCronRetryDecision({
         error: result.error,
@@ -652,6 +600,8 @@ export function applyScriptRunResult(
     result.completionStatus === "succeeded" &&
     result.scriptStateChanged === true
   ) {
+    // Trigger and payload scripts share frozen trigger.state. The payload's
+    // final state wins only after trigger evaluation and payload execution succeed.
     job.state.triggerState = result.scriptState;
   }
 }

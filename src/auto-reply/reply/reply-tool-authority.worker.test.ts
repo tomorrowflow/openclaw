@@ -658,10 +658,11 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                     toolAuthorityFingerprint: prepared.toolAuthorityFingerprint,
                   });
                   handle.messageInjectionV2 = createSteeredCliMessageInjection({
-                    backendId: "claude-cli",
-                    cwd: state.workspaceDir,
+                    context: {
+                      params: { workspaceDir: state.workspaceDir },
+                      backendResolved: { id: "claude-cli" },
+                    },
                     signal: source.signal,
-                    assertCurrent: () => source.signal.throwIfAborted(),
                     getInjection: () => ({
                       isAvailable: () => true,
                       async queueMessage(text, withCurrent) {

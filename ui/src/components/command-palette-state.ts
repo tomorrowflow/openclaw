@@ -12,7 +12,10 @@ import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { resolveUiSelectedGlobalAgentId } from "../lib/sessions/session-key.ts";
+import {
+  resolveUiConfiguredMainKey,
+  resolveUiSelectedGlobalAgentId,
+} from "../lib/sessions/session-key.ts";
 import { searchVisibleSessionTranscripts } from "../lib/sessions/transcript-search.ts";
 import {
   createHumanMentionMenu,
@@ -33,7 +36,7 @@ import {
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
   buildCommandPaletteSessionItems,
-  SESSION_SEARCH_LIMIT,
+  listCommandPaletteSessions,
   SESSION_SEARCH_SCOPE,
 } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
@@ -132,7 +135,6 @@ export class CommandPaletteState {
   private sessionSearchRead: { promise: Promise<void> } | undefined;
   private sessionSearchFailed = false;
   private sessionSearchPartial = false;
-  private archivedTranscriptsExcluded = 0;
   private sessionSearchIndexing = false;
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
@@ -254,7 +256,6 @@ export class CommandPaletteState {
     this.gateway.dispose();
     this.mentionMenu.dispose();
     this.composing = false;
-    this.mentionInput = undefined;
     this.activeId = null;
     this.clearSessionSearch();
     this.clearCatalogSearch();
@@ -414,7 +415,6 @@ export class CommandPaletteState {
     this.sessionSearchRead = undefined;
     this.sessionSearchFailed = false;
     this.sessionSearchPartial = false;
-    this.archivedTranscriptsExcluded = 0;
     this.sessionSearchIndexing = false;
   }
 
@@ -565,12 +565,8 @@ export class CommandPaletteState {
       .then((result) => ({ error: false as const, result }))
       .catch(() => ({ error: true as const, result: null }));
     try {
-      const result = await sessions.list({
-        ...SESSION_SEARCH_SCOPE,
-        source: "command-palette",
-        search,
-        limit: SESSION_SEARCH_LIMIT,
-      });
+      const reads = listCommandPaletteSessions(sessions, search);
+      const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
       }
@@ -582,13 +578,17 @@ export class CommandPaletteState {
       }
       const transcriptResult = transcriptOutcome.result;
       this.sessionSearchPartial = transcriptOutcome.error;
-      this.archivedTranscriptsExcluded = transcriptResult?.archivedTranscriptsExcluded ?? 0;
       this.sessionSearchIndexing = transcriptResult?.indexing === true;
-      this.sessionItems = buildCommandPaletteSessionItems({
-        visibleRows,
-        visibleKeys,
-        transcriptResult,
-        search,
+      const matches = { visibleRows, visibleKeys, transcriptResult, search };
+      this.sessionItems = buildCommandPaletteSessionItems(matches);
+      void reads.archived.then((archived) => {
+        if (isCurrent() && archived?.sessions.length) {
+          this.sessionItems = buildCommandPaletteSessionItems({
+            ...matches,
+            archivedRows: archived.sessions,
+          });
+          this.changed();
+        }
       });
     } catch {
       // Keep search failures visible rather than presenting a successful empty result.
@@ -642,9 +642,12 @@ export class CommandPaletteState {
 
   readProps() {
     const models = this.settledModels;
+    const agentsList = this.context?.agents.state.agentsList;
+    const gateway = this.context?.gateway.snapshot;
     return {
       ...this.props,
       basePath: this.context?.basePath ?? "",
+      mainKey: resolveUiConfiguredMainKey({ agentsList, hello: gateway?.hello }),
       open: this.open,
       query: this.draft.message,
       searchQuery: this.searchQuery,
@@ -691,18 +694,18 @@ export class CommandPaletteState {
         this.activeId = null;
         this.changed();
       },
-      agents: this.context?.agents.state.agentsList?.agents ?? [],
+      agents: agentsList?.agents ?? [],
       agentIdentity: this.context?.agentIdentity,
       defaultAgentId:
         this.context?.agentSelection.state.selectedId ??
-        resolveUiSelectedGlobalAgentId(this.context?.gateway.snapshot ?? {}),
+        resolveUiSelectedGlobalAgentId(gateway ?? {}),
       sessionItems: this.sessionItems,
       remoteSearchOffline:
         !this.gateway.connected && Boolean(normalizeOptionalString(this.searchQuery)),
       modelSearchError:
         this.gateway.connected && this.modelReader.failed ? t("palette.modelSearchFailed") : null,
       primaryModelSearch: models.hasSnapshot && !models.modelSelectionPolicy?.restricted,
-      canAdmin: hasOperatorAdminAccess(this.context?.gateway.snapshot.hello?.auth ?? null),
+      canAdmin: hasOperatorAdminAccess(gateway?.hello?.auth ?? null),
       nativeDeviceSettings: this.context?.nativeDeviceSettings ?? null,
       catalogItems: this.catalogItems,
       modelItems: this.modelItems,
@@ -713,7 +716,6 @@ export class CommandPaletteState {
       sessionSearchFailed: this.sessionSearchFailed,
       sessionSearchPartial: this.sessionSearchPartial,
       sessionSearchIndexing: this.sessionSearchIndexing,
-      archivedTranscriptsExcluded: this.archivedTranscriptsExcluded,
       onToggle: this.togglePalette,
       onQueryChange: (query: string, event: InputEvent) => {
         this.draft.setMessage(

@@ -34,8 +34,53 @@ async function mountSessionsEditor(sessions = createDefaultWorkboardSessionsBoar
   page.fixture.connection.connected = true;
   page.fixture.notify();
   const form = await openBoardEditor(page);
-  return { board, form, page };
+  return { board, form, page, sessions };
 }
+
+it("accepts padded board and column text up to each trimmed limit", async () => {
+  const { board, form, page, sessions } = await mountSessionsEditor();
+  const label = "🌱 Sweet basil seedlings for the lower herb garden in bed 12";
+  const description = "🌱 ".padEnd(394, "x") + "bed 34";
+  const name = "🌱 ".padEnd(114, "x") + "bed 56";
+  const column = expectDefined(form.querySelector('[data-column-id="needs-input"]'), "column");
+
+  function enter(field: HTMLInputElement | HTMLTextAreaElement | null, value: string) {
+    const input = expectDefined(field, "text field");
+    const raw = ` ${value}`;
+    // Programmatic input skips the browser's raw length constraint on a paste.
+    expect.soft(raw.length).toBeLessThanOrEqual(input.maxLength < 0 ? Infinity : input.maxLength);
+    input.value = raw;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  const labelInput = column.querySelector<HTMLInputElement>('input[aria-label="Column label"]');
+  enter(labelInput, `${label}x`);
+  form.requestSubmit();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(form.querySelector('[role="alert"]')?.textContent).toContain("column label");
+  expect(page.request.mock.calls.map(([method]) => method)).not.toContain(
+    "workboard.boards.upsert",
+  );
+
+  enter(form.querySelector<HTMLInputElement>(".workboard-board-draft__name input"), name);
+  enter(labelInput, label);
+  enter(column.querySelector("textarea"), description);
+  form.requestSubmit();
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(page.request).toHaveBeenCalledWith("workboard.boards.upsert", { id: board.id, name });
+  const columns = structuredClone(sessions.columns);
+  const edited = expectDefined(
+    columns.find((entry) => entry.id === "needs-input"),
+    "edited column",
+  );
+  edited.label = label;
+  edited.description = description;
+  expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.update", {
+    boardId: board.id,
+    patch: { columns },
+  });
+});
 
 it.each(["padded label", "fallback round trip"])(
   "preserves a peer column edit when a renamed Sessions board has no effective column changes (%s)",

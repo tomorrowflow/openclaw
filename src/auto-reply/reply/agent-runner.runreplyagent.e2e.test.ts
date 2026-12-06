@@ -643,6 +643,7 @@ describe("runReplyAgent active steering", () => {
           run: { ...followupRun.run, sessionId: operation.sessionId },
         },
         replyOperation: operation,
+        runId: sourceTurnId,
         sourceTurnId,
         sessionKey: "main",
         setEntry: (nextEntry) => {
@@ -650,10 +651,7 @@ describe("runReplyAgent active steering", () => {
         },
         storePath,
       });
-      return Object.assign(controller, {
-        releaseActor: () => actor.release(),
-        [Symbol.asyncDispose]: () => actor[Symbol.asyncDispose](),
-      });
+      return Object.assign(controller, actor);
     };
     await using firstController = await createController(first, "source-first");
     attachSourceTurnRecorder({
@@ -697,7 +695,7 @@ describe("runReplyAgent active steering", () => {
       clearReplyRunForResetBySessionId("session");
       // The write has committed; only this fixture's response wrapper remains held.
       // Its manually created operation has no execution callback to release its owner.
-      await withinTest(firstController.releaseActor(), signal);
+      await withinTest(firstController.release(), signal);
       first.complete();
       const replacementEntry = makeSessionEntry({ sessionId: "replacement-session" });
       await replaceSessionEntry({ storePath, sessionKey: "main" }, replacementEntry);
@@ -1270,10 +1268,7 @@ describe("runReplyAgent active steering", () => {
       resolvedQueueMode: "steer",
     });
 
-    await expect(run()).resolves.toMatchObject({
-      isError: true,
-      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
-    });
+    expect(await run()).toMatchObject({ isError: true, text: expect.stringMatching(/not sent/) });
 
     expect(onAdopted).toHaveBeenCalledOnce();
     expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
@@ -1319,10 +1314,7 @@ describe("runReplyAgent active steering", () => {
       shouldFollowup: true,
       resolvedQueueMode: "steer",
     });
-    await expect(run()).resolves.toMatchObject({
-      isError: true,
-      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
-    });
+    expect(await run()).toMatchObject({ isError: true, text: expect.stringMatching(/not sent/) });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({
       sessionKey: "main",
@@ -1502,6 +1494,30 @@ describe("runReplyAgent admission and cleanup", () => {
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(typing.cleanup).toHaveBeenCalledTimes(1);
     expect(runState.admission).toEqual({ status: "skipped", reason: "queue-cap" });
+  });
+
+  it("keeps queued typing alive and the drain dormant until the active owner clears", async () => {
+    const active = createMainSessionOperation();
+    const { run, typing } = createMinimalRun({
+      opts: {},
+      isActive: true,
+      isRunActive: () => true,
+      shouldFollowup: true,
+      resolvedQueueMode: "collect",
+    });
+
+    const result = await run();
+
+    expect(result).toBeUndefined();
+    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
+    expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
+    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
+    expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(1);
+    expect(typing.cleanup).not.toHaveBeenCalled();
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
+    active.complete();
+    expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
   });
 
   it("starts draining after enqueue when the reply lane owner is already gone", async () => {

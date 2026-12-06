@@ -591,6 +591,37 @@ it.each(["step", "plugin-summary"])(
   },
 );
 
+it.each([{ warnings: undefined }, { warnings: [] }, { warnings: ["ECONNRESET"] }])(
+  "projects current step warnings $warnings over recorded report warnings",
+  async ({ warnings }) => {
+    const recordedRun = makeRecordedRun([
+      { step: "warning:post-plugin-doctor", status: "completed", detail: "EACCES" },
+      { step: "warning:post-plugin-doctor:2", status: "completed", detail: "EPERM" },
+      { step: "warning:managed-service", status: "completed", detail: "ENOENT" },
+    ]);
+    const before = structuredClone(recordedRun);
+    const prepared = await report(
+      {
+        steps: [
+          step("post-plugin-doctor", {
+            exitCode: 0,
+            warnings,
+          }),
+          step("verifying"),
+        ],
+      },
+      { recordedRun },
+    );
+    expect(prepared.body).toContain("- Failed phase: verifying\n");
+    expect(prepared.body).toContain("- ENOENT");
+    for (const stale of ["EACCES", "EPERM"]) {
+      expect(prepared.body.includes(`- ${stale}`)).toBe(warnings === undefined);
+    }
+    expect(prepared.body.includes("- ECONNRESET")).toBe(Boolean(warnings?.length));
+    expect(recordedRun).toEqual(before);
+  },
+);
+
 type ReportCase = {
   name: string;
   result?: Partial<UpdateRunResult>;
@@ -703,8 +734,7 @@ it.each`
   ${"reason"} | ${"🦞".repeat(5)}                                                  | ${"🦞".repeat(5)}
   ${"reason"} | ${"build\ncustom-tool private-customer-text\nlinux/arm64"}         | ${"build\n[redacted-command]\nlinux/arm64"}
   ${"reason"} | ${"build\u2028custom-tool private-customer-text\u2028linux/arm64"} | ${"build\u2028[redacted-command]\u2028linux/arm64"}
-  ${"target"} | ${"version 2026.9.1"}                                              | ${"version 2026.9.1"}
-  ${"target"} | ${"version 2026.9.1+build.abc"}                                    | ${"[redacted-tag]"}
+  ${"target"} | ${"version 2026.9.1-beta.1"}                                       | ${"version 2026.9.1-beta.1"}
   ${"target"} | ${"stable channel"}                                                | ${"stable channel"}
   ${"target"} | ${"extended-stable channel"}                                       | ${"extended-stable channel"}
   ${"target"} | ${"version private-customer-text"}                                 | ${"[redacted-tag]"}
@@ -715,7 +745,7 @@ it.each`
     field === "target" ? { target: value } : {},
   );
   const label = field === "reason" ? "Reason code" : "Update target";
-  expectText(prepared.body, [`- ${label}: ${expected}\n`], ["private-customer-text", "build.abc"]);
+  expectText(prepared.body, [`- ${label}: ${expected}\n`], ["private-customer-text"]);
 });
 
 it("bounds arbitrary arguments across report fields", async () => {
@@ -780,39 +810,30 @@ it.each([
   },
 );
 
-it.each(["direct", "recorded"] as const)(
-  "bounds release identities and %s rollback details",
-  async (source) => {
-    const rollbackOutcome = {
-      status: "failed",
-      reason: "restore failed for jdoe@acme.example on buildbox-acme tenant AcmeBilling",
-    } as const;
-    const prepared = await report(
-      {
-        before: { version: "2026.8.1-acmecorp.internal", sha: "jdoe-laptop" },
-        after: { version: "2026.8.2+buildbox-acme", buildId: "acme-ci-7781" },
-        ...(source === "direct" ? { rollbackOutcome } : {}),
+it("publishes release identities only in the shapes OpenClaw writes", async () => {
+  const prepared = await report(
+    {
+      before: { version: "2026.8.1-acmecorp.internal", sha: "jdoe-laptop" },
+      after: { version: "2026.8.2+buildbox-acme", buildId: "acme-ci-7781" },
+      rollbackOutcome: {
+        status: "failed",
+        reason: "restore failed for jdoe@acme.example on buildbox-acme tenant AcmeBilling",
       },
-      {
-        target: "acme-canary",
-        ...(source === "recorded"
-          ? { recordedRun: makeRecordedRun([], { verification: { rollbackOutcome } }) }
-          : {}),
-      },
-    );
-    expectText(
-      prepared.body,
-      [
-        "Update target: [redacted-tag]",
-        "Before version: [redacted-version]",
-        "Before sha: [redacted-sha]",
-        "After build: [redacted-build]",
-        "Rollback outcome: attempted; failed\n",
-      ],
-      /acme|jdoe|buildbox/iu,
-    );
-  },
-);
+    },
+    { target: "acme-canary" },
+  );
+  expectText(
+    prepared.body,
+    [
+      "Update target: [redacted-tag]",
+      "Before version: [redacted-version]",
+      "Before sha: [redacted-sha]",
+      "After build: [redacted-build]",
+      "Rollback outcome: attempted; failed\n",
+    ],
+    /acme|jdoe|buildbox/iu,
+  );
+});
 
 it("keeps OpenClaw correction releases and Git release tags", async () => {
   const prepared = await report(

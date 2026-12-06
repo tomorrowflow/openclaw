@@ -160,7 +160,8 @@ function rankCalendarEvent(
 ): number {
   const startMs = parseTimestamp(event.start) ?? Number.POSITIVE_INFINITY;
   const endMs = parseTimestamp(event.end) ?? startMs;
-  if (startMs <= nowMs && endMs > nowMs) {
+  const dateOnlyEnd = event.end?.dateTime === undefined && event.end?.date !== undefined;
+  if (startMs <= nowMs && (dateOnlyEnd ? endMs > nowMs : endMs >= nowMs)) {
     return 0;
   }
   if (startMs > nowMs) {

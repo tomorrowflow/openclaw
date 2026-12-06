@@ -20,14 +20,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   // Whole-file opt-in gates: without the flag every case skips, so the file has no pass evidence.
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", ["OPENCLAW_LIVE_AGENTSAPI"]],
   ["extensions/comfy/comfy.live.test.ts", ["COMFY_LIVE_TEST"]],
-  [
-    "extensions/codex/src/app-server/isolated-completion.acceptance.live.test.ts",
-    ["OPENCLAW_LIVE_RESEARCH_ACCEPTANCE"],
-  ],
-  [
-    "extensions/codex/src/app-server/isolated-completion.real-binary.live.test.ts",
-    ["OPENCLAW_LIVE_CODEX_OUTPUT_SCHEMA"],
-  ],
   ["extensions/anthropic/cli-output.compaction.live.test.ts", ["OPENCLAW_LIVE_CLAUDE_COMPACTION"]],
   [
     "extensions/codex/src/app-server/approval-requester.real-binary.live.test.ts",
@@ -115,11 +107,6 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
-]);
-const REQUIRED_NONEMPTY_LIVE_SHARD_FILE_ENVS = new Map([
-  ["extensions/llama-cpp/src/external-server/llama-server.live.test.ts", ["LLAMA_SERVER_LIVE_URL"]],
-  ["extensions/meta/meta.live.test.ts", ["MODEL_API_KEY"]],
-  ["extensions/mistral/mistral.live.test.ts", ["MISTRAL_API_KEY", "ELEVENLABS_API_KEY"]],
 ]);
 const SKIPPED_ASSERTION_STATUSES = new Set(["disabled", "pending", "skipped", "todo"]);
 const QA_RUNTIME_LIVE_TEST = "extensions/qa-lab/src/matrix-channel-driver.lifecycle.live.test.ts";
@@ -633,12 +620,11 @@ function isDisabledOptionalLiveShardFile(
   evidence: FilePassEvidence | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const booleanOptIns = OPTIONAL_LIVE_SHARD_FILE_ENVS.get(file);
-  const nonemptyPrerequisites = REQUIRED_NONEMPTY_LIVE_SHARD_FILE_ENVS.get(file);
-  const enabled = booleanOptIns
-    ? booleanOptIns.some((name) => parsePermissiveBooleanToken(env[name]) === true)
-    : (nonemptyPrerequisites?.every((name) => Boolean(env[name]?.trim())) ?? true);
-  if (enabled) {
+  const requiredEnvNames = OPTIONAL_LIVE_SHARD_FILE_ENVS.get(file);
+  if (
+    !requiredEnvNames ||
+    requiredEnvNames.some((name) => parsePermissiveBooleanToken(env[name]) === true)
+  ) {
     return false;
   }
   const statuses = evidence?.statuses ?? [];
@@ -655,7 +641,10 @@ function countEnabledLivePasses(
   evidence: FilePassEvidence | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  if (isDisabledOptionalLiveShardFile(file, evidence, env)) {
+  if (
+    OPTIONAL_LIVE_SHARD_FILE_ENVS.has(file) &&
+    isDisabledOptionalLiveShardFile(file, evidence, env)
+  ) {
     return 0;
   }
   return Math.max(0, (evidence?.passed ?? 0) - (evidence?.disabledOptInPassed ?? 0));

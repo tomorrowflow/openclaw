@@ -454,12 +454,7 @@ export function buildScheduledExecutionContext(
   let memory: ScheduledResourceScopes["memory"] = { source: "run-session" };
   if (principal.kind === "parent") {
     memory = { source: "parent", parent: principal.parent, owner: authority.owner };
-  } else if (
-    principal.kind === "unbound-parent" &&
-    detached &&
-    facts.parentRow &&
-    !hasTransferredCronOwner(job)
-  ) {
+  } else if (principal.kind === "unbound-parent" && detached && facts.parentRow) {
     // A key-only link reads its conversation's current memory; board, workspace and
     // sandbox stay the run's own. A removed or archived conversation keeps run-session.
     const live = classifyScheduledParent(facts.parentRow);
@@ -472,9 +467,12 @@ export function buildScheduledExecutionContext(
           sessionId: live.sessionId,
           ...(live.lifecycleRevision ? { lifecycleRevision: live.lifecycleRevision } : {}),
         },
-        // Legacy tool ownership is not proof of private-memory custody. Only
-        // the recorded requester's admission can grant owner-private memory.
-        owner: facts.requesterCheck?.owner === true,
+        // A recorded requester is checked for this occurrence; without one the run's
+        // legacy owner bit decides, as it does for the run's tools.
+        owner:
+          resolveScheduledRequester(job).kind === "unknown"
+            ? authority.owner
+            : facts.requesterCheck?.owner === true,
       };
     }
   }

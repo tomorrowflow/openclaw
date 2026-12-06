@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { PROGRESS_STATUS_PREAMBLE_FRESH_MS } from "../../channels/progress-draft-compositor.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
@@ -518,9 +518,8 @@ it("returns options unchanged when the turn's role refuses every utility model",
       defaults: { model: "openai/gpt-main", utilityModel: "openai/gpt-5.5-mini" },
     },
   };
-  const operatorAuthority = createAdmittedRunOperatorAuthority({
+  const operatorAuthority = createTestOperatorAuthority({
     profileId: "narration-guest",
-    assertCurrent() {},
     scopes: ["operator.write"],
     modelPolicy: prepareOperatorModelPolicy({
       cfg,

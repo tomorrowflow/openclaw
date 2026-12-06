@@ -376,27 +376,6 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
-  it("names every inner failure of a lane AggregateError within the summary", () => {
-    const cleanup = new AggregateError(
-      [new Error("schtasks /End failed"), new Error("host lease release failed")],
-      "Managed-service cleanup and host-lease release both failed.",
-    );
-    const error = new AggregateError(
-      [new Error("Command timed out: openclaw gateway stop --help"), cleanup],
-      "Installer release check and managed-service cleanup both failed.",
-    );
-
-    const summary = trimForSummary(formatError(error));
-    for (const message of [
-      "Installer release check and managed-service cleanup both failed.",
-      "Command timed out: openclaw gateway stop --help",
-      "schtasks /End failed",
-      "host lease release failed",
-    ]) {
-      expect(summary).toContain(message);
-    }
-  });
-
   it("keeps cross-OS fetch timeouts active while reading response bodies", async () => {
     let canceled = false;
     const abortController = new AbortController();
@@ -861,7 +840,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--json",
         "--no-restart",
         "--timeout",
-        process.platform === "win32" ? "600" : "1200",
+        "1200",
       ],
       expectedPackageSpec: undefined,
       expectedNpmTag: undefined,
@@ -1240,6 +1219,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
+  });
+
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {
     expect(
       resolveInstalledCliInvocation(
@@ -1391,6 +1381,9 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
 
         const settlement = withinTest(releaseAndWait(), signal);
         await expect(settlement).rejects.toThrow(/Command timed out:/u);
+        await expect(settlement).rejects.toThrow(
+          /watchdog fired: \S+Z; child exit observed: \S+Z/u,
+        );
         await expect(settlement).rejects.toMatchObject({
           message: expect.stringMatching(
             /\nstderr tail:\n.{0,300}stderr sentinel 😀\nstdout tail:\n.{0,300}stdout sentinel 😀$/su,

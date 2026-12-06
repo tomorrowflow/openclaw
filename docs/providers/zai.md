@@ -85,8 +85,8 @@ openclaw plugins install @openclaw/zai-provider
 | ------------------- | --------------------------------------------- | ------------- |
 | `zai-global`        | `https://api.z.ai/api/paas/v4`                | `glm-5.2`     |
 | `zai-cn`            | `https://open.bigmodel.cn/api/paas/v4`        | `glm-5.2`     |
-| `zai-coding-global` | `https://api.z.ai/api/coding/paas/v4`         | `glm-5.3`     |
-| `zai-coding-cn`     | `https://open.bigmodel.cn/api/coding/paas/v4` | `glm-5.3`     |
+| `zai-coding-global` | `https://api.z.ai/api/coding/paas/v4`         | `glm-5.4`     |
+| `zai-coding-cn`     | `https://open.bigmodel.cn/api/coding/paas/v4` | `glm-5.4`     |
 
 Z.AI also publishes the Anthropic-compatible Coding Plan base URL
 `https://api.z.ai/api/anthropic`. OpenClaw's Z.AI choices use the documented
@@ -94,11 +94,13 @@ OpenAI Chat Completions endpoints above; the Anthropic URL is for clients that
 speak Anthropic Messages directly.
 
 `zai-api-key` auto-detects one of these four by checking your key against each
-endpoint's chat-completions API, checking general endpoints (`zai-global`,
-then `zai-cn`) before Coding Plan endpoints (`zai-coding-global`, then
-`zai-coding-cn`), and stopping at the first endpoint that accepts a request.
-Use an explicit `--auth-choice` to force a Coding Plan endpoint if your key
-works on both.
+endpoint's chat-completions API, checking Coding Plan `glm-5.4`
+(`zai-coding-global`, then `zai-coding-cn`) before general endpoints
+(`zai-global`, then `zai-cn`), and falling back to older Coding Plan models
+(`glm-5.1`, then `glm-4.7`) if `glm-5.4` is unavailable. Coding Plan keys can
+also receive `200` on `/api/paas/v4`, whereas Standard API keys receive
+`403`/`1220` for `glm-5.4` and fall through to the general endpoint. Use an
+explicit `--auth-choice` when you want to force a specific endpoint.
 
 ## Rate limits and overloads
 
@@ -166,15 +168,15 @@ openclaw models list --all --provider zai
 
 The manifest-backed catalog includes:
 
-| Model ref           | Notes                                                            |
-| ------------------- | ---------------------------------------------------------------- |
-| `zai/glm-5.4`       | Coding Plan model; text and image input; 1,048,576-token context |
-| `zai/glm-5.3`       | Coding Plan default; 1,048,576-token context                     |
-| `zai/glm-5.3-flash` | Multimodal text and image model; 1,048,576 context               |
-| `zai/glm-5.2`       | General API default; 1M context                                  |
-| `zai/glm-5-turbo`   | OpenClaw-optimized text model; 200K context                      |
-| `zai/glm-5v-turbo`  | Multimodal coding model; 200K context                            |
-| `zai/glm-5.1`       | Deprecated; hidden unless configured; use GLM-5.2                |
+| Model ref           | Notes                                                              |
+| ------------------- | ------------------------------------------------------------------ |
+| `zai/glm-5.4`       | Coding Plan default; text and image input; 1,048,576-token context |
+| `zai/glm-5.3`       | Coding Plan model; 1,048,576-token context                         |
+| `zai/glm-5.3-flash` | Multimodal text and image model; 1,048,576 context                 |
+| `zai/glm-5.2`       | General API default; 1M context                                    |
+| `zai/glm-5-turbo`   | OpenClaw-optimized text model; 200K context                        |
+| `zai/glm-5v-turbo`  | Multimodal coding model; 200K context                              |
+| `zai/glm-5.1`       | Deprecated; hidden unless configured; use GLM-5.2                  |
 
 Z.AI also accepts video and file input for GLM-5.4. OpenClaw sends text and
 images to this model.
@@ -191,9 +193,9 @@ GLM models are available as `zai/<model>` (example: `zai/glm-5.4`).
 </Tip>
 
 <Note>
-Fresh Coding Plan setup defaults to `zai/glm-5.3`; general API setup remains on
+Fresh Coding Plan setup defaults to `zai/glm-5.4`; general API setup remains on
 `zai/glm-5.2`. On Coding Plan endpoints, auto-detection falls back through
-`glm-5.1` and `glm-4.7` when a key or regional endpoint does not expose GLM-5.3
+`glm-5.1` and `glm-4.7` when a key or regional endpoint does not expose GLM-5.4
 directly. Z.AI currently routes Coding Plan requests for GLM-5.2 and GLM-5.1 to
 GLM-5.3. Run
 `openclaw models list --all --provider zai` to see the catalog known to your

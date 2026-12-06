@@ -8,7 +8,6 @@ type ExtensionVitestConfigOptions = {
   fileParallelism?: boolean;
   includeOpenClawRuntimeSetup?: boolean;
   isolate?: boolean;
-  pool?: "forks" | "threads";
 };
 
 export function createExtensionVitestConfig(

@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   client,
   documentView,
@@ -37,32 +37,37 @@ describe("Canvas widget sandbox reload", () => {
     expect(client.request).toHaveBeenCalledOnce();
   });
 
-  it("retires the old prompt port on reload and adopts the replacement port", async () => {
+  it("retires the old prompt port and adopts the reloaded sandbox's port", async () => {
     const { view, frame } = await loaded();
     proxyReady(frame);
     await settle(view);
     const offer = () => {
-      const channel = new MessageChannel();
-      onTestFinished(() => {
-        channel.port1.close();
-        channel.port2.close();
-      });
-      const ready = vi.spyOn(channel.port1, "postMessage");
-      const close = vi.spyOn(channel.port1, "close");
-      message(frame, { type: "openclaw:widget-prompt-offer" }, [channel.port1]);
-      expect(ready).toHaveBeenCalledExactlyOnceWith({ type: "openclaw:widget-prompt-host-ready" });
-      return close;
+      const port = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        close: vi.fn(),
+        start: vi.fn(),
+        postMessage: vi.fn(),
+      };
+      message(frame, { type: "openclaw:widget-prompt-offer" }, [port as unknown as MessagePort]);
+      return port;
     };
-    const close = offer();
+    const first = offer();
+    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "openclaw:widget-prompt-host-ready",
+    });
     message(frame, {
       method: "ui/notifications/sandbox-proxy-ready",
       params: { sandboxUrl: "wrong" },
     });
-    expect(close).not.toHaveBeenCalled();
+    expect(first.close).not.toHaveBeenCalled();
     proxyReady(frame);
     await settle(view);
-    expect(close).toHaveBeenCalledOnce();
-    const replacementClose = offer();
-    expect(replacementClose).not.toHaveBeenCalled();
+    expect(first.close).toHaveBeenCalledOnce();
+    const next = offer();
+    expect(next.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "openclaw:widget-prompt-host-ready",
+    });
+    expect(next.close).not.toHaveBeenCalled();
   });
 });

@@ -328,12 +328,12 @@ async function readPendingApprovals(
   });
 }
 
-async function readJobObservations(
+async function readFailedJobs(
   run: ReleaseRunner,
   repo: string,
   observed: RunObservation,
   deadlineAt?: number,
-): Promise<{ failedJobs: JobObservation[]; dockerOnly: boolean }> {
+): Promise<JobObservation[]> {
   const jobs: unknown[] = [];
   // Matrix children such as ClawHub publish hundreds of jobs; page to the bounded total.
   for (let page = 1; page <= MAX_JOB_PAGES; page++) {
@@ -361,8 +361,7 @@ async function readJobObservations(
       throw new Error(`Job inventory for ${observed.id} exceeds ${MAX_JOB_PAGES * 100} jobs.`);
     }
   }
-  let dockerOnly = false;
-  const failedJobs = jobs.flatMap((job) => {
+  return jobs.flatMap((job) => {
     if (
       !isRecord(job) ||
       !positiveInteger(job.id) ||
@@ -370,13 +369,6 @@ async function readJobObservations(
       typeof job.html_url !== "string"
     ) {
       throw new Error(`Invalid job for ${observed.id}.`);
-    }
-    if (
-      job.name === "record_docker_only_scope" &&
-      job.status === "completed" &&
-      job.conclusion === "success"
-    ) {
-      dockerOnly = true;
     }
     return job.status === "completed" &&
       typeof job.conclusion === "string" &&
@@ -393,7 +385,6 @@ async function readJobObservations(
         ]
       : [];
   });
-  return { failedJobs, dockerOnly };
 }
 
 async function observePublication(
@@ -416,25 +407,16 @@ async function observePublication(
     children.push(runObservation(child, candidateId));
   }
   children.sort((a, b) => Number(a.id) - Number(b.id));
-  const pendingApprovals: ApprovalObservation[] = [];
-  const failedJobs: JobObservation[] = [];
-  let dockerOnly = false;
-  for (const observed of [parent, ...children]) {
-    pendingApprovals.push(...(await readPendingApprovals(run, target.repo, observed, deadlineAt)));
-    const jobs = await readJobObservations(run, target.repo, observed, deadlineAt);
-    failedJobs.push(...jobs.failedJobs);
-    if (observed === parent) {
-      // Only the current parent attempt can attest that it intentionally dispatched no child.
-      dockerOnly = jobs.dockerOnly;
+  if (parent.status === "completed" && parent.conclusion === "success") {
+    if (!children.some((child) => child.workflow === PLUGIN_NPM_WORKFLOW)) {
+      throw new Error("Completed publish parent has no observable plugin npm child.");
     }
   }
-  if (
-    parent.status === "completed" &&
-    parent.conclusion === "success" &&
-    !dockerOnly &&
-    !children.some((child) => child.workflow === PLUGIN_NPM_WORKFLOW)
-  ) {
-    throw new Error("Completed publish parent has no observable plugin npm child.");
+  const pendingApprovals: ApprovalObservation[] = [];
+  const failedJobs: JobObservation[] = [];
+  for (const observed of [parent, ...children]) {
+    pendingApprovals.push(...(await readPendingApprovals(run, target.repo, observed, deadlineAt)));
+    failedJobs.push(...(await readFailedJobs(run, target.repo, observed, deadlineAt)));
   }
   const finalCandidates = await listOwnedChildren(run, target, identity, parent, deadlineAt);
   if (

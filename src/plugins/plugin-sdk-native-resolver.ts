@@ -400,12 +400,7 @@ function installResolver(): void {
       resolve(specifier, context, nextResolve) {
         const aliasTarget = resolveAliasTargetForParentUrl(specifier, context.parentURL);
         const resolved = aliasTarget
-          ? nextResolve(
-              context.conditions.includes("require")
-                ? aliasTarget
-                : pathToFileURL(aliasTarget).href,
-              context,
-            )
+          ? { shortCircuit: true, url: pathToFileURL(aliasTarget).href }
           : nextResolve(specifier, context);
         if (context.conditions.includes("import") && resolved.url.startsWith("file:")) {
           const filename = fileURLToPath(resolved.url);

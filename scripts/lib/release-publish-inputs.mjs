@@ -1,5 +1,4 @@
 import {
-  isPluginSdkApiAcknowledgement,
   selectPluginSdkApiReleaseEvidence,
   validatePluginSdkApiReleaseEvidence,
 } from "../plugin-sdk-api-release-evidence.mjs";
@@ -34,7 +33,7 @@ function selectedPackages(manifest) {
 export function resolveReleasePublishInputs(manifest, overrides = {}) {
   const overrideAcknowledgement = (overrides.pluginSdkApiAcknowledgement ?? "").trim();
   requireValue(
-    overrideAcknowledgement === "" || isPluginSdkApiAcknowledgement(overrideAcknowledgement),
+    overrideAcknowledgement === "" || /^[a-f0-9]{8}$/u.test(overrideAcknowledgement),
     "SDK override",
   );
   const sealed = manifest?.publishInputs;
@@ -112,10 +111,7 @@ export function resolveReleasePublishInputs(manifest, overrides = {}) {
     );
   }
   const acknowledgement = overrideAcknowledgement || sealed.pluginSdkApiAcknowledgement;
-  requireValue(
-    acknowledgement === "" || isPluginSdkApiAcknowledgement(acknowledgement),
-    "SDK override",
-  );
+  requireValue(acknowledgement === "" || /^[a-f0-9]{8}$/u.test(acknowledgement), "SDK override");
   return {
     ...sealed,
     pluginSdkApiAcknowledgement: acknowledgement,

@@ -231,6 +231,13 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
+  /**
+   * Requeues this job's saved notices that are due, retaining their records until a run starts
+   * with them. Settlement waits for cleanup without changing the started run's outcome.
+   */
+  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  rescheduleDeferredSessionEvents?: (jobId: string, fromMs: number, toMs: number) => Promise<void>;
+  discardDeferredSessionEvents?: (jobId: string) => Promise<void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
@@ -247,6 +254,7 @@ export type CronServiceDeps = {
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
+    providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<
     CronRunOutcome &
@@ -268,6 +276,7 @@ export type CronServiceDeps = {
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
+    providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;
     text: string;
@@ -545,8 +554,23 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
   return promise;
 }
 
+/** Cleanup cannot undo a committed disable or removal. */
+export async function discardCommittedJobNotices(state: CronServiceState, jobId: string) {
+  try {
+    await state.deps.discardDeferredSessionEvents?.(jobId);
+  } catch (error) {
+    state.deps.log.warn(
+      { jobId, error: String(error) },
+      "cron: saved deferred notices were not removed",
+    );
+  }
+}
+
 /** Dispatches a cron event without letting subscriber errors escape scheduler work. */
 export function emit(state: CronServiceState, evt: CronEvent, context?: CronEventContext) {
+  if (evt.action === "removed") {
+    void discardCommittedJobNotices(state, evt.jobId);
+  }
   try {
     const publicEvent = evt.job ? { ...evt, job: toPublicCronJob(evt.job) } : evt;
     if (context) {
@@ -627,6 +651,8 @@ export type CronStatusSummary = {
   sqlitePath: string;
   jobs: number;
   nextWakeAtMs: number | null;
+  /** Account-scoped jobs that cannot resolve a creator channel and fail closed until reauthorized. */
+  reauthorizationRequired: number;
 };
 
 export type CronRunResult =

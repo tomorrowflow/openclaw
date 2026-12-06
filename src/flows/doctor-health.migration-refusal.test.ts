@@ -136,7 +136,7 @@ describe("Doctor refused-migration maintenance outcome", () => {
     { fix: true, updating: "1", request: undefined, repair: false, conversion: true },
     { fix: true, updating: "1", request: "1", repair: true, conversion: true },
   ])(
-    "cleans standalone updater runtimes before the stop and gates SQLite repairs before restoration (fix=$fix, update=$updating, request=$request)",
+    "cleans updater runtimes before the stop and gates SQLite repairs before restoration (fix=$fix, update=$updating, request=$request)",
     async ({ fix, updating, request, repair, conversion }) => {
       vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updating);
       vi.stubEnv("OPENCLAW_DOCTOR_SQLITE_NOCOW_REPAIR", request);
@@ -171,15 +171,12 @@ describe("Doctor refused-migration maintenance outcome", () => {
       proceed.resolve();
       await work;
       expect(events).toEqual([
-        ...(fix && !updating ? ["cleanup"] : []),
+        ...(fix ? ["cleanup"] : []),
         "checks completed",
         ...(repair ? ["repair"] : []),
         ...(conversion ? ["conversion"] : []),
         "restoration",
       ]);
-      expect(retainedRuntime.cleanupRetainedUpdateRuntimesBeforeMaintenance).toHaveBeenCalledTimes(
-        Number(fix && !updating),
-      );
       expect(maintenance.enableSqliteReclamation).toHaveBeenCalledTimes(Number(conversion));
       expect(maintenance.repairSqliteNoCow.mock.calls).toEqual(
         repair ? [[["/synthetic/store.sqlite"]]] : [],

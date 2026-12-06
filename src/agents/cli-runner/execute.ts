@@ -14,13 +14,14 @@ import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { CLAUDE_NODE_CLEAR_ENV } from "../../node-host/invoke-agent-cli-claude-params.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
+import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
 import {
   fingerprintCliRuntimeArtifact,
   resolveCliRuntimeOwnerFingerprint,
 } from "../cli-auth-epoch.js";
 import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
-import type { CliOutput } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -43,7 +44,6 @@ import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { resolveCliChildEnv } from "./execution-env.js";
-import { createCliRunCurrentAssertion } from "./execution-target.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
 import {
   buildCliArgs,
@@ -57,6 +57,7 @@ import {
 } from "./helpers.js";
 import { cliBackendLog, CLI_BACKEND_LOG_OUTPUT_ENV } from "./log.js";
 import { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import {
   recallNativeSessionSystemPrompt,
   rememberNativeSessionSystemPrompt,
@@ -80,7 +81,7 @@ function exactToolAvailabilityError(params: {
   });
 }
 
-type ExecutePreparedCliRunOptions = {
+type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
@@ -93,23 +94,8 @@ export async function executePreparedCliRun(
   cliSessionIdToUse?: string,
   options?: ExecutePreparedCliRunOptions,
 ): Promise<CliOutput> {
-  // A writer that replays history may put saved history in this prompt: a fresh recovery
-  // prompt, or durable reference context and interrupted inputs on a resumed turn.
-  const carriesSavedHistory = inputContext.cliHistoryWriter?.replaysHistory === true;
-  // Reuse the writer's run authority; each transport checks private history
-  // separately at its disclosure boundary.
-  const context = inputContext.cliHistoryWriter
-    ? {
-        ...inputContext,
-        params: {
-          ...inputContext.params,
-          assertCurrent: inputContext.cliHistoryWriter.assertCurrent,
-        },
-      }
-    : inputContext;
+  const context = inputContext;
   const params = context.params;
-  const assertCurrent = createCliRunCurrentAssertion(params);
-  assertCurrent();
   const backend = context.preparedBackend.backend;
   const executionTarget = context.executionTarget;
   const localProcessEnv = installationTargetEnv(getInstallationTarget());
@@ -145,11 +131,14 @@ export async function executePreparedCliRun(
   const attemptPrompt = cliSessionIdToUse
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
-  // Recovery reuses preparation. Only the same native resume receives this handoff.
+  // Recovery reuses preparation. A timeout fork must not receive a handoff for a plain resume.
   const resumeContext =
     useResume &&
     cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession) &&
-    !params.forkCliSessionOnResume
+    (params.forkCliSessionOnResume
+      ? params.cliSessionBinding?.forkNextResume &&
+        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
+      : !params.cliSessionBinding?.forkNextResume)
       ? context.resumeContext
       : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
@@ -169,7 +158,7 @@ export async function executePreparedCliRun(
     params.controlOperation !== undefined
       ? basePrompt
       : applyPluginTextReplacements(basePrompt, context.backendResolved.textTransforms?.input);
-  const promptContext =
+  let promptContext: PreparedCliRunContext["promptContext"] =
     privatePrependContext || context.promptContext?.appendContext
       ? {
           ...(privatePrependContext
@@ -190,6 +179,14 @@ export async function executePreparedCliRun(
             : {}),
         }
       : undefined;
+  // Last text a plugin can screen before the CLI owns it; image paths stay host-owned.
+  if (context.beforeModelRequest) {
+    const request = await context.beforeModelRequest(
+      toCliModelRequestPayload(prompt, promptContext),
+    );
+    prompt = request.prompt;
+    promptContext = readCliPromptContext(request);
+  }
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||
@@ -310,9 +307,7 @@ export async function executePreparedCliRun(
     }
   };
   const executeAttempt = async (): Promise<CliOutput> => {
-    assertCurrent();
     await context.preparedBackend.beforeExecution?.();
-    assertCurrent();
     if (!nodePlacement && !usePluginOwnedExecution && shouldSendSystemPrompt) {
       systemPromptFile = await writeCliSystemPromptFile({
         backend,
@@ -388,8 +383,6 @@ export async function executePreparedCliRun(
       const nodeClearEnv = [
         ...new Set([...(selectedClaudeClearEnv ?? []), ...nodeRuntimeClearEnv]),
       ].filter((key) => CLAUDE_NODE_CLEAR_ENV.has(key));
-      // The history writer's native owner must be the one this final environment selects.
-      context.cliHistoryWriter?.bindExecutionEnv(env, carriesSavedHistory);
 
       let executionCommand = backend.command;
       let executionArgv0: string | undefined;
@@ -476,7 +469,6 @@ export async function executePreparedCliRun(
       }
       // Process supervision can add a scope wait after the CLI queue and backend setup.
       const resolveExecutionArgs = () => {
-        assertCurrent();
         const resolvedExecutionArgs = context.backendResolved.resolveExecutionArgs?.({
           config: params.config,
           agentId: params.agentId,
@@ -555,7 +547,6 @@ export async function executePreparedCliRun(
       }
       runOutput = await executeCliProcess({
         context,
-        assertCurrent,
         backend,
         events,
         toolTracking,
@@ -588,8 +579,6 @@ export async function executePreparedCliRun(
     } catch (error) {
       recordRunError(error);
     } finally {
-      // Attest a token the CLI rotated during the run before any of its rows commit.
-      await context.cliHistoryWriter?.settleNativeLogin();
       await toolTracking.finishDeliveryTracking({
         useManagedClaudeLiveSession,
         recordRunError,
@@ -636,7 +625,15 @@ export async function executePreparedCliRun(
       `cli:${queueKey}`,
       () => {
         const runQueuedAttempt = async () => {
-          assertCurrent();
+          params.assertCurrent?.();
+          const assertAdmitted = resolveAdmittedRunActiveAssertion(
+            params.admittedRunContext,
+            params.abortSignal,
+          );
+          if (!assertAdmitted) {
+            throw new Error("CLI run admission is closed");
+          }
+          assertAdmitted();
           if (params.lifecycleGeneration) {
             assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
           }

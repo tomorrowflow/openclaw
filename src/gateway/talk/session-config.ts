@@ -14,6 +14,10 @@ import {
 import type { RealtimeTranscriptionProviderConfig } from "../../realtime-transcription/provider-types.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME } from "../../talk/agent-run-control-shared.js";
+import {
+  resolveRealtimeVoiceProviderBrain,
+  type InternalRealtimeVoiceProviderCapabilities,
+} from "../../talk/provider-internal.js";
 import { listRealtimeVoiceProviders } from "../../talk/provider-registry.js";
 import {
   getVoiceProviderConfig,
@@ -189,6 +193,7 @@ export async function buildTalkTranscriptionConfig(
   requestedProvider?: string,
   requestedModel?: string,
   agentId?: string,
+  fileTranscription?: ReturnType<typeof resolveTalkFileTranscriptionConfig>,
 ) {
   const streamingConfig = getVoiceCallStreamingConfig(config);
   const provider = normalizeOptionalString(requestedProvider) ?? streamingConfig.provider;
@@ -206,7 +211,7 @@ export async function buildTalkTranscriptionConfig(
     !voiceModelDefault &&
     !normalizeOptionalString(requestedModel) &&
     Object.keys(providerConfigs).length === 0
-      ? await resolveTalkFileTranscriptionConfig(config, agentId)
+      ? await (fileTranscription ?? resolveTalkFileTranscriptionConfig(config, agentId))
       : undefined;
   // A voice-note model nobody can run must not take Talk from a streaming
   // provider that can; it keeps the path only to report what is missing.
@@ -225,6 +230,17 @@ export async function buildTalkTranscriptionConfig(
     providers: providerConfigs,
     model: voiceModelDefault?.model,
     file,
+    // The path chosen above, reported by talk.catalog so clients need not
+    // re-derive this precedence from config. `streaming-auto`: nothing names a
+    // provider, so the runtime picks the first realtime provider with a key,
+    // whether or not the Voice Call config holds options for some of them.
+    source: file
+      ? ("media-understanding" as const)
+      : !provider && voiceModelDefault
+        ? ("voice-model" as const)
+        : provider
+          ? ("streaming" as const)
+          : ("streaming-auto" as const),
   };
 }
 
@@ -351,6 +367,21 @@ function pickRealtimeVoiceLaunchOptions(
   return options;
 }
 
+/** Select control from the effective model, never from the client's requested brain. */
+export function resolveTalkRealtimeControl(
+  capabilities: InternalRealtimeVoiceProviderCapabilities | undefined,
+  surface: "browser-session" | "gateway-relay",
+) {
+  const brain = resolveRealtimeVoiceProviderBrain(capabilities, surface);
+  const controlSource =
+    brain === "none"
+      ? "none"
+      : capabilities?.handlesAgentConsult === true
+        ? "delegation"
+        : "transcript";
+  return { brain, controlSource } as const;
+}
+
 export function resolveTalkClientLaunchError({
   mode,
   brain,
@@ -372,10 +403,10 @@ export function resolveTalkClientLaunchError({
       message: `talk.client.create only supports mode="realtime"; use talk.catalog for ${mode} provider discovery`,
     };
   }
-  if (brain !== "agent-consult") {
+  if (brain !== "agent-consult" && brain !== "none") {
     return {
       code: ErrorCodes.INVALID_REQUEST,
-      message: `talk.client.create only supports brain="agent-consult"`,
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     };
   }
   if (wantsGatewayControl && wantsCameraFrames) {

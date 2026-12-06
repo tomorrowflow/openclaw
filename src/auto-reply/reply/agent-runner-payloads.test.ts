@@ -625,7 +625,7 @@ describe("buildReplyPayloads media filter integration", () => {
       originatingChannel: "telegram",
       originatingTo: "268300329",
       accountId: "personal",
-      messagingToolSentTexts: ["hello world!"],
+      messagingToolSentTexts: ["different message"],
       messagingToolSentTargets: [
         {
           tool: "telegram",

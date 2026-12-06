@@ -48,13 +48,13 @@ test("a running cron service can call an MCP server added after startup", async 
           script: "await MCP.healthy.probe({}); return { fire: false, state: 'called' };",
         },
       });
-      await cron.run(job.id, "force", { evaluateTrigger: true });
+      await cron.run(job.id, "force");
       expect((await cron.readJob(job.id))?.state).toMatchObject({ triggerState: "called" });
     } finally {
       try {
         await cron.stopAndDrain?.();
       } finally {
-        // Join MCP retirement before the fixture removes its scheduler and state.
+        // A trigger can finish after its cleanup grace but before MCP retirement.
         await disposeAllSessionMcpRuntimes();
       }
     }

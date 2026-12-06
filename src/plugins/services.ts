@@ -11,10 +11,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createPluginServiceGatewayEvents } from "./gateway-events.js";
 import { withPluginHttpRouteRegistry } from "./http-registry.js";
+import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import {
   getPluginInstance,
   pluginInvocationContext,
-  runOutsidePluginInvocationScope,
   runPluginCleanup,
 } from "./plugin-instance-scope.js";
 import { withPluginRetentionOwner } from "./plugin-retention-diagnostics.js";
@@ -614,19 +614,20 @@ async function startPreparedPluginServices({
               withPluginServiceScheduler(scheduling.scheduler, () => service.start(serviceContext)),
             );
           // Reload may originate in an RPC or tool; background work captures
-          // service-owned Gateway/worker context, not the caller's authority, generation,
-          // or finite invocation custody. Registry preparation still admits service registration.
+          // service-owned Gateway/worker context, never that caller's authority or generation.
           await runOutsideOperatorToolGatewayAuthority(() =>
             runOutsidePluginRuntimeGenerationScope(() =>
-              runOutsidePluginInvocationScope(() =>
-                runServiceStart(async () =>
-                  withPluginHttpRouteRegistry(
-                    registry,
-                    () =>
-                      ownedService.startupConsumer
-                        ? ownedService.startupConsumer.run(start)
-                        : start(),
-                    lease,
+              pluginInvocationContext.exit(() =>
+                pluginInstanceInvocation.exit(() =>
+                  runServiceStart(async () =>
+                    withPluginHttpRouteRegistry(
+                      registry,
+                      () =>
+                        ownedService.startupConsumer
+                          ? ownedService.startupConsumer.run(start)
+                          : start(),
+                      lease,
+                    ),
                   ),
                 ),
               ),

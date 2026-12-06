@@ -562,7 +562,7 @@ async function migrateWithExclusiveStateOwnership(params: {
       warnings: [
         `${result.message}${restoreError ? ` Claim restore failed: ${restoreError}` : ""}`,
       ],
-      // Canonical policy stays in force only once the conflicting bytes are safely retained.
+      // Canonical policy remains authoritative only once the legacy file is safely retained.
       ...(!restoreError && result.decision === "canonical-preserved"
         ? { warningDisposition: "recoverable" as const }
         : {}),
@@ -623,6 +623,7 @@ export async function migrateLegacyExecApprovals(params: {
     retryGuidance: `Stop the Gateway and node hosts holding ${params.stateDir}.`,
     run: async (env) => {
       const stateRoot = await root(params.stateDir, {
+        allowDrvfsRenameRecovery: true,
         hardlinks: "reject",
         maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
         symlinks: "reject",

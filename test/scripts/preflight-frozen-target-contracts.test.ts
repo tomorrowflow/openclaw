@@ -173,7 +173,7 @@ describe("update-channel refusal contract", () => {
       tag: "main",
       condition: 'explicitTag === "main"',
       helper: "",
-      ownerReport: undefined,
+      ownerReport: "",
       packageMode: "switch",
     },
     {
@@ -193,7 +193,7 @@ describe("update-channel refusal contract", () => {
         [target]: 'const unsupported = updateInstallKind === "package" && ' + condition + ";",
         [global]: helper,
         [gitRoute]: route,
-        ...(ownerReport ? { [report]: ownerReport } : {}),
+        [report]: ownerReport,
       });
       // Selection follows committed source, not a dirty working-tree replacement.
       writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");
@@ -216,7 +216,7 @@ describe("update-channel refusal contract", () => {
       });
       expect(record.docker.omitted).toEqual([]);
       expect(record.sources.selected.map((entry: { path: string }) => entry.path)).toEqual(
-        expect.arrayContaining([target, global, gitRoute, ...(ownerReport ? [report] : [])]),
+        expect.arrayContaining([target, global, gitRoute, report]),
       );
     },
   );
@@ -226,6 +226,7 @@ describe("update-channel refusal contract", () => {
       [target]: "unknownContract();",
       [global]: "",
       [gitRoute]: "",
+      [report]: "",
     });
     expectRejected(
       f.run(

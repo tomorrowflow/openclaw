@@ -1,11 +1,9 @@
 import type { TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
-import type { SessionEntry } from "../config/sessions/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
-import type { AgentHistoryActivity } from "../infra/agent-activity-events.js";
 import {
   normalizeAgentId,
   normalizeMainKey,
@@ -28,7 +26,11 @@ import {
   matchesTuiSessionSelection,
   readTuiSessionUserMessage,
 } from "./tui-session-events.js";
-import { readTuiSessionHistory } from "./tui-session-history.js";
+import {
+  readTuiSessionHistory,
+  resolveTuiHistoryLoadResult,
+  type TuiHistoryRecord,
+} from "./tui-session-history.js";
 import {
   copyDefinedSessionInfo,
   sessionInfoUiEquals,
@@ -41,6 +43,7 @@ import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
 } from "./tui-session-projection.js";
+import { describeTuiStop, sendTuiStop, TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
 import * as submit from "./tui-submit-state.js";
 import { renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
@@ -416,7 +419,19 @@ export function createSessionActions(context: SessionActionContext) {
     return true;
   };
 
-  const loadHistory = async (): Promise<TuiHistoryLoadResult> => {
+  const dropPendingRun = (runId: string) => {
+    reduceTuiSessionProjection(state, {
+      type: "sendFailed",
+      runId,
+      scope: readTuiSessionProjectionScope(state),
+    });
+    chatLog.dropPendingUser(runId);
+  };
+
+  const loadHistory = async ({
+    preserveBtw = false,
+  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     // History rebuilds mutate shared UI state after multiple awaits. Only the
     // latest request may render, or a slow reload can replace a newer selection.
     const generation = ++historyLoadGeneration;
@@ -433,27 +448,13 @@ export function createSessionActions(context: SessionActionContext) {
         agentId: selection.agentId,
         homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
         limit: opts.historyLimit ?? 200,
+        pendingRunId: state.pendingSubmit?.runId,
         isCurrent: isCurrentLoad,
       });
       if (!read || !isCurrentLoad()) {
         return { loaded: false };
       }
-      const record = read.history as {
-        messages?: unknown[];
-        activity?: AgentHistoryActivity[];
-        sessionId?: string;
-        sessionInfo?: SessionInfoEntry &
-          Partial<Pick<SessionEntry, "abortedLastRun" | "lastRunError" | "status">> & {
-            activeRunIds?: unknown;
-          };
-        defaults?: SessionInfoDefaults;
-        thinkingLevel?: string;
-        fastMode?: FastMode;
-        verboseLevel?: string;
-        traceLevel?: string;
-        inFlightRun?: { runId?: unknown; text?: unknown };
-        runtimePluginsPrewarm?: { status?: string; error?: string };
-      };
+      const record = read.history as TuiHistoryRecord;
       const sessionInfo = record.sessionInfo;
       const historyKey = sessionInfo?.key ?? read.legacyHistoryKey;
       if (adoptSessionKey(historyKey)) {
@@ -487,6 +488,15 @@ export function createSessionActions(context: SessionActionContext) {
           return { loaded: false };
         }
       }
+      for (const receipt of record.inputReceipts ?? []) {
+        if (
+          receipt.state === "pending" &&
+          receipt.cancelled &&
+          submit.clearPendingSubmit(state, receipt.runId)
+        ) {
+          dropPendingRun(receipt.runId);
+        }
+      }
       const pendingRunIds = new Set(
         getTuiSessionProjection(state).entries.flatMap((entry) =>
           entry.pending && entry.pendingRunId ? [entry.pendingRunId] : [],
@@ -504,6 +514,7 @@ export function createSessionActions(context: SessionActionContext) {
               (state.sessionInfo.verboseLevel ?? "off") !== "off"),
         },
       });
+      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
       btw.clear();
       chatLog.addSystem(`session ${state.currentSessionKey}`);
@@ -579,27 +590,10 @@ export function createSessionActions(context: SessionActionContext) {
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
         );
       }
+      restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
       tui.requestRender(true);
-      const status = sessionInfo?.status;
-      const runOutcome = inFlightRunId
-        ? ({ state: "active", runId: inFlightRunId } as const)
-        : status === "failed" || status === "timeout"
-          ? ({
-              state: "failed",
-              errorMessage: sessionInfo?.lastRunError ?? `session run ${status}`,
-            } as const)
-          : status === "killed" || sessionInfo?.abortedLastRun === true
-            ? ({ state: "interrupted" } as const)
-            : ({ state: "completed" } as const);
-      const activeRunIds = sessionInfo?.activeRunIds;
-      return {
-        loaded: true,
-        runOutcome,
-        ...(Array.isArray(activeRunIds) && activeRunIds.every((id) => typeof id === "string")
-          ? { activeRunIds }
-          : {}),
-      };
+      return resolveTuiHistoryLoadResult(sessionInfo, inFlightRunId);
     } catch (err) {
       if (isCurrentLoad() && !isAbortError(err)) {
         chatLog.addSystem(`history failed: ${formatTuiErrorMessage(err)}`);
@@ -617,7 +611,7 @@ export function createSessionActions(context: SessionActionContext) {
     }
   };
 
-  const abortActive = async (params?: { preferActive?: boolean }) => {
+  const abortActive = async (params?: { wholeSession?: boolean }) => {
     const admission = submit.resolveTuiSessionActionAdmission(state);
     if (admission.status === "blocked") {
       chatLog.addSystem(submit.tuiSessionActionBlockedMessage(admission, opts.local === true));
@@ -627,7 +621,7 @@ export function createSessionActions(context: SessionActionContext) {
     if (
       opts.local === true &&
       state.activityStatus === "finishing context" &&
-      !params?.preferActive &&
+      !params?.wholeSession &&
       !submit.getPendingSubmitAcceptedRunId(state)
     ) {
       chatLog.addSystem("agent is finishing context; wait for it to finish before aborting");
@@ -638,14 +632,6 @@ export function createSessionActions(context: SessionActionContext) {
     const pendingRunId = submit.getPendingSubmitAcceptedRunId(state);
     const pendingSubmissionId = state.pendingSubmit?.runId;
     const activeRunId = state.activeChatRunId;
-    const dropPendingRun = (runId: string) => {
-      reduceTuiSessionProjection(state, {
-        type: "sendFailed",
-        runId,
-        scope: readTuiSessionProjectionScope(state),
-      });
-      chatLog.dropPendingUser(runId);
-    };
     try {
       // Session-scoped abort is the only reliable TUI stop contract: queued
       // chat.send calls can terminalize before the queue drains, so their run
@@ -654,7 +640,7 @@ export function createSessionActions(context: SessionActionContext) {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
       };
-      const result = await client.abortChat(target);
+      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
       const history = result.aborted
         ? undefined
         : await client.loadHistory({ ...target, limit: 1 });
@@ -663,9 +649,10 @@ export function createSessionActions(context: SessionActionContext) {
         return;
       }
       if (!result.aborted && sessionInfo?.hasActiveRun !== false) {
-        chatLog.addSystem("run is still active; waiting for completion", {
-          coalesceConsecutive: true,
-        });
+        chatLog.addSystem(
+          result.turnOnly ? TUI_TURN_ONLY_STOP : "run is still active; waiting for completion",
+          { coalesceConsecutive: true },
+        );
         tui.requestRender();
         return;
       }
@@ -715,6 +702,10 @@ export function createSessionActions(context: SessionActionContext) {
         (result.aborted || (!state.activeChatRunId && !submit.hasPendingSubmit(state)))
       ) {
         setActivityStatus(result.aborted ? "aborted" : "idle");
+      }
+      const note = await describeTuiStop(client, target, result, { ...params, local: opts.local });
+      if (note && isCurrentAbort()) {
+        chatLog.addSystem(note);
       }
     } catch (err) {
       if (!isCurrentAbort()) {

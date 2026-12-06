@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { isCompactionSummaryRequest } from "../../../test/helpers/compaction-summary-request.js";
@@ -44,8 +45,8 @@ it.each([false, true])(
       let summariesBeforeAnswer = 0;
       let largestPrompt = 0;
       let publishedBeforeSummary = 0;
-      let rateLimitedRequestIndex = -1;
-      const requests: Array<{ body: string; input: unknown[] }> = [];
+      let rateLimitedAfterSummary = false;
+      const requests: Array<{ body: string; input: unknown[]; tokens: number }> = [];
       const contextWindow = midTurn ? 1_000_000 : 32_768;
       const reportPath = path.join(state.workspaceDir, "report.txt");
       await writeFile(reportPath, "Project evidence row.\n".repeat(1_800));
@@ -86,7 +87,7 @@ it.each([false, true])(
             );
             return;
           }
-          requests.push({ body, input: wire.input });
+          requests.push({ body, input: wire.input, tokens });
           if (isCompactionSummaryRequest(body)) {
             summaryRequests += 1;
             if (midTurn) {
@@ -101,8 +102,8 @@ it.each([false, true])(
             response.end(JSON.stringify({ error: { message: "upstream request timed out" } }));
             return;
           }
-          if (midTurn && summaryRequests > 0 && rateLimitedRequestIndex === -1) {
-            rateLimitedRequestIndex = requests.length - 1;
+          if (midTurn && summaryRequests > 0 && !rateLimitedAfterSummary) {
+            rateLimitedAfterSummary = true;
             response.writeHead(429, { "content-type": "application/json", "retry-after-ms": "10" });
             response.end(
               JSON.stringify({
@@ -263,15 +264,26 @@ it.each([false, true])(
 
         const turnOneResult = await turn("First question after the long history.", "turn-1");
         if (midTurn) {
+          // #204111: the warm summary request is the previous request plus one instruction.
           const summaryIndex = requests.findIndex((request) =>
             isCompactionSummaryRequest(request.body),
           );
-          expect(summaryIndex).toBeGreaterThan(0);
-          expect(rateLimitedRequestIndex).toBeGreaterThan(summaryIndex);
-          // A split turn can send separate cold summaries for history and the turn prefix.
-          // Compare the actual 429 request with its immediate retry, not offsets from a summary.
-          const limited = requests[rateLimitedRequestIndex]!;
-          const retry = requests[rateLimitedRequestIndex + 1]!;
+          const [previous, summary] = [requests[summaryIndex - 1]!, requests[summaryIndex]!];
+          const previousItems = JSON.stringify(previous.input).slice(0, -1);
+          expect(JSON.stringify(summary.input).startsWith(previousItems)).toBe(true);
+          const added = summary.input.slice(previous.input.length) as Array<
+            Record<string, unknown>
+          >;
+          expect(added.map((item) => item.type ?? item.role)).toEqual([
+            "function_call",
+            "function_call_output",
+            "message",
+          ]);
+          expect(added.at(-1)).toMatchObject({ role: "user" });
+          // The retry after compaction resends the keyed turn once, with no hidden prompt.
+          // The first one is rate limited; the second retry after the same compaction
+          // sends the identical request.
+          const [limited, retry] = [requests[summaryIndex + 1]!, requests[summaryIndex + 2]!];
           expect(JSON.stringify(retry.input)).toBe(JSON.stringify(limited.input));
           const userTurns = (retry.input as Array<Record<string, unknown>>).filter((item) =>
             JSON.stringify(item.content ?? "").includes(
@@ -321,7 +333,27 @@ it.each([false, true])(
         expect(summaryRequests).toBe(summariesAfterFirstTurn);
         expect(loadSessionEntry(scope)?.compactionCount).toBe(1);
         if (midTurn) {
-          expect(largestPrompt).toBeLessThan(800_000);
+          // The warm summary request is the request that crossed the shared trigger plus one
+          // instruction: it exceeds the trigger by at most one tool round and that instruction.
+          const trigger = resolveCompactionThreshold({
+            contextWindowTokens: contextWindow,
+            reserveTokensFloor: 0,
+          });
+          const summaryAt = requests.findIndex((request) =>
+            isCompactionSummaryRequest(request.body),
+          );
+          const beforeSummary = requests.slice(0, summaryAt);
+          const toolRound = Math.max(
+            ...beforeSummary
+              .slice(1)
+              .map((request, index) => request.tokens - beforeSummary[index]!.tokens),
+          );
+          const instruction = Math.ceil(
+            JSON.stringify(requests[summaryAt]!.input.at(-1)).length / 4,
+          );
+          expect(largestPrompt).toBeLessThan(
+            Math.min(contextWindow, trigger + toolRound + instruction),
+          );
         }
       } finally {
         await waitForSessionMaintenance(sessionKey);

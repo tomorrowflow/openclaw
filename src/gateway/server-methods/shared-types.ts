@@ -476,6 +476,8 @@ export type GatewayRequestContext = GatewayKernelContext &
 
 /** Full dispatch context for raw request frames before params are normalized. */
 export type GatewayRequestOptions = {
+  /** Host-captured physical target, never accepted from a request frame. */
+  expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   /** Transport can forward trusted worker JSON without materializing it. */
   acceptsSerializedJson?: boolean;
   /** Transport can reuse worker-produced raw deflate with the default 15-bit window. */
@@ -504,6 +506,11 @@ export type GatewayRequestOptions = {
 
 /** Commit-time guard captured by the pre-dispatch session participation check. */
 export type SessionMutationAuthorization = {
+  /** Reuse the exact retained target's membership at synchronous mutation fences. */
+  readTargetSharing?: (target: {
+    sessionKey: string;
+    agentId?: string;
+  }) => import("../session-sharing-read.js").PreparedMutationSharing;
   /** Release the request's retained sharing facts after its final effect. */
   release?: () => void;
   /** Retain these facts until a detached effect settles, independently of the request. */

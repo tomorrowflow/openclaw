@@ -26,7 +26,6 @@ import {
   createTranscriptLibraryStoreFixture,
   transcriptLibrarySession as session,
 } from "./library.store.test-support.js";
-import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./provider-types.js";
 import { readTranscriptLibraryStatus } from "./status.js";
 import { deriveMeetingTranscriptSummaryColumns } from "./store-columns.js";
 import { cursorScope, encodeCursor } from "./store-read.js";
@@ -34,6 +33,7 @@ import { readTranscriptSessionMatches } from "./store-sqlite-read.js";
 import { meetingTranscriptDb } from "./store-sqlite.js";
 import { transcriptSessionSelector } from "./store.js";
 import { summarizeTranscripts } from "./summary.js";
+import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -720,10 +720,7 @@ describe("transcript library SQLite query budgets", () => {
       for (const target of [first, later, collision]) {
         await store.writeSession(target);
       }
-      await store.appendUtteranceForSession(later, {
-        text: "Summarize this speech",
-        metadata: { private: "x".repeat(1024 * 1024) },
-      });
+      await store.appendUtteranceForSession(later, { text: "Summarize this speech" });
       const db = database();
       seedExportBookkeeping(db);
       const malformedSummaryColumns = deriveMeetingTranscriptSummaryColumns("{malformed");
@@ -755,7 +752,7 @@ describe("transcript library SQLite query budgets", () => {
         expect(await store.readSummarySnapshot(later, 20)).toMatchObject({
           nextSequence: 1,
           summaryRevision: "",
-          turns: [{ text: "Summarize this speech" }],
+          utterances: [{ text: "Summarize this speech" }],
         });
         expect(reads.some((read) => read.rows > 0)).toBe(true);
       }

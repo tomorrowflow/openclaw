@@ -219,7 +219,7 @@ describe("buildScheduledExecutionContext principals", () => {
           sessionId: "parent-session",
           lifecycleRevision: "rev-2",
         },
-        owner: false,
+        owner: true,
       },
       boardSessionKey: RUN_KEY,
       workspace: { source: "run-session" },
@@ -238,7 +238,6 @@ describe("buildScheduledExecutionContext principals", () => {
     ["its conversation is archived", {}, { ...LIVE_ROW, archived: true }],
     ["its conversation is removed", {}, { missing: true }],
     ["it runs inside a session", { sessionTarget: `session:${PARENT_KEY}` }, LIVE_ROW],
-    ["its human owner has been transferred", { ownerProfileId: "other-profile" }, LIVE_ROW],
   ])("keeps a key-only job's run-session memory when %s", (_, overrides, parentRow) => {
     const context = ready(job({ owner: KEY_OWNER, ...overrides }), facts({ parentRow }));
     expect(context.resources.memory).toEqual({ source: "run-session" });

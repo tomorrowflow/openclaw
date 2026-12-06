@@ -17,7 +17,7 @@ import {
 import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
-import type { GatewayRequestContext, RespondFn } from "./types.js";
+import type { RespondFn } from "./types.js";
 
 const configWriteMocks = vi.hoisted(() => ({
   commitGatewayConfigWrite: vi.fn(),
@@ -262,6 +262,22 @@ it.each([
     expectSuccess(respond, expect.objectContaining({ changedPaths: expectedPaths }));
   },
 );
+
+it("reports the saved revision and path when config.patch adds an empty section", async () => {
+  const { respond } = await invokeConfigPatch({
+    raw: { approvals: {} },
+    baseHash: "base-hash",
+  });
+  expect(storedConfig.approvals).toEqual({});
+  expect(configWriteMocks.commitGatewayConfigWrite).toHaveBeenCalledWith(
+    expect.objectContaining({ awaitRuntimeApplication: true }),
+  );
+  expectSuccess(
+    respond,
+    expect.objectContaining({ hash: "next-hash-1", changedPaths: ["approvals"] }),
+  );
+});
+
 it.each([
   { method: "config.patch", outcome: "applied-restart-required" },
   { method: "config.apply", outcome: "restart-pending" },
@@ -577,19 +593,19 @@ const billingWarning = "Billing route changed for agents.defaults.subagents.mode
 // Commits through the real billing-aware reply so each handler branch shows what it sends.
 const mockBillingCommit = (extra: Record<string, unknown> = {}) =>
   configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
-    async ({ respond, context }: { respond?: RespondFn; context?: GatewayRequestContext }) => ({
+    async ({ respond }: { respond?: RespondFn }) => ({
       path: "/tmp/openclaw.json",
       config: { hooks: { enabled: true } },
       hash: "billing-hash",
       billingRouteWarnings: [billingWarning],
       queueFollowUp: vi.fn(),
-      reply: replyWithBillingRouteWarnings(respond, [billingWarning], context),
+      reply: replyWithBillingRouteWarnings(respond, [billingWarning]),
       ...extra,
     }),
   );
 
 it.each(["config.set", "config.apply", "config.patch"] as const)(
-  "%s returns and logs billing-route warnings with its success response",
+  "%s returns billing-route warnings with its success response",
   async (method) => {
     mockBillingCommit();
     const harness = createConfigHandlerHarness({
@@ -601,11 +617,10 @@ it.each(["config.set", "config.apply", "config.patch"] as const)(
       harness.respond,
       expect.objectContaining({ billingRouteWarnings: [billingWarning] }),
     );
-    expect(harness.logGateway.warn).toHaveBeenCalledWith(billingWarning);
   },
 );
 
-it("neither reports nor logs billing-route warnings for a write that was not applied", async () => {
+it("does not report billing-route warnings for a write that was not applied", async () => {
   mockBillingCommit({ application: Promise.resolve("failed") });
   const { harness, operation } = startConfigWrite("config.patch", {
     raw: { hooks: { enabled: true } },
@@ -613,15 +628,14 @@ it("neither reports nor logs billing-route warnings for a write that was not app
   });
   await operation;
   expect(harness.respond).toHaveBeenCalledWith(false, undefined, expect.anything());
-  expect(harness.logGateway.warn).not.toHaveBeenCalledWith(billingWarning);
 });
 
 it.each([
-  { client: { connect: { client: { id: "cli", mode: "cli" } } }, logged: true },
-  { client: undefined, logged: false },
+  { client: { connect: { client: { id: "cli", mode: "cli" } } }, reported: true },
+  { client: undefined, reported: false },
 ])(
-  "logs restart-pending billing-route warnings only with a success response (cli: $logged)",
-  async ({ client, logged }) => {
+  "reports restart-pending billing-route warnings only with a success response (cli: $reported)",
+  async ({ client, reported }) => {
     mockBillingCommit({ application: Promise.resolve("restart-pending") });
     const { harness, operation } = startConfigWrite(
       "config.patch",
@@ -630,14 +644,9 @@ it.each([
     );
     await operation;
     expect(harness.respond).toHaveBeenCalledWith(
-      logged,
-      logged ? expect.anything() : undefined,
-      logged ? undefined : expect.anything(),
+      reported,
+      reported ? expect.objectContaining({ billingRouteWarnings: [billingWarning] }) : undefined,
+      reported ? undefined : expect.anything(),
     );
-    if (logged) {
-      expect(harness.logGateway.warn).toHaveBeenCalledWith(billingWarning);
-    } else {
-      expect(harness.logGateway.warn).not.toHaveBeenCalledWith(billingWarning);
-    }
   },
 );

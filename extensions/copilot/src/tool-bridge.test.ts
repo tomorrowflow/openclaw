@@ -15,7 +15,6 @@ import {
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -329,7 +328,7 @@ describe("createCopilotToolBridge", () => {
     });
   });
 
-  it("submits the exact conversation-policy-filtered catalog to the SDK", async () => {
+  it("keeps session tool definitions while refusing conversation-policy-denied calls", async () => {
     await withTempDir("openclaw-copilot-policy-", async (workspaceDir) => {
       const result = await createBridge({
         attemptParams: {
@@ -344,11 +343,28 @@ describe("createCopilotToolBridge", () => {
         sessionKey: "agent:agent-1:policy-session",
         workspaceDir,
       });
-      const names = result.promptToolPolicy.apply().tools.map((tool) => tool.name);
-
-      expect(names).toEqual(expect.arrayContaining(["read", "apply_patch"]));
-      for (const denied of ["exec", "process", "write", "edit", "ask_user"]) {
-        expect(names).not.toContain(denied);
+      try {
+        const { tools } = result.promptToolPolicy.apply();
+        expect(tools.map((tool) => tool.name)).toEqual(
+          expect.arrayContaining(["read", "apply_patch", "write"]),
+        );
+        expect(tools.map((tool) => tool.name)).not.toContain("ask_user");
+        const outputPath = path.join(workspaceDir, "denied.txt");
+        for (const denied of ["exec", "process", "write", "edit"]) {
+          await expect(
+            invoke(sdkToolNamed(result, denied), {
+              path: outputPath,
+              content: "must not be written",
+            }),
+          ).resolves.toMatchObject({
+            textResultForLlm: expect.stringContaining(
+              `${denied} is outside the tools this run allows.`,
+            ),
+          });
+        }
+        await expect(fs.stat(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        result.cleanup?.();
       }
     });
   });
@@ -413,31 +429,21 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
-  it("bounds serialized text while preserving the external frame and image", async () => {
-    const wrapped = wrapExternalContent("HEAD\n" + "page-body\n".repeat(5_000) + "TAIL", {
-      source: "web_fetch",
-    });
-    const closing = wrapped.slice(wrapped.lastIndexOf("<<<END_"));
-    const sourceTool = makeTool(
-      {},
-      {
-        content: [
-          { type: "text", text: wrapped },
-          { type: "image", data: "AA==", mimeType: "image/png" },
-        ],
-        details: {},
-      },
-    );
+  // The SDK forwards content unbounded; the shared bound keeps head, tail and a saved file.
+  it("bounds an oversized tool result before the SDK sees it", async () => {
+    const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
+    const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });
     const result = await invoke(await toSdk(sourceTool, {}), {});
-    expect(result).toMatchObject({
-      binaryResultsForLlm: [{ type: "image", data: "AA==", mimeType: "image/png" }],
-    });
-    const text = (result as { textResultForLlm: string }).textResultForLlm;
-    expect(text.length).toBeLessThanOrEqual(16_000);
-    expect(text).toContain("HEAD");
-    expect(text).toContain("TAIL");
-    expect(text).toContain(closing + "\n\n[... ");
-    expect(text).not.toContain("Full output:");
+    const field = (result as { textResultForLlm?: unknown }).textResultForLlm;
+    const text = typeof field === "string" ? field : "";
+    const spillPath = /Full output: (\S+)\]/u.exec(text)?.[1];
+
+    expect(text.length).toBeLessThan(full.length);
+    expect(text).toContain("row 0");
+    expect(text).toContain("LAST-ROW");
+    expect(spillPath).toBeDefined();
+    expect(await fs.readFile(spillPath!, "utf8")).toBe(full);
+    await fs.rm(spillPath!, { force: true });
   });
 
   it("returns a failure result when prepareArguments throws", async () => {

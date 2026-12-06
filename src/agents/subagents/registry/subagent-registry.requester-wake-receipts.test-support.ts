@@ -494,7 +494,12 @@ export function registerRequesterWakeReceiptBoundaryTests({
       expect(wakeMessage).toContain(modelRouteChange);
       // Yielded batches must retain the same outcome/blocked boundary as
       // individual completions, not downgrade failed checks to a final update.
-      expect(wakeMessage).toContain("Continue the original assignment, including fixable findings");
+      expect(wakeMessage).toContain(
+        "Reviews, failed checks, and other in-scope fixable blockers require continued work",
+      );
+      expect(wakeMessage).toContain(
+        "report a blocker only when progress needs new user authority or an unavailable external decision",
+      );
       expect(wakeMessage).toContain(
         "Keep this runtime-authored model-route change notice internal on this shared surface.",
       );
@@ -517,7 +522,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
             ? { status: "killed" }
             : stableBatch
               ? { lifecycleRunId: requesterTurnRunId, activeWriterRunId: requesterTurnRunId }
-              : { status: "failed", lastRunId: requesterTurnRunId },
+              : { status: "done", lastRunId: requesterTurnRunId },
       );
       if (
         scenario === "rejected wake" ||
@@ -533,19 +538,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
           events
             .map((event) => JSON.parse(event.eventJson))
             .filter((event) => event.customType === "subagent-completion"),
-        ).toEqual([
-          expect.objectContaining({
-            content: expect.stringContaining(
-              "couldn't be added to this conversation automatically.",
-            ),
-            display: true,
-            details: expect.objectContaining({
-              runId: stableBatch
-                ? `announce:requester-settle:main:${requesterSessionKey}:run-alpha,run-beta:yield-1:delivery-failure`
-                : requesterTurnRunId,
-            }),
-          }),
-        ]);
+        ).toEqual([]);
       }
     }
 

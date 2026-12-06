@@ -8,7 +8,7 @@ const collectedPayloads = new FinalizationRegistry<MessagePort>((receipt) => {
   receipt.postMessage(
     {
       heap: getHeapStatistics().used_heap_size,
-      arrayBuffers: process.memoryUsage().arrayBuffers,
+      external: process.memoryUsage().external,
       threadId,
     },
     [],
@@ -29,7 +29,7 @@ serveWorkerTasks((input) => {
     collectedPayloads.register(payload, receipt);
     return {
       heap: before,
-      arrayBuffers: process.memoryUsage().arrayBuffers,
+      external: process.memoryUsage().external,
       checksum: payload[0]! + payload.at(-1)!,
       threadId,
       resourceLimits,
@@ -37,7 +37,7 @@ serveWorkerTasks((input) => {
   }
   return {
     heap: getHeapStatistics().used_heap_size,
-    arrayBuffers: process.memoryUsage().arrayBuffers,
+    external: process.memoryUsage().external,
     threadId,
     resourceLimits,
   };

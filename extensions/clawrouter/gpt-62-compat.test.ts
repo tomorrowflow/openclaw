@@ -92,6 +92,8 @@ it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
         },
       )
     ).result();
+    expect(row.input).toEqual(["text", "image"]);
+    expect(row.compat).toMatchObject({ supportsTemperature: false });
     expect(urls).toEqual(["https://clawrouter.example/v1/responses"]);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({

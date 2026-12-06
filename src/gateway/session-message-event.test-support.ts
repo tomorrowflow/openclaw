@@ -6,7 +6,7 @@ export function waitForSessionEvent(
   ws: WebSocket,
   event: string,
   fields: { sessionKey: string; reason?: string },
-  timeout?: number | AbortSignal,
+  timeoutMs?: number,
 ) {
   const payload = expect.objectContaining(fields);
   return onceMessage(
@@ -15,6 +15,6 @@ export function waitForSessionEvent(
       message.type === "event" &&
       message.event === event &&
       payload.asymmetricMatch(message.payload),
-    timeout,
+    timeoutMs,
   );
 }

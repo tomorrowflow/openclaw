@@ -142,8 +142,8 @@ export type HistoryRow = {
   drift_text: string | null;
   timestamp: number | null;
   external_key: string | null;
-  image_key: string | null;
-  image_mentions: number;
+  media_key: string | null;
+  media_prompt: number;
   metadata: string | null;
   consumed: number;
   ordinal: number | null;
@@ -173,13 +173,13 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
     external_key: resolveImportedExternalIdentityKey(meta) ?? null,
-    image_key:
+    media_key:
       localSeq === undefined
         ? (comparable.cliImageTurnKey ?? null)
         : localMedia
           ? ((entryId ? hashCliImageTurnEntryId(entryId) : comparable.cliImageTurnKey) ?? null)
           : null,
-    image_mentions: comparable.hasCliImageMentions || comparable.cliImageTurnKey ? 1 : 0,
+    media_prompt: comparable.hasCliImageMentions || comparable.cliImageTurnKey ? 1 : 0,
     metadata: meta ? JSON.stringify(meta) : null,
     consumed: 0,
     ordinal: null,
@@ -232,10 +232,10 @@ export function mergeCliHistoryRow(
     advance(duplicate);
     return true;
   }
-  if (imported.image_key) {
-    duplicate = matchMedia(imported.image_key);
+  if (imported.media_key) {
+    duplicate = matchMedia(imported.media_key);
   }
-  if (!duplicate && !imported.image_mentions) {
+  if (!duplicate && !imported.media_prompt) {
     const importedFloor = imported.text ? minimumOrder(imported.role, imported.text) : 0;
     for (const text of [imported.text, imported.drift_text]) {
       if (!text || !imported.role) {
@@ -257,7 +257,7 @@ export function mergeCliHistoryRow(
     }
   }
   if (duplicate) {
-    store.onMatch?.(imported, duplicate, Boolean(imported.image_mentions));
+    store.onMatch?.(imported, duplicate, Boolean(imported.media_prompt));
     const meta: Record<string, unknown> = duplicate.metadata ? JSON.parse(duplicate.metadata) : {};
     const importedMeta: Record<string, unknown> = imported.metadata
       ? JSON.parse(imported.metadata)

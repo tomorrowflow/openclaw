@@ -188,7 +188,10 @@ prepares the selected root's client credentials, required source schema, and pen
 local service-runtime intent migration. Runtime pins retain their exact stored values;
 conflicting migration inputs stop preparation before the native app can select an old
 Gateway runtime against newer state. It does not run health checks or control
-services. Add `--json` for a completion report.
+services. Add `--json` for a completion report. The macOS app uses the
+`--client-credentials macos-identity` form only for a separate versioned SQLite
+identity source: it verifies shared-state ownership and migrates local credentials
+without selecting a remote database or preparing Gateway service pins.
 
 If a replacement host retains PostgreSQL state but loses `client/credentials.sqlite`,
 restore the matching credential backup when available. Without a backup, run:
@@ -412,7 +415,9 @@ improvements**; refresh them before expiration to avoid an interruption. After
 an accepted OAuth refresh, Doctor reports the remaining credential state rather
 than the pre-refresh warning. Normal Doctor combines identical credential findings
 across checked stores and names stores only when the finding affects a subset.
-Read-only JSON and lint reports retain each store's path. See [OAuth](/concepts/oauth).
+On PostgreSQL, `doctor --repair` checks agent-local credentials even when no
+`auth.order` is configured. Read-only JSON and lint reports retain each store's
+path. See [OAuth](/concepts/oauth).
 
 Browser findings distinguish missing executables, launch prerequisites, and
 unsupported Chrome versions from optional setup. Healthy browser and manual

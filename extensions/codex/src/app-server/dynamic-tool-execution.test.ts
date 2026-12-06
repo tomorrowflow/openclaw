@@ -149,7 +149,7 @@ describe("dynamic tool execution helpers", () => {
     ).toBe(180_000);
   });
 
-  it("uses default media and message dynamic tool deadlines", () => {
+  it("uses default media, message and browser dynamic tool deadlines", () => {
     const click = { action: "left_click", coordinate: [1, 1], timeoutMs: 1_000 };
     expect(resolveTimeout("computer", { action: "wait", duration: 100 })).toBe(220_000);
     expect(resolveTimeout("computer", click)).toBe(34_000);
@@ -157,6 +157,7 @@ describe("dynamic tool execution helpers", () => {
     expect(resolveTimeout("view_image", imageArgs)).toBe(60_000);
     expect(resolveTimeout("message", messageArgs)).toBe(600_000);
     expect(resolveTimeout("message", { ...messageArgs, timeoutMs: 30_000 })).toBe(600_000);
+    expect(resolveTimeout("browser", { action: "open", timeoutMs: 12_000 })).toBe(42_000);
   });
 
   it("uses media image config and caps excessive dynamic tool timeouts", () => {
@@ -177,7 +178,6 @@ describe("dynamic tool execution helpers", () => {
       timeoutSeconds: 600,
     });
     expect(fullWaitTimeoutMs).toBe(630_000);
-    expect(fullWaitTimeoutMs).toBeLessThan(660_000);
   });
 
   it("preserves the invalid fractional human question wait", () => {
@@ -394,12 +394,55 @@ describe("dynamic tool execution helpers", () => {
       transcriptDetails: { mcpAppPreview, privateModelPayload: "host only" },
     };
     const protocolResponse = toCodexDynamicToolProtocolResponse(response);
-    const progressResponse = toCodexDynamicToolProgressResponse(response, protocolResponse);
+    const progressResponse = toCodexDynamicToolProgressResponse(response, protocolResponse, "exec");
     expect(protocolResponse).toEqual(textResponse("Background task started."));
     expect(progressResponse).toEqual({
       ...textResponse("Background task started."),
       details: { mcpAppPreview, async: true, status: "started" },
     });
+  });
+
+  it("exposes only authenticated scheduler plan and result fields on live progress", () => {
+    const plan = {
+      type: "automation_creation_plan",
+      planId: "a",
+      slots: [{ slotId: "b", name: "Invoice" }],
+    };
+    const saved = {
+      type: "automation_creation_result",
+      planId: "a",
+      slotId: "b",
+      status: "created",
+      jobId: "invoice",
+    };
+    const definition = {
+      id: "invoice",
+      name: "Invoice",
+      enabled: false,
+      configRevision: "rev",
+      schedule: { kind: "every", everyMs: 60000 },
+    };
+    for (const event of [plan, saved]) {
+      const details =
+        event === plan
+          ? { ...plan, privateField: "host only" }
+          : {
+              automationCreation: saved,
+              created: true,
+              job: { ...definition, privateField: "host only" },
+            };
+      const response = { ...textResponse("result"), transcriptDetails: details };
+      const protocol = toCodexDynamicToolProtocolResponse(response);
+      expect(toCodexDynamicToolProgressResponse(response, protocol, "automations")).toEqual({
+        ...protocol,
+        details: { automationCreation: event === plan ? event : { ...event, definition } },
+      });
+      expect(toCodexDynamicToolProgressResponse(response, protocol, "exec")).toEqual(protocol);
+      const rejected = { ...protocol, success: false };
+      expect(toCodexDynamicToolProgressResponse(response, rejected, "automations")).toEqual(
+        rejected,
+      );
+    }
   });
 
   it("preserves foreground node execution with timeoutSeconds=900", async () => {

@@ -34,6 +34,7 @@ it("binds the admitted source identity for ordinary steering", async () => {
   const input = createReplyInputAdmission({
     followupRun,
     replyOperation: operation,
+    runId: "backend-run",
     sourceTurnId: "current-source",
     sessionKey,
     storePath,
@@ -45,7 +46,7 @@ it("binds the admitted source identity for ordinary steering", async () => {
   });
 });
 
-it("transfers queued input and takes the writer claim before source adoption", async () => {
+it("transfers queued input into durable running custody before source adoption", async () => {
   const fixture = await createFixture();
   const { storePath, replyOperation, followupRun, runId } = fixture.context;
   const sessionKey = fixture.context.sessionKey!;
@@ -73,7 +74,7 @@ it("transfers queued input and takes the writer claim before source adoption", a
   const input = createReplyInputAdmission({
     followupRun,
     replyOperation,
-    queuedRunId: runId,
+    runId,
     sessionKey,
     storePath,
     sourceTurnId: `${runId}:user`,
@@ -81,9 +82,17 @@ it("transfers queued input and takes the writer claim before source adoption", a
   });
   try {
     await input.admitUserTurn(recorder);
+    // No runtime start or adoption callback has run. The append transaction
+    // must already own recovery once it has consumed the queued row.
     expect((await listSessionPendingInputs(target)).items).toEqual([]);
     const entry = loadSessionEntry(target);
-    expect(entry?.activeWriterRunId).toBe(runId);
+    expect(entry).toMatchObject({
+      lifecycleRunId: runId,
+      activeWriterRunId: runId,
+      abortedLastRun: false,
+    });
+    expect(entry?.status).toBeUndefined();
+    expect(entry?.startedAt).toBeGreaterThanOrEqual(replyOperation.startedAtMs);
     expect(await loadTranscriptEvents(target)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -95,7 +104,7 @@ it("transfers queued input and takes the writer claim before source adoption", a
       ]),
     );
   } finally {
-    recorder.finishPendingInput?.("interrupted");
+    recorder.finishPendingInput?.("interrupted", "failed");
     await recorder.waitForPendingInputSettlement?.();
   }
 });

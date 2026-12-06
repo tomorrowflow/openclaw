@@ -46,6 +46,7 @@ import { maybeRepairContextEngineHostCompatibility } from "./shared/context-engi
 import { maybeRepairContextEnginePluginIdSelector } from "./shared/context-engine-plugin-id-selector.js";
 import { scanEmptyAllowlistPolicyWarnings } from "./shared/empty-allowlist-scan.js";
 import { maybeRepairExecSafeBinProfiles } from "./shared/exec-safe-bins.js";
+import { preserveImplicitOpenAIPrimary } from "./shared/implicit-openai-primary.js";
 import {
   assertInstalledPluginIdRecoveryCurrent,
   recoverInstalledPluginConfigIds,
@@ -54,6 +55,7 @@ import {
 import { maybeRepairInvalidPluginConfig } from "./shared/invalid-plugin-config.js";
 import type { BlockedLegacyOpenAICodexProviderPlan } from "./shared/legacy-config-migrations.runtime.models.js";
 import { repairMissingConfiguredPluginInstalls } from "./shared/missing-configured-plugin-install.js";
+import { prepareExplicitModelReplacement } from "./shared/model-replacement-preparation.js";
 import { maybeRepairOpenPolicyAllowFrom } from "./shared/open-policy-allowfrom.js";
 import {
   resolveConfigWideDoctorPluginMetadataSnapshot,
@@ -392,7 +394,7 @@ export async function runDoctorRepairSequence(params: {
   const authWarningsStart = warningNotes.length;
   applyMutation(authRepair);
   const authWarningsEnd = warningNotes.length;
-  const staleAuthOrderRepair = maybeRepairStaleConfiguredAuthOrders({
+  const staleAuthOrderRepair = await maybeRepairStaleConfiguredAuthOrders({
     cfg: state.candidate,
     env,
   });
@@ -401,8 +403,6 @@ export async function runDoctorRepairSequence(params: {
     // Route retirement reads canonical credentials. Finish auth migration first,
     // and preserve model refs while configured plugin installation needs a retry.
     if (params.modelReplacements?.length) {
-      const { prepareExplicitModelReplacement } =
-        await import("./shared/model-replacement-preparation.js");
       appendRepairNotes(
         await prepareExplicitModelReplacement({
           cfg: state.candidate,
@@ -421,6 +421,8 @@ export async function runDoctorRepairSequence(params: {
         Boolean(params.modelReplacements?.length) && "model-retirement.model-replacements",
       ].filter((blocker): blocker is string => Boolean(blocker)),
     );
+    // Before stale-ref repair, so the preserved primary is checked like any configured model.
+    applyMutation(await preserveImplicitOpenAIPrimary(state.candidate, { env }));
     const modelRepair = repairStaleAgentModelRefs(state.candidate, {
       modelReplacements: params.modelReplacements,
       env,
@@ -435,7 +437,7 @@ export async function runDoctorRepairSequence(params: {
     }
   } else if (
     packageSwapInProgress &&
-    hasRepairsAwaitingPluginConvergence({
+    (await hasRepairsAwaitingPluginConvergence({
       candidate: state.candidate,
       blocked:
         failedPluginIds.length > 0 ||
@@ -445,7 +447,7 @@ export async function runDoctorRepairSequence(params: {
       repairStalePluginConfig,
       env,
       pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
-    })
+    }))
   ) {
     // A recorded deferral makes the updater run a second Doctor after plugin convergence.
     recordUpdateModelRetirement("deferred", env);
@@ -492,7 +494,7 @@ export async function runDoctorRepairSequence(params: {
  * Doctor would start from this candidate with the same plugin inventory. If those repairs would
  * then change and warn nothing, there is nothing to wait for. Any other result keeps the wait.
  */
-function hasRepairsAwaitingPluginConvergence(params: {
+async function hasRepairsAwaitingPluginConvergence(params: {
   candidate: OpenClawConfig;
   blocked: boolean;
   installRepair: Pick<
@@ -506,7 +508,7 @@ function hasRepairsAwaitingPluginConvergence(params: {
   };
   env: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
-}): boolean {
+}): Promise<boolean> {
   const { installRepair } = params;
   if (
     params.blocked ||
@@ -520,6 +522,7 @@ function hasRepairsAwaitingPluginConvergence(params: {
   // The same repairs, in the order the post-convergence pass runs them, on a private copy.
   const steps = [
     (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
+    (cfg: OpenClawConfig) => preserveImplicitOpenAIPrimary(cfg, { env: params.env }),
     (cfg: OpenClawConfig) =>
       repairStaleAgentModelRefs(cfg, {
         env: params.env,
@@ -529,7 +532,7 @@ function hasRepairsAwaitingPluginConvergence(params: {
   let candidate = structuredClone(params.candidate);
   for (const step of steps) {
     const result: { config: OpenClawConfig; changes: string[]; warnings?: string[] } =
-      step(candidate);
+      await step(candidate);
     if (result.changes.length > 0 || (result.warnings?.length ?? 0) > 0) {
       return true;
     }

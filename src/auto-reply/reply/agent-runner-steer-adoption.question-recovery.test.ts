@@ -6,7 +6,6 @@ import {
   withinTest,
   withTestTimeout,
 } from "../../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
   steerActiveSessionWithOptionalDeliveryWait,
@@ -416,7 +415,6 @@ describe("question response custody through reply adoption", () => {
     "permission",
     "sender",
     "source-closure",
-    "operator-source",
     "legacy-dispatcher",
   ] as const;
   it.each(questionSourceAuthorityChanges)(
@@ -428,19 +426,6 @@ describe("question response custody through reply adoption", () => {
       run.run.traceAuthorized = true;
       run.run.messageProvider = "webchat";
       run.run.config = { tools: { toolsBySender: { "*": { allow: [] } } } };
-      let operatorCurrent = true;
-      if (change === "operator-source") {
-        run.operatorAuthority = createAdmittedRunOperatorAuthority({
-          profileId: "guest",
-          scopes: ["operator.write"],
-          source: {},
-          assertCurrent: () => {
-            if (!operatorCurrent) {
-              throw new Error("original operator authority revoked");
-            }
-          },
-        });
-      }
       await withQuestionCreator(key, run, async (operation) => {
         const source = new AbortController();
         const committed = vi.fn();
@@ -452,9 +437,6 @@ describe("question response custody through reply adoption", () => {
             await Promise.resolve();
             if (change === "source-closure") {
               source.abort();
-            }
-            if (change === "operator-source") {
-              operatorCurrent = false;
             }
             if (authority.kind === "source-bound") {
               authority.assertCurrent();

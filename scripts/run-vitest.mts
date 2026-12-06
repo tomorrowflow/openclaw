@@ -958,12 +958,12 @@ export function spawnWatchedVitestProcess({
   });
   const unhandledErrors = createVitestUnhandledErrorDetector();
   const forwardedOutput = Promise.all([
-    forwardVitestOutput(child.stdout, process.stdout, undefined, unhandledErrors.observeLine),
+    forwardVitestOutput(child.stdout, process.stdout, undefined, unhandledErrors.observe),
     forwardVitestOutput(
       child.stderr,
       process.stderr,
       shouldSuppressVitestStderrLine,
-      unhandledErrors.observeLine,
+      unhandledErrors.observe,
     ),
   ]);
 

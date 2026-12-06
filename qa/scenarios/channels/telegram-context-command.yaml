@@ -9,15 +9,14 @@ scenario:
       - telegram.built-in-commands
   objective: Verify Telegram context help reaches native command routing.
   successCriteria:
-    - The context command returns the context list shortcut.
-    - The reply explains the inline shortcut.
+    - The native context command returns the expected report and supporting detail.
   codeRefs:
     - src/auto-reply/reply/commands-context.ts
     - extensions/qa-lab/src/live-transports/telegram/adapter.runtime.ts
   execution:
     kind: flow
     channel: telegram
-    summary: Run Telegram context help and verify the list shortcut.
+    summary: Run the native Telegram context command and verify its reply.
     config:
       commandText: /context
       replyMarker: /context list

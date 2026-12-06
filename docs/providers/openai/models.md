@@ -143,18 +143,25 @@ and [Codex runtime behavior](/plugins/codex-harness/runtime-behavior#automatic-d
 
 ### Chat Access control
 
-The chat and new-session model controls provide a **Daybreak** toggle and an
-**Access** selector when the account advertises a Daybreak program for the selected
-model and runtime and your operator role permits it. Turning Daybreak off selects
-**Standard**; turning it on restores the last permitted Blue or Red choice. Saved
-choices remain scoped to the authenticated user and agent.
+The chat and new-session model controls show a single **Daybreak** toggle when
+the selected model and runtime advertise **Daybreak Blue** or **Daybreak Red**
+for the account. Turning Daybreak off selects **Standard**. A model that requires Daybreak keeps the
+toggle on and disables it once its program is selected. If a saved selection
+needs a different Daybreak program, turn on Daybreak to apply the model's program
+in the same chat. Switching models in the Control UI updates the saved choice
+to the destination's advertised Daybreak program or clears it if the destination
+advertises none. Before sending a turn, the Control UI also repairs a saved choice
+when the catalog confirms it no longer applies. When discovery data is missing
+and the model selection stays the same, the toggle is hidden and existing chat
+and draft choices are preserved. Saved preferences remain scoped to the
+authenticated user and agent.
 
 An unset session choice follows the configured model/agent Access default. Without
-a configured default, supported OpenAI routes use Standard unless the selected
-account advertises exactly one program for the model and that program is Daybreak.
-An explicit session choice overrides the default; an explicit empty model
-`accessPrograms: {}` retains provider/native inheritance. A stale saved choice can
-fail before submission. Follow the error's guidance for the selected model.
+a configured default, supported OpenAI routes use Standard unless the account
+advertises a single program that excludes Standard. An explicit session choice
+overrides the default; an explicit empty model `accessPrograms: {}` retains
+provider/native inheritance. A stale saved choice can fail before submission.
+Follow the error’s guidance for the selected model.
 
 The session choice survives `/new` and session reset, and is inherited by a fork
 unless replaced. Changes affect the next admitted turn, not an already-running
@@ -201,7 +208,10 @@ custom endpoints and request-header overrides do not inherit these grants.
 
 This discovery uses read-only requests, not billable Responses probes. Successful
 Platform and ChatGPT HTTP observations are cached for up to 60 seconds by
-credential and endpoint; explicit catalog refresh bypasses that cache. This HTTP
+credential and endpoint; explicit catalog refresh bypasses that cache. If the
+OpenClaw runtime cannot confirm the requested Daybreak program from its catalog,
+it refreshes once before rejecting the request. It still checks the selected
+account's access immediately before sending. This HTTP
 TTL does not periodically refresh an already published account catalog; its
 normal refresh and credential-change lifecycle still applies. A replaced
 credential, missing or empty program metadata, or a failed capability refresh

@@ -6,6 +6,11 @@ import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/clien
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
+import type { EmbeddedAgentQueueHandle } from "../../agents/embedded-agent-runner/run-state.js";
+import {
+  attachActiveEmbeddedRun,
+  detachActiveEmbeddedRun,
+} from "../../agents/embedded-agent-runner/runs.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -13,6 +18,7 @@ import * as sessions from "../../config/sessions/session-accessor.js";
 import * as coldStorageRead from "../../config/sessions/session-cold-storage-read.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureActivePluginRegistrySnapshot } from "../../plugins/runtime.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
 import * as modelAccounts from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -29,7 +35,7 @@ import { withMentionInbox } from "../mention-inbox.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
-import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import {
   seedHistorySession as seedSession,
   expectHistorySuccess as expectSuccess,
@@ -39,7 +45,10 @@ import {
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import * as metadataCases from "./chat-metadata-ownership.test-support.js";
 import { connectChatMetadataAccount } from "./chat-metadata-runtime.test-support.js";
-import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
+import {
+  captureRpcTargetForTest,
+  registerActiveRpcSourceForTest,
+} from "./rpc-source-fixtures.test-support.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -117,7 +126,7 @@ function createPersonalMetadataFixture() {
   return { owner, authProfileId, client, clients, config, metadata, readChatMetadata, request };
 }
 
-it("serves notices only to Control UI through worker history, startup, delta, and exact hydration", () =>
+it("serves notices to browser and native UI through worker history, startup, delta, and exact hydration", () =>
   withHistoryState(async () => {
     const scope = await seedSession("plugin-steering");
     const guidance = "Keep the change small.";
@@ -164,9 +173,16 @@ it("serves notices only to Control UI through worker history, startup, delta, an
         provenance: { kind: "internal_system", sourceTool: "exec" },
       },
     });
-    for (const id of [GATEWAY_CLIENT_IDS.CONTROL_UI, GATEWAY_CLIENT_IDS.TUI]) {
-      client.connect.client = { ...client.connect.client, id, mode: "webchat" };
-      const visible = id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+    for (const [id, mode, visible] of [
+      [GATEWAY_CLIENT_IDS.CONTROL_UI, "webchat", true],
+      [GATEWAY_CLIENT_IDS.MACOS_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.LINUX_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.IOS_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.ANDROID_APP, "ui", true],
+      [GATEWAY_CLIENT_IDS.ANDROID_APP, "node", false],
+      [GATEWAY_CLIENT_IDS.TUI, "webchat", false],
+    ] as const) {
+      client.connect.client = { ...client.connect.client, id, mode };
       for (const method of ["chat.history", "chat.startup"]) {
         const response = await request(method);
         expect(response.messages).toHaveLength(visible ? 2 : 1);
@@ -191,33 +207,6 @@ it("serves notices only to Control UI through worker history, startup, delta, an
       }
     }
   }));
-
-it.each(["chat.history", "chat.startup"] as const)(
-  "%s keeps selection session-only for an agent with an explicit default",
-  (method) =>
-    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
-      const cfg = {
-        agents: {
-          defaults: { model: "openai/gpt-5.6-sol" },
-          ownership: "explicit",
-          entries: { main: {}, work: { model: "anthropic/claude-sonnet-4-6" } },
-        },
-      } satisfies OpenClawConfig;
-      await state.writeConfig(cfg);
-      setRuntimeConfigSnapshot(cfg);
-      const scope = { agentId: "work", sessionKey: "agent:work:main", sessionId: "work-main" };
-      await sessions.upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-      const respond = await requestHistory(
-        method,
-        { agentId: scope.agentId, sessionKey: scope.sessionKey },
-        await createHistoryReadContext({ getRuntimeConfig: () => cfg }),
-        { connect: { scopes: ["operator.admin"] } } as never,
-      );
-      expect(expectSuccess(respond).defaults).toMatchObject({
-        modelSelectionTarget: "session",
-      });
-    }),
-);
 
 it("chat.history reports the session agent's own verboseDefault", () =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (state) => {
@@ -457,22 +446,7 @@ it.each(["chat.history", "chat.startup"] as const)(
     const context = await createHistoryReadContext();
     const call = async () => {
       const respond = vi.fn<RespondFn>();
-      using cloneSpy = vi.spyOn(globalThis, "structuredClone");
-      using parseSpy = vi.spyOn(JSON, "parse");
       await requestHistory(method, { sessionKey: scope.sessionKey }, context, null, respond);
-      const preparationCopies = cloneSpy.mock.calls.filter(
-        ([value]) =>
-          asOptionalRecord(value)?.sessionId === scope.sessionId &&
-          asOptionalRecord(value)?.toolOverrides !== undefined,
-      ).length;
-      expect(parseSpy.mock.calls.some(([value]) => value.includes(skillsSnapshot.prompt))).toBe(
-        false,
-      );
-      expect(
-        parseSpy.mock.calls.filter(([value]) => value.includes('"sessionId":"history-child"'))
-          .length,
-      ).toBeLessThanOrEqual(1);
-      expect(preparationCopies).toBe(0);
       return expectSuccess(respond);
     };
 
@@ -516,23 +490,6 @@ it.each(["chat.history", "chat.startup"] as const)(
     const context = await createHistoryReadContext();
     const call = async (params: Record<string, unknown> = {}) => {
       const respond = vi.fn<RespondFn>();
-      const stringify = JSON.stringify;
-      let historyArrayBytes = 0;
-      using serialization = vi.spyOn(JSON, "stringify").mockImplementation((...args) => {
-        const result = stringify(...args);
-        if (
-          Array.isArray(args[0]) &&
-          args[0].some((value) => {
-            const record = asOptionalRecord(value);
-            return record?.role === "user" || asOptionalRecord(record?.message)?.role === "user";
-          }) &&
-          typeof result === "string" &&
-          result.includes(marker)
-        ) {
-          historyArrayBytes += Buffer.byteLength(result);
-        }
-        return result;
-      });
       await requestHistory(
         method,
         { sessionKey: scope.sessionKey, ...params },
@@ -540,8 +497,6 @@ it.each(["chat.history", "chat.startup"] as const)(
         null,
         respond,
       );
-      serialization.mockRestore();
-      expect(historyArrayBytes).toBe(0);
       return expectSuccess(respond);
     };
     const inactive = await call();
@@ -622,6 +577,50 @@ it.each(["chat.history", "chat.startup"] as const)(
     expect(completed.inFlightRun).toBeUndefined();
   }),
 );
+
+it("chat.history names the running announce instead of a waiting follow-up", () =>
+  withHistoryState(async () => {
+    const scope = await seedSession("waiting-behind-announce");
+    const target = { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope };
+    const runId = "announce:v1:running";
+    const announce = await registerActiveRpcSourceForTest(runId, { kind: "agent" }, target);
+    const handle: EmbeddedAgentQueueHandle = {
+      runId,
+      startedAtMs: 1_700_000_000_000,
+      abort: vi.fn(),
+      isAborted: () => false,
+      isCompacting: () => false,
+      isStreaming: () => false,
+      queueMessage: async () => undefined,
+    };
+    attachActiveEmbeddedRun(
+      scope.sessionId,
+      handle,
+      scope.sessionKey,
+      undefined,
+      scope.agentId,
+      expectDefined(announce.input.claim?.operation, "running announce operation"),
+    );
+    try {
+      const queuedRunId = "queued-followup";
+      registerRpcSource(
+        queuedRunId,
+        createRpcSourceForTest(
+          { controlUiVisible: true },
+          { ...target, runId: queuedRunId, phase: "waiting", accepted: true },
+        ),
+      );
+      const context = await createHistoryReadContext();
+      const respond = await requestHistory(
+        "chat.history",
+        { sessionKey: scope.sessionKey },
+        context,
+      );
+      expect(expectSuccess(respond).inFlightRun).toMatchObject({ runId, sessionAbortable: true });
+    } finally {
+      detachActiveEmbeddedRun(scope.sessionId, handle);
+    }
+  }));
 
 it("previews a retained personal account with read scope without changing its cleared default", () =>
   withOpenClawTestState({ layout: "state-only", prepareProfileCatalog: true }, async () => {

@@ -7,6 +7,7 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { captureMemoryExactSessionReader } from "../config/sessions/session-accessor.memory-exact-read.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
@@ -233,7 +234,8 @@ export function expectedSessionMutationTargetError(
     (!target ||
       target.agentId !== expected.agentId ||
       target.canonicalKey !== expected.sessionKey ||
-      target.storePath !== expected.storePath ||
+      (target.storePath !== expected.storePath &&
+        !sameSessionTranscriptStorePath(target.readSource?.path, expected.storePath)) ||
       target.entry.sessionId?.trim() !== expected.sessionId)
     ? sessionMutationTargetChanged(method, expected.sessionKey).error
     : null;
@@ -406,6 +408,33 @@ export function findPreparedSharingTarget(
   return params.preparedTargets?.find(
     (target) => target.sessionKey === sessionKey && target.agentId === agentId,
   );
+}
+
+/** Resolve a canonical writer target back to its retained request identity. */
+export function bindSessionMutationSharingReader(
+  authorization: SessionMutationAuthorization,
+  params: SessionMutationAuthorizationParams,
+  targets: readonly AuthorizedSessionMutationTarget[],
+): void {
+  if (!params.preparedTargets) {
+    return;
+  }
+  authorization.readTargetSharing = (targetRef) => {
+    const expected = targets.find(
+      (target) =>
+        target.resolved?.canonicalKey === targetRef.sessionKey &&
+        target.resolved.agentId === targetRef.agentId,
+    );
+    if (!expected) {
+      throw sessionMutationTargetChanged(params.method, targetRef.sessionKey);
+    }
+    authorization.assertTargetCurrent(expected);
+    const retained = findPreparedSharingTarget(params, expected);
+    if (!retained) {
+      throw sessionMutationTargetChanged(params.method, targetRef.sessionKey);
+    }
+    return retained.read();
+  };
 }
 
 export async function withCurrentSessionSharingSource<T>(params: {

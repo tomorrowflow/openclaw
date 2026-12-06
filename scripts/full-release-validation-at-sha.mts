@@ -51,10 +51,7 @@ import {
 import { execPlainGh } from "./lib/plain-gh.mjs";
 import { validateCandidateChangelog } from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
-import {
-  resolveQualificationBaselines,
-  validateQualificationBaselines,
-} from "./lib/release-upgrade-baseline.mjs";
+import { resolveQualificationBaselines } from "./lib/release-upgrade-baseline.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
 import { validateActiveExtendedStableLine } from "./openclaw-npm-extended-stable-release.mjs";
 import { validatePackageSourceRef } from "./package-source-preflight.mjs";
@@ -230,9 +227,6 @@ always performs read-only reconciliation. --reconcile-request refuses a missing 
 --resume-request continues an admitted candidate request before its first Q workflow
 POST, reusing an exact existing Q ref after interrupted creation. After a
 qualification POST it is observation-only, never a redispatch.
-Fresh validation checks committed mock exports before dispatch. For diagnostics or
-historical candidates, --skip-local-mock-preflight logs and skips only this local check.
-Build-only and retained requests are unchanged.
 Retain the artifact until operator cleanup; its loss never proves non-execution.
 Frozen tooling must declare FULL_RELEASE_DISPATCH_WITNESS_CONTRACT=1 before a new request.
 Prints the frozen candidate/tooling, effective profile, group, and soak selection
@@ -450,7 +444,6 @@ export function parseArgs(argv: string[]) {
     specifiedInputs: [] as string[],
     pinAdmissionWorkflow: false,
     keepBranch: false,
-    skipLocalMockPreflight: false,
     dryRun: false,
     inputs,
   };
@@ -492,10 +485,6 @@ export function parseArgs(argv: string[]) {
     }
     if (arg === "--keep-branch") {
       args.keepBranch = true;
-      continue;
-    }
-    if (arg === "--skip-local-mock-preflight") {
-      args.skipLocalMockPreflight = true;
       continue;
     }
     if (arg === "--dry-run") {
@@ -564,20 +553,9 @@ export function parseArgs(argv: string[]) {
   if (Object.hasOwn(args.inputs, "expected_sha")) {
     throw new Error("SHA-pinned release validation reserves expected_sha for the resolved --sha");
   }
-  if (
-    Object.hasOwn(args.inputs, "qualification_baselines_json") &&
-    args.trustedWorkflowRef !== "candidate"
-  ) {
-    throw new Error("Explicit qualification baselines require candidate admission");
-  }
-  if (
-    Object.hasOwn(args.inputs, "publication_artifact_source_json") &&
-    (args.trustedWorkflowRef !== "candidate" ||
-      args.inputs.rerun_group !== "all" ||
-      args.inputs.reuse_evidence !== "true")
-  ) {
+  if (Object.hasOwn(args.inputs, "qualification_baselines_json")) {
     throw new Error(
-      "Explicit publication artifacts require candidate admission, rerun_group=all, and reuse_evidence=true",
+      "SHA-pinned qualification resolves its candidate-owned baselines before admission; qualification_baselines_json is reserved",
     );
   }
   if (Object.hasOwn(args.inputs, "trusted_workflow_json")) {
@@ -879,15 +857,12 @@ function validatePublishCandidateChangelog(
     resolveReleaseContextIdentity(targetContextRef, targetVersion)?.releaseTag ??
     `v${targetVersion}`;
   try {
-    const checked = validateCandidateChangelog({
+    validateCandidateChangelog({
       rootDir: process.cwd(),
       repository: REPOSITORY,
       tag: releaseTag,
       targetSha,
     });
-    for (const diagnostic of checked.releaseNotesProvenance.diagnostics ?? []) {
-      console.warn("Changelog warning: " + diagnostic);
-    }
   } catch (error) {
     throw new Error(
       `Candidate ${targetSha} would fail the pnpm release:candidate changelog gates for ${releaseTag}: ${error instanceof Error ? error.message : String(error)}. Fix the release notes or contribution record on the release branch (its recorded target must be reachable from the candidate), then validate the new candidate SHA.`,
@@ -1106,23 +1081,17 @@ function resolveDispatchSelection(workflowSha: string, overrides: Record<string,
     publication_selection_json,
     extension_test_exclude_patterns_json,
     qualification_baselines_json,
-    publication_artifact_source_json,
     known_flaky_jobs_json,
     ...wireOverrides
   } = overrides;
   const laneInputs =
-    extension_test_exclude_patterns_json === undefined &&
-    qualification_baselines_json === undefined &&
-    publication_artifact_source_json === undefined
+    extension_test_exclude_patterns_json === undefined && qualification_baselines_json === undefined
       ? undefined
       : {
           ...(extension_test_exclude_patterns_json === undefined
             ? {}
             : { extension_test_exclude_patterns_json }),
           ...(qualification_baselines_json === undefined ? {} : { qualification_baselines_json }),
-          ...(publication_artifact_source_json === undefined
-            ? {}
-            : { publication_artifact_source_json }),
         };
   requireDispatch(
     laneInputs === undefined || workflow.env.FULL_RELEASE_LANE_INPUTS_CONTRACT === "1",
@@ -1301,14 +1270,17 @@ function readActiveConcurrencyRuns(request: DispatchRequest) {
       requireDispatch(
         isJsonRecord(value) &&
           Array.isArray(value.workflow_runs) &&
-          value.workflow_runs.length <= RUN_PAGE_SIZE &&
           Number.isSafeInteger(value.total_count) &&
           Number(value.total_count) >= 0 &&
           Number(value.total_count) <= RUN_PAGE_SIZE * MAX_RUN_PAGES,
         "Active run inventory is incomplete or exceeds its bound",
       );
       total ??= Number(value.total_count);
-      const expectedPageSize = Math.min(RUN_PAGE_SIZE, total - statusCount);
+      requireDispatch(
+        value.total_count === total &&
+          value.workflow_runs.length === Math.min(RUN_PAGE_SIZE, total - statusCount),
+        "Active run pagination changed or is incomplete",
+      );
       for (const item of value.workflow_runs) {
         requireDispatch(
           isJsonRecord(item) &&
@@ -1322,45 +1294,25 @@ function readActiveConcurrencyRuns(request: DispatchRequest) {
         statusCount += 1;
       }
       const next = response.headers.get("link")?.match(/<([^>]+)>;\s*rel="next"/u)?.[1];
-      if (next) {
-        const url = new URL(next);
-        requireDispatch(
-          url.origin === "https://api.github.com" &&
-            url.pathname === `/repos/${REPOSITORY}/actions/workflows/${request.workflowId}/runs` &&
-            url.searchParams.get("page") === String(page + 1) &&
-            url.searchParams.get("event") === "workflow_dispatch" &&
-            url.searchParams.get("status") === status &&
-            url.searchParams.get("per_page") === String(RUN_PAGE_SIZE),
-          "Active run pagination changed scope",
-        );
-      }
-      if (value.total_count !== total || value.workflow_runs.length !== expectedPageSize) {
-        // Only a well-formed page can be transient: restart every status after a count change.
-        return undefined;
-      }
       if (statusCount === total) {
         requireDispatch(!next, "Active run pagination is uncertain");
         break;
       }
       requireDispatch(next, "Active run inventory omitted its next page");
+      const url = new URL(next);
+      requireDispatch(
+        url.origin === "https://api.github.com" &&
+          url.pathname === `/repos/${REPOSITORY}/actions/workflows/${request.workflowId}/runs` &&
+          url.searchParams.get("page") === String(page + 1) &&
+          url.searchParams.get("event") === "workflow_dispatch" &&
+          url.searchParams.get("status") === status &&
+          url.searchParams.get("per_page") === String(RUN_PAGE_SIZE),
+        "Active run pagination changed scope",
+      );
     }
     requireDispatch(statusCount === total, "Active run inventory exceeded its page bound");
   }
   return runs;
-}
-
-function readStableActiveConcurrencyRuns(request: DispatchRequest) {
-  for (const delay of [0, 2_000, 4_000]) {
-    if (delay > 0) {
-      console.warn("Active run pagination changed or is incomplete; rescanning before dispatch.");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    }
-    const runs = readActiveConcurrencyRuns(request);
-    if (runs) {
-      return runs;
-    }
-  }
-  throw new Error("Active run pagination changed or is incomplete after three scans");
 }
 
 function assertNoActiveConcurrencyRun(request: DispatchRequest) {
@@ -1368,7 +1320,7 @@ function assertNoActiveConcurrencyRun(request: DispatchRequest) {
     inputs: request.inputs,
     effectiveSoak: request.effectiveSoak,
   });
-  const active = readStableActiveConcurrencyRuns(request).filter((workflowRun) =>
+  const active = readActiveConcurrencyRuns(request).filter((workflowRun) =>
     stringValue(workflowRun.head_branch).startsWith(branchPrefix),
   );
   for (const workflowRun of active) {
@@ -2288,19 +2240,6 @@ async function main() {
   if (admissionWorkflowSha) {
     assertAdmissionContract(admissionWorkflowSha);
   }
-  if (args.inputs.rerun_group !== "build-only") {
-    if (args.skipLocalMockPreflight) {
-      console.warn(
-        `Skipping local mock-export preflight for ${targetSha} (--skip-local-mock-preflight)`,
-      );
-    } else {
-      const { checkFrozenMockExports } = await import("./check-test-mock-exports.mts");
-      requireDispatch(
-        checkFrozenMockExports(process.cwd(), targetSha) === 0,
-        `Local mock-export preflight failed for ${targetSha}; no workflow was dispatched. Fix the candidate or use --skip-local-mock-preflight to defer to hosted validation.`,
-      );
-    }
-  }
   if (candidateOwned) {
     warnCandidateToolingLag(workflowSha);
     const baselinePolicy: unknown = JSON.parse(
@@ -2320,26 +2259,14 @@ async function main() {
         publishedVersions.every((entry) => typeof entry === "string"),
       "npm did not return the published baseline version inventory",
     );
-    const selectedBaselines =
-      args.inputs.qualification_baselines_json === undefined
-        ? resolveQualificationBaselines({
-            candidateVersion: targetVersion,
-            targetContextRef,
-            publishedVersions,
-            oldestSupportedVersion: baselinePolicy.oldestSupportedBaseline,
-          })
-        : validateQualificationBaselines(JSON.parse(args.inputs.qualification_baselines_json), {
-            candidateVersion: targetVersion,
-            targetContextRef,
-          });
-    requireDispatch(
-      selectedBaselines.upgradeSurvivorBaselines.every((spec: string) =>
-        publishedVersions.includes(spec.slice("openclaw@".length)),
-      ),
-      "Selected qualification baselines must be published stable predecessors",
+    args.inputs.qualification_baselines_json = JSON.stringify(
+      resolveQualificationBaselines({
+        candidateVersion: targetVersion,
+        targetContextRef,
+        publishedVersions,
+        oldestSupportedVersion: baselinePolicy.oldestSupportedBaseline,
+      }),
     );
-    // Freeze explicit selections before admission, just like freshly resolved tuples.
-    args.inputs.qualification_baselines_json = JSON.stringify(selectedBaselines);
   }
   const candidateAuthorityActor =
     args.inputs.validation_purpose === "publish"
@@ -2470,17 +2397,6 @@ async function main() {
   console.log(`Tooling SHA: ${workflowSha}`);
   console.log(`Trusted workflow ref: ${args.trustedWorkflowRef}`);
   console.log(`Temporary workflow ref: ${branch}`);
-
-  if (
-    candidateOwned &&
-    publicationIntent.validationPurpose === "publish" &&
-    selection.inputs.rerun_group === "all" &&
-    !args.inputs.publication_artifact_source_json
-  ) {
-    console.warn(
-      "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
-    );
-  }
 
   await executeFrozenDispatch({
     args,

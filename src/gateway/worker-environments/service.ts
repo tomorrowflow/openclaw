@@ -37,7 +37,6 @@ import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projectio
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { createPreparedWorkerPool } from "./prepared-pool.js";
-import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
 import { createWorkerProviderLifecycle } from "./provider-lifecycle.js";
 import type { WorkerEnvironmentAbandonment } from "./provider-lifecycle.types.js";
 import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
@@ -201,12 +200,6 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     providerFor: providerLifecycle.providerFor,
     withLock,
   });
-  const refreshPreparedEnvironment = createPreparedWorkerRefresh({
-    ...options,
-    signal: scope.signal,
-    withLock,
-  });
-
   const sessionAttachments = createWorkerEnvironmentSessionAttachments({
     ...options,
     providerLifecycle,
@@ -593,6 +586,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       return id ? options.resolveProvider(id)?.requiresNodeEnrollment === true : false;
     },
     get: environmentAccess.get,
+    resolveExecMemoryBoundary: environmentAccess.resolveExecMemoryBoundary,
     getDedicatedNodeLeaseSignal: providerLifecycle.getDedicatedNodeLeaseSignal,
     prepareProjectIntent: (...args: Parameters<typeof providerLifecycle.prepareIntent>) => {
       providerLifecycle.warmMachineShape(args[0]);
@@ -617,8 +611,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     listOperatingSystems: providerLifecycle.listOperatingSystems,
     bindPreparedWorkspace: environmentAccess.bindPreparedWorkspace,
     refreshPreparedEnvironment: async (
-      request: Parameters<ReturnType<typeof createPreparedWorkerRefresh>>[0],
-    ) => environmentAccess.project(await refreshPreparedEnvironment(request)),
+      request: Parameters<typeof providerLifecycle.refreshPreparedEnvironment>[0],
+    ) => environmentAccess.project(await providerLifecycle.refreshPreparedEnvironment(request)),
     runProjectLifecycleCommand: async (
       environmentId: string,
       ownerEpoch: number,

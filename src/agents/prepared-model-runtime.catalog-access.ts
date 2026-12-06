@@ -559,9 +559,8 @@ export function createPersistentModelCatalogAccess(
     if (pending || !published.inventory) {
       return;
     }
-    const now = Date.now();
     const providers = [...published.inventory.providers]
-      .filter(([, { expiresAt }]) => expiresAt !== undefined && expiresAt <= now)
+      .filter(([, { expiresAt }]) => expiresAt !== undefined && expiresAt <= Date.now())
       .map(([provider]) => provider);
     if (providers.length) {
       void acquireCatalog({ providerIds: providers, refresh: true }, "expiry").catch(
@@ -574,7 +573,7 @@ export function createPersistentModelCatalogAccess(
     trigger: "request" | "expiry" = "request",
   ): Promise<ModelCatalogSnapshot> => {
     assertCurrent();
-    // Expiry renews inventory without invalidating still-fresh sibling metadata feeds.
+    // Expiry renews in the background: no pending check, and fresh sibling feeds stay valid.
     const refreshResponses = options.refresh === true && trigger === "request";
     if (
       !options.refresh &&
@@ -584,7 +583,7 @@ export function createPersistentModelCatalogAccess(
       eligibleProviders.every((provider) => published.inventory?.providers.has(provider))
     ) {
       refreshExpiredModelCatalog();
-      return await acquireNativeCatalog();
+      return options.includeNative === false ? published.catalog : await acquireNativeCatalog();
     }
     const requestedProviders = [
       ...new Set((options.providerIds ?? eligibleProviders).map(normalizeProvider)),
@@ -603,9 +602,12 @@ export function createPersistentModelCatalogAccess(
     // The first unscoped demand must still acquire complete provider inventory.
     const fullRefresh =
       !options.providerIds && (!options.changedOnly || !published.inventory?.fullProviderDiscovery);
-    const includeNative = trigger === "request" && hasNativeCatalog && !options.changedOnly;
-    const nativeScope = options.providerIds ? requestedProviders : undefined;
-    const nativeProviders = includeNative ? nativeScope : [];
+    const includeNative =
+      trigger === "request" &&
+      hasNativeCatalog &&
+      !options.changedOnly &&
+      options.includeNative !== false;
+    const nativeProviders = includeNative ? options.providerIds && requestedProviders : [];
     if (!providers.length && !includeNative && !fullRefresh) {
       return published.catalog ?? staticCatalog;
     }
@@ -615,10 +617,12 @@ export function createPersistentModelCatalogAccess(
         current.providers === undefined ||
         (!fullRefresh && providers.every((provider) => current.providers!.includes(provider)));
       const coversNative =
-        !includeNative ||
-        current.nativeProviders === undefined ||
-        (nativeProviders !== undefined &&
-          nativeProviders.every((provider) => current.nativeProviders!.includes(provider)));
+        options.includeNative === false
+          ? current.nativeProviders?.length === 0
+          : !includeNative ||
+            current.nativeProviders === undefined ||
+            (nativeProviders !== undefined &&
+              nativeProviders.every((provider) => current.nativeProviders!.includes(provider)));
       // An ordinary acquisition may consume a warm HTTP response; it cannot satisfy refresh.
       if (coversProviders && coversNative && (!refreshResponses || current.refresh)) {
         return current.promise;
@@ -626,7 +630,9 @@ export function createPersistentModelCatalogAccess(
       await current.promise.catch(() => undefined);
       return acquireCatalog(options, trigger);
     }
-    attempt.setPending(fullRefresh || providers.length ? providers : undefined);
+    if (trigger === "request") {
+      attempt.setPending(fullRefresh || providers.length ? providers : undefined);
+    }
     const providerIds = fullRefresh ? undefined : providers;
     // Each failed acquisition advances backoff once; worker recovery and rejection share it.
     let providerFailureRecorded = false;
@@ -662,7 +668,7 @@ export function createPersistentModelCatalogAccess(
         attempt.published(providerIds, "provider", () => publishCatalog(candidate, "provider"));
       }
       const catalog = includeNative
-        ? await acquireNativeCatalog(nativeScope, undefined, options.refresh)
+        ? await acquireNativeCatalog(nativeProviders, undefined, options.refresh)
         : (published.catalog ?? staticCatalog);
       // Completed discovery cannot satisfy a later refresh while generation custody settles.
       if (pending) {

@@ -2680,18 +2680,17 @@ describe("startGatewayConfigReloader", () => {
   registerInvalidConfigReloadTests(tempDirs);
 
   it("preserves watcher echo restart intent while coalescing a newer write", async () => {
-    const { clock, scheduler } = createConfigReloadTestClock();
     const { promise: pluginReadStarted, resolve: recordPluginReadStarted } = createDeferred();
     const { promise: pluginReadGate, resolve: releasePluginRead } = createDeferred();
-    const latestConfig = configWithReload({ hooks: { enabled: false } });
-    const harness = await createReadyReloader(async () => snapshotOf(latestConfig, "latest-c"), {
-      scheduler,
-      readPluginInstallRecords: async () => {
-        recordPluginReadStarted();
-        await pluginReadGate;
-        return {};
-      },
+    const readPluginInstallRecords = vi.fn(async () => {
+      recordPluginReadStarted();
+      await pluginReadGate;
+      return {};
     });
+    const readSnapshot = vi.fn(async () =>
+      snapshotOf({ gateway: { reload: {} }, hooks: { enabled: false } }, "latest-c"),
+    );
+    const harness = await createReadyReloader(readSnapshot, { readPluginInstallRecords });
 
     const pendingApplication = createRuntimeConfigWriteApplication();
     const restartIntent = { mode: "restart", reason: "committed write requires restart" } as const;
@@ -2699,7 +2698,7 @@ describe("startGatewayConfigReloader", () => {
       ...makeZeroDebounceHookWrite("active-a"),
       afterWrite: { mode: "none", reason: "active A intent" },
     });
-    const activeReload = clock.advanceBy(0);
+    await vi.advanceTimersByTimeAsync(0);
     await pluginReadStarted;
 
     const latestApplication = createRuntimeConfigWriteApplication();
@@ -2710,19 +2709,21 @@ describe("startGatewayConfigReloader", () => {
       ),
     );
     harness.watcher.emit("change");
+    const latestConfig = configWithReload({ hooks: { enabled: false } }) satisfies OpenClawConfig;
     harness.emitWrite(
       attachRuntimeConfigWriteApplication(
-        makeWrite(latestConfig, "latest-c", {
+        {
+          ...makeZeroDebounceHookWrite("latest-c"),
+          snapshot: snapshotOf(latestConfig, "latest-c"),
+          sourceConfig: latestConfig,
+          runtimeConfig: latestConfig,
           afterWrite: { mode: "none", reason: "latest C intent" },
-        }),
+        },
         latestApplication,
       ),
     );
-    // Deliver the coalesced wake while A is active, then drive the retry it queues on completion.
-    await clock.advanceBy(0);
     releasePluginRead();
-    await activeReload;
-    await clock.advanceBy(0);
+    await flushReload(harness.reloader);
     await expect(pendingApplication.result).resolves.toBe("superseded");
     await expect(latestApplication.result).resolves.toBe("restart-pending");
     const [restartPlan, restartedConfig] = getOnlyRestartCall(harness);

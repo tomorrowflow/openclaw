@@ -265,6 +265,8 @@ async function generateDashboardSessionTitle(params: {
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
   utilityOnly?: boolean;
+  /** The caller keeps its own name when no model answers, instead of a crustacean slug. */
+  callerFallback?: boolean;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -274,9 +276,12 @@ async function generateDashboardSessionTitle(params: {
   const sourceText = params.sourceText;
   const primary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!primary) {
-    // No configured model can write a title; report it like a failed model.
+    // No configured model can write a title; take the same fallback as a failed model.
+    if (params.utilityOnly || params.callerFallback) {
+      return null;
+    }
     params.onFallback?.();
-    return null;
+    return createCrustaceanSlug();
   }
   const agentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
     provider: primary.primaryProvider,
@@ -284,8 +289,7 @@ async function generateDashboardSessionTitle(params: {
     cfg: params.cfg,
   });
   const { preferredProfile, primaryModelRef: regularModelRef } = primary;
-  // A role that refuses every utility model skips the utility pass without an attempt;
-  // the regular pass below is the session's own permitted model.
+  // If this role refuses every utility model, use only the permitted regular route.
   const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -335,7 +339,7 @@ async function generateDashboardSessionTitle(params: {
   }
   // Speculative utility-only naming must not persist a provisional title that
   // would skip the healthy primary-model pass after send.
-  if (params.utilityOnly) {
+  if (params.utilityOnly || params.callerFallback) {
     return null;
   }
   // Saved titles also name Git branches; never persist raw prompt text as a fallback.
@@ -373,6 +377,20 @@ export async function prepareDashboardSessionTitle(params: {
     // Speculation is optional; a failed utility pass must not invent a title.
     return null;
   }
+}
+
+/** Names a new automation from its prompt with the session title models, or null to keep the caller's name. */
+export async function generateAutomationName(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  message: string;
+  abortSignal?: AbortSignal;
+  operatorAuthority: AdmittedRunOperatorAuthority;
+}): Promise<string | null> {
+  const sourceText = resolveSessionTitleSource(params.message);
+  return sourceText
+    ? await generateDashboardSessionTitle({ ...params, sourceText, callerFallback: true })
+    : null;
 }
 
 /** Worktree callers bound their own wait without cancelling another naming owner's request. */

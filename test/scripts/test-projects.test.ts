@@ -307,7 +307,7 @@ describe("scripts/test-projects changed-target routing", () => {
       ["scripts/ci-check-plan.mts"],
       testFiles(
         "test/scripts",
-        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation",
+        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-scripts-only-lint",
       ),
     );
   });
@@ -1288,6 +1288,11 @@ export const single = {
           databaseWorkerCoreTestFiles.filter((file) => file.startsWith("src/gateway/")),
           forwardedArgs,
         ),
+        runPlan(
+          "cli-process",
+          ["src/gateway/server-database-engine-cron.postgres.test.ts"],
+          forwardedArgs,
+        ),
       ]);
     },
   );
@@ -1504,6 +1509,19 @@ export const single = {
         }
       }
     }
+  });
+
+  it("keeps PostgreSQL CLI deadlines outside parallel database fixtures", () => {
+    const processes = [
+      "src/gateway/server-database-engine-cron.postgres.test.ts",
+      "src/infra/database-engine/config-preflight.postgres.test.ts",
+    ];
+    const matrix = "src/infra/database-engine/matrix-roots.postgres.test.ts";
+    const plans = planRuns([...processes, matrix]);
+    expect(plans.map(({ config, includePatterns }) => [config, includePatterns])).toEqual([
+      [configFile("infra"), [matrix]],
+      [configFile("cli-process"), processes],
+    ]);
   });
 
   it("adds the CLI process project for broad CLI targets", () => {
@@ -2053,7 +2071,7 @@ export const single = {
   );
 
   it("preflights targeted UI E2E specs with Playwright browser assets", () => {
-    const [spec] = runSpecs(["ui/src/pages/cron/run-transcript.e2e.test.ts"], {
+    const [spec] = runSpecs(["ui/src/pages/plugins/plugin-skills.e2e.test.ts"], {
       baseEnv: {},
     });
 

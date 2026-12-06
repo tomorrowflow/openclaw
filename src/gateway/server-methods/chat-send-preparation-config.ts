@@ -25,11 +25,10 @@ export function chatSendPreparationConfig(
   entry?: SessionEntry,
   request?: Pick<NormalizedChatSendRequest, "explicitOrigin">,
   sessionKey?: string,
-  inheritedModel?: ReturnType<typeof resolveSessionModelRef>,
 ) {
   const defaults = cfg.agents?.defaults;
   const agent = resolveAgentEntry(cfg, agentId);
-  const selected = inheritedModel ?? resolveSessionModelRef(cfg, entry, agentId);
+  const selected = resolveSessionModelRef(cfg, entry, agentId);
   const { refs, repairConfigPath } = resolveConfiguredModelPolicyAllow({ cfg, agentId });
   const fallbacks =
     modelFallbackOverrideFromAvailability(
@@ -45,9 +44,10 @@ export function chatSendPreparationConfig(
       }),
     ) ?? [];
   const modelRefs = [
-    selected,
+    ...(selected ? [selected] : []),
     ...fallbacks.flatMap((model) => {
-      const parsed = parseModelRef(model, selected.provider);
+      // Without a primary no turn runs, so its fallbacks need no provider config.
+      const parsed = selected && parseModelRef(model, selected.provider);
       return parsed ? [parsed] : [];
     }),
   ];

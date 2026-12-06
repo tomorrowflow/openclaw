@@ -16,6 +16,7 @@ import {
   type PluginCache,
 } from "../plugins/plugin-cache.js";
 import { setActiveDegradedPlugins } from "../plugins/runtime-degraded-state.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { restorePrivateStateStoreModes } from "../state/openclaw-state-db-permissions.js";
 import {
   readAdmittedConfigSnapshot,
@@ -230,10 +231,9 @@ async function prepareStartupConfig(
       prepareUnwrittenWebhookCompletion,
       readWebhookCompletion,
     } = await import("./doctor/shared/legacy-webhook-pins.js");
-    const webhookCompletion = await measureDoctorConfigPreflightStep(
-      "webhook-completion-read",
+    const webhookCompletion = await withLiveStateReads(
       () => readWebhookCompletion(read.snapshot.sourceConfig, env),
-      measure,
+      { startupConfig: true },
     );
     const pendingWebhookChannels =
       webhookCompletion === true

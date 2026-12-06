@@ -59,7 +59,7 @@ function compatRecord(
 }
 
 const DIRECT_UPGRADE_REMOVAL_BLOCKER =
-  "Removal blocker: supported direct upgrades can still carry this input. Removable once the update contract routes affected releases through a bridge release.";
+  "Removal blocker: direct upgrades from 2026.6.33–6.35 and 2026.7.33–7.35 are supported (docs/install/updating.md:2230), and those releases accept this input without running this migration. Removable once the update contract routes those releases through a bridge release.";
 
 function julyDeprecatedCompatRecord(
   code: string,

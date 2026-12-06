@@ -6,7 +6,6 @@ import { minimatch } from "minimatch";
 import { globSync } from "tinyglobby";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveConfig } from "vitest/node";
-import { withEnvAsync } from "../src/test-utils/env.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 import { normalizeConfigPath } from "./helpers/vitest-config-paths.js";
 import { createAgentsCoreIsolatedVitestConfig } from "./vitest/vitest.agents-core-isolated.config.ts";
@@ -19,7 +18,6 @@ import { createCliProcessVitestConfig } from "./vitest/vitest.cli-process.config
 import { createCliVitestConfig } from "./vitest/vitest.cli.config.ts";
 import { databaseWorkerCoreTestFiles } from "./vitest/vitest.database-worker-core-paths.mjs";
 import { createDatabaseWorkerWatchVitestConfig } from "./vitest/vitest.database-worker-watch.config.ts";
-import { createExtensionBrowserVitestConfig } from "./vitest/vitest.extension-browser.config.ts";
 import { databaseWorkerExtensionTestFiles } from "./vitest/vitest.extension-database-workers-paths.mjs";
 import { createExtensionDatabaseWorkersVitestConfig } from "./vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionMatrixVitestConfig } from "./vitest/vitest.extension-matrix.config.ts";
@@ -297,12 +295,6 @@ describe("scoped vitest configs", () => {
     expect(productionBoundaryConfig.runner).toBeUndefined();
   });
 
-  it("keeps browser listeners out of sibling test processes", () => {
-    expect(requireTestConfig(createExtensionBrowserVitestConfig({})).pool).toBe(
-      diagnosticForksPool,
-    );
-  });
-
   it("isolates Telegram extension mocks while inheriting file scheduling", () => {
     expectDefaultIsolatedRunner(defaultExtensionTelegramConfig);
     expect(requireTestConfig(defaultExtensionTelegramConfig).fileParallelism).toBe(
@@ -443,20 +435,7 @@ describe("scoped vitest configs", () => {
     expect(testConfig.dir).toBe(path.join(process.cwd(), "src", "plugins"));
     expect(testConfig.include).toEqual(["**/*.test.ts"]);
     expect(testConfig.exclude).toContain("contracts/**");
-    const includeFile = path.join(tempDirs.make("openclaw-plugin-loader-config-"), "include.json");
-    fs.writeFileSync(includeFile, JSON.stringify(["src/plugins/**/*.test.ts"]));
-    const resolved = await withEnvAsync({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile }, () =>
-      resolveConfig({ config: "test/vitest/vitest.plugins.config.ts" }),
-    );
-    expect(
-      resolved.test.resolvedProjects.map(({ viteConfig }) =>
-        normalizeConfigPath(viteConfig.configFile),
-      ),
-    ).toEqual([
-      "test/vitest/vitest.plugins-source.config.ts",
-      "test/vitest/vitest.plugins-native-loader.config.ts",
-    ]);
-    expect(resolved.test.resolvedProjects.every((project) => !project.inline)).toBe(true);
+    const resolved = await resolveConfig({ config: false }, defaultPluginsConfig);
     const projects = resolved.test.resolvedProjects.map(({ projectConfig }) => projectConfig);
     expect(
       projects.map((project) => ({

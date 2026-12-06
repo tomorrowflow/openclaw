@@ -37,7 +37,7 @@ export async function prepareAndAdmitChatSend(
   options?: {
     sessionCreate?: boolean;
     trustedSystemInput?: boolean;
-    spawningParentOpening?: true;
+    activeSteer?: { runId: string; profileId: string };
     isDirectExternalUser?: boolean;
     goalResume?: SessionGoalOperation & { action: "resume" };
     providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
@@ -46,23 +46,15 @@ export async function prepareAndAdmitChatSend(
   releaseSessionStorage?: () => void,
 ) {
   const phase = diagnostics?.scope("admission");
-  const assertCurrent =
-    sessionMutationAuthorization || hasCurrentClientAuthority
-      ? () => {
-          sessionMutationAuthorization?.assertCurrent();
-          if (hasCurrentClientAuthority?.() === false) {
-            throw new Error("Gateway caller authority is no longer active.");
-          }
-        }
-      : undefined;
+  const assertCurrent = sessionMutationAuthorization?.assertCurrent;
   const withCurrent = sessionMutationAuthorization?.withCurrent;
   const assertCurrentAsync = async () =>
     withCurrent ? withCurrent(() => assertCurrent?.()) : assertCurrent?.();
   const normalization = normalizeChatSendRequest({
     params,
     client,
+    ...(options?.activeSteer ? { activeSteer: options.activeSteer } : {}),
     ...(options?.trustedSystemInput ? { trustedSystemInput: true } : {}),
-    ...(options?.spawningParentOpening ? { spawningParentOpening: true } : {}),
     ...(options?.goalResume ? { goalResume: options.goalResume } : {}),
     ...(options?.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: options.providerReviewAcknowledgment }
@@ -145,6 +137,7 @@ export async function prepareAndAdmitChatSend(
     context,
     client,
     assertCurrent,
+    sessionMutationAuthorization,
     assertCurrentAsync,
     withCurrent,
   };

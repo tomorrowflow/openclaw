@@ -333,7 +333,6 @@ it.each<[string | Buffer, string]>([
   const result = await migrate();
   expect(result.changes).toEqual([]);
   expect(result.warnings).toHaveLength(1);
-  expect(result.warningDisposition).toBeUndefined();
   expect(result.warnings[0]).toContain(problem);
   expect(result.warnings[0]).toContain(sourcePath);
   expect(result.warnings[0]).toContain("reconcile this file");

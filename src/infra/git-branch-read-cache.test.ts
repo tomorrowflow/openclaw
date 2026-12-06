@@ -22,21 +22,19 @@ it.each(["selected folder", "intermediate ancestor"])(
     const inner = path.join(outer, "packages", "widget");
     const selected = location === "selected folder" ? inner : path.join(inner, "src");
     await fs.mkdir(selected, { recursive: true });
-    const read = (onRefresh?: () => void) =>
+    const read = () =>
       runGitReadOperation(
         { type: "repository.branches", input: { repoRoot: selected } },
-        { snapshot: true, onRefresh },
+        { snapshot: true },
       );
-    // The cold snapshot can still be refreshing while the Git worker starts.
-    const outerRefresh = Promise.withResolvers<void>();
-    expect(await read(outerRefresh.resolve)).toEqual({ branches: [], refreshing: true });
-    await outerRefresh.promise;
-    expect(await read()).toEqual({
-      branches: [
-        { name: "outer-main", kind: "local" },
-        { name: "outer-side", kind: "local" },
-      ],
-      headBranch: "outer-main",
+    await vi.waitFor(async () => {
+      expect(await read()).toEqual({
+        branches: [
+          { name: "outer-main", kind: "local" },
+          { name: "outer-side", kind: "local" },
+        ],
+        headBranch: "outer-main",
+      });
     });
 
     await initializeGitFixture(path.dirname(inner), "widget", "README.md", "inner\n");

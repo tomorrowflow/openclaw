@@ -74,6 +74,20 @@ export async function refreshCodexThreadPolicy(
   );
 }
 
+/** No later lifecycle step can bring back a replaced reviewed thread; only a fresh one can continue. */
+export function assertReviewedThread<Binding extends { threadId: string } | undefined>(
+  acknowledgment: CodexStartOrResumeThreadParams["params"]["providerReviewAcknowledgment"],
+  binding: Binding,
+): Binding {
+  const reviewedThreadId = acknowledgment?.read().review.nativeThreadId;
+  if (reviewedThreadId !== undefined && binding?.threadId !== reviewedThreadId) {
+    throw new Error(
+      "This chat's Codex thread isn't the one the provider reviewed. Reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+    );
+  }
+  return binding;
+}
+
 /**
  * Refreshes skills, persona, and memory instructions on a live thread whose generic policy cannot
  * change (ephemeral threads have no resume source). The refresh is a client-authored
@@ -83,11 +97,11 @@ export async function refreshCodexThreadInstructions(
   params: CodexThreadHandoffParams & { refreshableInstructions: string | undefined },
 ): Promise<void> {
   const notice =
-    "The following is the complete current OpenClaw refreshable thread instructions. It replaces earlier OpenClaw-supplied skills, persona, and memory instructions in this conversation.\n\n";
+    "The following is the complete current OpenClaw refreshable thread instructions. It replaces the earlier refreshable instructions in this conversation.\n\n";
   const text =
     notice +
     (params.refreshableInstructions ??
-      "The current OpenClaw refreshable thread instructions are empty; earlier OpenClaw-supplied skills, persona, and memory instructions are withdrawn.");
+      "The current OpenClaw refreshable thread instructions are empty; earlier refreshable instructions are withdrawn.");
   await injectCodexThreadDeveloperHandoff(params, text);
 }
 

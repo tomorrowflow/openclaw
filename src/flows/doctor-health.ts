@@ -223,22 +223,16 @@ async function runDoctorHealthFlowWithResult(
         ),
       );
     }
-    // Managed updates already own retained-runtime cleanup; standalone repair can run it live.
-    if (
-      !repairMode.updateInProgress &&
-      !writeAuthority &&
-      (repairMode.shouldRepair || interactiveRepair)
-    ) {
+    if (repairMode.shouldRepair) {
+      const { cleanupRetainedUpdateRuntimesBeforeMaintenance } =
+        await import("../commands/doctor-retained-runtime.js");
       try {
-        const { cleanupRetainedUpdateRuntimesBeforeMaintenance } =
-          await import("../commands/doctor-retained-runtime.js");
         await measure("doctor.retained-runtimes", () =>
           cleanupRetainedUpdateRuntimesBeforeMaintenance(process.env),
         );
       } catch (error) {
         effectiveRuntime.error(formatErrorMessage(error));
       }
-      signal?.throwIfAborted();
     }
     const [{ beginDoctorMaintenance }, { createDoctorOriginalCaptureHook }] = await Promise.all([
       import("../commands/doctor-maintenance.js"),
@@ -533,18 +527,17 @@ async function runDoctorHealthFlowWithResult(
           );
         }
       }
-      if (
-        ctx &&
-        maintenance &&
-        ctx.prompter.shouldRepair &&
-        doctorMode.isDoctorUpdateRepairMode(ctx.prompter.repairMode) &&
-        sqliteReclamationAgents
-      ) {
+      if (ctx && maintenance && ctx.prompter.shouldRepair) {
         const activeMaintenance = maintenance;
-        const agents = sqliteReclamationAgents;
-        await measure("doctor.sqlite-reclamation", () =>
-          activeMaintenance.enableSqliteReclamation(agents),
-        );
+        if (
+          doctorMode.isDoctorUpdateRepairMode(ctx.prompter.repairMode) &&
+          sqliteReclamationAgents
+        ) {
+          const agents = sqliteReclamationAgents;
+          await measure("doctor.sqlite-reclamation", () =>
+            activeMaintenance.enableSqliteReclamation(agents),
+          );
+        }
       }
     } catch (error) {
       failure = error;

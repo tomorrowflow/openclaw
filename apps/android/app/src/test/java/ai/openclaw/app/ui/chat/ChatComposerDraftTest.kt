@@ -524,18 +524,6 @@ class ChatComposerDraftTest {
   }
 
   @Test
-  fun emptyDraftGuardFollowsOwnerResolutionAndRemembersRetypedInput() {
-    val store = ChatComposerTextDraftStore()
-    val alias = ChatComposerOwner("gateway", "main", "main")
-    val canonical = alias.copy(sessionKey = "agent:main:main")
-    val guard = store.captureForRestore(alias)
-    assertEquals(setOf(alias), store.migrateMatching(canonical, canonical.sessionKey))
-    store[canonical] = "newer work"
-    store[canonical] = ""
-    assertTrue(guard.edited)
-  }
-
-  @Test
   fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
     val owner = ChatComposerOwner("gateway", "main", "first")
     val store = ChatComposerTextDraftStore()

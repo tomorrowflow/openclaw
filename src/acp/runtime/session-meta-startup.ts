@@ -11,13 +11,17 @@ import {
   type SessionStoreTarget,
 } from "../../config/sessions/targets.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
+import {
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseAdmissionRefusal,
+} from "../../state/agent-database-admission.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.paths.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import { readTrial, resolvePrefix } from "../../update/store.js";
 import { acpSessionRowMatchesEntry, buildAcpDatabaseSessionKey } from "./session-meta-keys.js";
 import { legacyAcpSessionKeyCandidates } from "./session-meta-migration-keys.js";
 import { resolveSessionStorePathForAcp } from "./session-meta-store.js";
@@ -43,6 +47,7 @@ export async function assertAcpSessionKeysMigratedForStartup(
   if (!result) {
     return;
   }
+  const trialPhase = (await readTrial(resolvePrefix(env)))?.phase;
   const candidateAgentIds = [...new Set([...listAgentIds(cfg), ...admittedAgentIds])];
   const admittedPath = admittedDatabase
     ? resolveOpenClawAgentSqlitePath(admittedDatabase)
@@ -50,9 +55,11 @@ export async function assertAcpSessionKeysMigratedForStartup(
   // Historical ACP rows do not admit retired stores. Keep physical shared stores
   // in scope, and let the admission owner's refusals defer configured stores.
   const configuredPaths = resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env });
-  const refusals = admittedDatabase ? [] : listAgentDatabaseAdmissionRefusals({ env });
-  const refusedAgents = new Set(refusals.map(({ agentId }) => agentId));
-  const refusedPaths = refusals.flatMap(({ paths }) => paths);
+  const refusedPaths = admittedDatabase
+    ? []
+    : listAgentDatabaseAdmissionRefusals({ env }).flatMap(
+        ({ agentId }) => readAgentDatabaseAdmissionRefusal(agentId, { env })?.paths ?? [],
+      );
   const matchesPath = createOpenClawAgentDatabasePathMatcher();
   const candidatePath = (agentId: string, storePath: string, sessionKey: string) =>
     resolveOpenClawAgentSqlitePath(
@@ -64,8 +71,8 @@ export async function assertAcpSessionKeysMigratedForStartup(
       return false;
     }
     return admittedPath === undefined
-      ? !refusedAgents.has(agentId) &&
-          !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath))
+      ? !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath)) &&
+          (trialPhase === "trial" || !readAgentDatabaseAdmissionRefusal(agentId, { env }))
       : matchesPath(pathname, admittedPath);
   };
   for (const row of result.rows) {

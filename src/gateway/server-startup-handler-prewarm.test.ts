@@ -1,3 +1,4 @@
+import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -119,6 +120,8 @@ beforeEach(() => {
   mocks.getMemoryCapabilityRegistration.mockReset();
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
   vi.spyOn(process, "availableMemory").mockReturnValue(0);
+  vi.spyOn(os, "freemem").mockReturnValue(1024 ** 3);
+  vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
 });
 
 afterEach(async () => {
@@ -379,6 +382,25 @@ it.each([false, true])(
     await vi.waitFor(() => {
       expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledTimes(skipped ? 0 : 1);
       expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledTimes(skipped ? 0 : 1);
+    });
+  },
+);
+
+it.skipIf(Boolean(process.versions.bun))(
+  "leaves host memory to requests until a later prewarm starts with enough headroom",
+  async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const free = vi.mocked(os.freemem).mockReturnValue(128 * 1024 ** 2);
+    expect(scheduleGatewayPrewarm(prewarmOptions())).toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
+    expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+
+    free.mockReturnValue(1024 ** 3);
+    sidecars.push(...scheduleGatewayPrewarm(prewarmOptions()));
+    await vi.waitFor(() => {
+      expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
+      expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
     });
   },
 );

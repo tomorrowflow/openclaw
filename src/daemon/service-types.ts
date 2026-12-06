@@ -216,8 +216,6 @@ export type SystemdGatewayInstallation =
 export type GatewayServiceReadOptions = {
   /** Inspect systemd environment sources and mount mappings before comparing state. */
   inspectStateIdentity?: boolean;
-  /** During update recovery, observe the native task without borrowing Gateway state. */
-  stateCustodyTransferred?: boolean;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;
@@ -333,6 +331,12 @@ export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
   managedDefinition?: GatewayServiceCommandSnapshot;
   managedOverrides?: GatewayServiceManagedOverrides;
   reloadPending?: true;
+  /**
+   * Observed `User=` of a system unit that runs as another non-root account than the
+   * inspecting caller. The unit stays visible, but its port, environment, and
+   * credentials belong to that account and must not become the caller's probe target.
+   */
+  foreignServiceAccount?: string;
 };
 
 export function resolveManagedGatewayServiceCommand(

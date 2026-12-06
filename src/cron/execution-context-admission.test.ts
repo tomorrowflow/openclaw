@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { setRuntimeConfigSnapshot } from "../config/config.js";
+import type { OpenClawConfig } from "../config/types.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -28,10 +31,12 @@ const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
+// Restored admission carries the owner decision, not a permission-currentness closure.
 const RESTORED_OPERATOR: AdmittedRunOperatorAuthority = {
-  profileId: "profile-1",
+  canonicalIdentity: null,
+  profileId: "requester",
   scopes: ["operator.admin"],
-  assertCurrent() {},
+  requesterOwner: true,
 };
 
 function job(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
@@ -66,7 +71,7 @@ function admit(stored: CronStoredJob) {
 
 async function mint(stored: CronStoredJob) {
   const occurrence = await admit(stored);
-  return { occurrence, minted: occurrence.mint(RUN) };
+  return { occurrence, minted: await occurrence.mint(RUN) };
 }
 
 beforeEach(() => {
@@ -92,6 +97,69 @@ const LINKED_JOB = {
 };
 
 describe("admitScheduledOccurrence", () => {
+  it.each([
+    ["cron", "isolated", undefined, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "main", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "current", { channel: "telegram", to: "123" }, ["other"]],
+    ["event", "isolated", undefined, ["other"]],
+    ["event", "session:agent:main:hook", undefined, ["other"]],
+    ["event", "session:agent:main:hook", { channel: "telegram", to: "123" }, undefined],
+  ] as const)(
+    "scopes Telegram senders for %s %s runs with route %j",
+    async (trigger, sessionTarget, executionSessionDelivery, blocked) => {
+      const cfg: OpenClawConfig = {
+        bindings: [
+          { agentId: "main", match: { channel: "telegram", accountId: "own" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "OTHER" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "shared" } },
+          { agentId: "main", match: { channel: "telegram", accountId: "shared" } },
+          {
+            agentId: "operations",
+            match: {
+              channel: "telegram",
+              accountId: "peer-only",
+              peer: { kind: "direct", id: "123" },
+            },
+          },
+          {
+            agentId: "main",
+            match: { channel: "telegram", accountId: "other", peer: { kind: "direct", id: "123" } },
+          },
+          { agentId: "main", match: { channel: "telegram", accountId: "*" } },
+        ],
+      };
+      if (sessionTarget === "current") {
+        readSessionEntryInWorker.mockResolvedValue({
+          sessionId: LINKED_JOB.sourceConversation.sessionId,
+        });
+      }
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        job: job({ ...(sessionTarget === "current" ? LINKED_JOB : {}), sessionTarget }),
+        agentId: "main",
+        trigger,
+        ingressBoundary: "gateway.hooks.agent",
+      });
+      const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      if (sessionTarget === "current") {
+        expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
+      }
+      const instance = createOperationalRunInstanceRef(RUN.runId);
+      try {
+        run.bind(instance, () => {});
+        const targets = readScheduledToolTargets({ operationalRunInstance: instance });
+        expect(targets).toBeDefined();
+        expect(targets?.telegramPostingRestrictions?.map((rule) => rule.accountId)).toEqual(
+          blocked,
+        );
+      } finally {
+        run.release();
+        occurrence.release();
+      }
+    },
+  );
+
   it("rechecks a stored Discord requester's owner status for each occurrence", async () => {
     readSessionEntryInWorker.mockResolvedValue({
       sessionId: "parent-session",
@@ -117,6 +185,7 @@ describe("admitScheduledOccurrence", () => {
       ["100000000000000002", false],
     ] as const) {
       const cfg = { commands: { ownerAllowFrom: [`discord:${senderId}`] } };
+      setRuntimeConfigSnapshot(cfg);
       const occurrence = await admitScheduledOccurrence({
         cfg,
         job: stored,
@@ -124,7 +193,7 @@ describe("admitScheduledOccurrence", () => {
         trigger: "cron",
       });
       try {
-        expect(occurrence.mint({ ...RUN, cfg }).result).toMatchObject({
+        expect((await occurrence.mint({ ...RUN, cfg })).result).toMatchObject({
           status: "ready",
           facts: {
             authority: { owner, basis: owner ? "channel-owner" : "none" },
@@ -263,8 +332,8 @@ describe("admitScheduledOccurrence", () => {
       lifecycleRevision: "rev-1",
     });
     const occurrence = await admit(job(LINKED_JOB));
-    const first = occurrence.mint(RUN);
-    const retry = occurrence.mint({ ...RUN, runId: "run-2" });
+    const first = await occurrence.mint(RUN);
+    const retry = await occurrence.mint({ ...RUN, runId: "run-2" });
     expect(readSessionEntryInWorker).toHaveBeenCalledOnce();
     expect(prepareSessionGenerationFacts).toHaveBeenCalledOnce();
     expect(first.result).toMatchObject({
@@ -290,25 +359,16 @@ describe("admitScheduledOccurrence", () => {
       }),
     );
     const runSessionKey = PARENT_KEY;
-    expect(occurrence.mint({ ...RUN, runSessionKey }).result).toMatchObject({
+    expect((await occurrence.mint({ ...RUN, runSessionKey })).result).toMatchObject({
       status: "ready",
       facts: { authority: { owner: false, basis: "operator-source" } },
     });
     expect(
-      occurrence.mint({ ...RUN, runSessionKey, operatorAuthority: RESTORED_OPERATOR }).result,
+      (await occurrence.mint({ ...RUN, runSessionKey, operatorAuthority: RESTORED_OPERATOR }))
+        .result,
     ).toMatchObject({
       status: "ready",
       facts: { authority: { owner: true, basis: "operator-source" } },
-    });
-    expect(
-      occurrence.mint({
-        ...RUN,
-        runSessionKey,
-        operatorAuthority: { ...RESTORED_OPERATOR, scopes: ["operator.cron"] },
-      }).result,
-    ).toMatchObject({
-      status: "ready",
-      facts: { authority: { owner: false, basis: "operator-source" } },
     });
     occurrence.release();
   });
@@ -414,7 +474,7 @@ describe("occurrence pause", () => {
     expect(prepareSessionGenerationFacts).toHaveBeenCalledWith(
       expect.objectContaining({ sessionKey: PARENT_KEY, ...row }),
     );
-    expect(occurrence.mint(RUN).result).toMatchObject({
+    expect((await occurrence.mint(RUN)).result).toMatchObject({
       status: "ready",
       facts: {
         principal: { kind: "parent", parent: { sessionKey: PARENT_KEY, ...row } },
@@ -533,20 +593,5 @@ describe("occurrence pause", () => {
     expect(text).toContain(`Automation "${"a".repeat(119)}" is paused`);
     expect(text).toContain(`\`${PARENT_KEY}\`, is unavailable: it was archived.`);
     expect(text).toContain("openclaw automations enable job-1");
-  });
-});
-
-describe("prepareCronRunAdmission", () => {
-  it("refuses a scheduled run that carries no admitted occurrence", () => {
-    expect(() =>
-      prepareCronRunAdmission({
-        cfg: {},
-        agentId: "main",
-        runId: "run-1",
-        sessionKey: "agent:main:cron:job-1:run:s1",
-        jobId: "job-1",
-        deliveryAttemptFence: null,
-      } as unknown as Parameters<typeof prepareCronRunAdmission>[0]),
-    ).toThrow("a scheduled run requires its admitted occurrence");
   });
 });

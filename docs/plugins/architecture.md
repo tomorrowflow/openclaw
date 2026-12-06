@@ -146,7 +146,7 @@ Gateway startup and reload yield to the event loop between plugin registrations 
 
 The llama.cpp plugin follows this split for setup, server management, embeddings, image descriptions, and streaming. Registration exposes its capabilities and embedding index identities immediately; the corresponding asynchronous operation loads its implementation on first use.
 
-Web-provider discovery honors exact prepared generations, including empty selections. It reuses an ordinary request-owned registry when it covers the selected providers; otherwise an empty result requires a complete inspected manifest inventory. Partial capability callbacks retain discovery of undeclared providers. Prepared cron runs and Doctor tool construction do not register the same plugins again merely to check whether web search is configured. Doctor keeps provider-specific schema normalization outside its selected tool generation.
+Web-provider discovery inside a Gateway turn answers from the turn's prepared generation, including empty selections; hosts without a generation (CLI, Doctor, secrets preparation) load only the candidate plugins. Prepared cron runs and Doctor tool construction do not register the same plugins again merely to check whether web search is configured. Doctor keeps provider-specific schema normalization outside its selected tool generation.
 
 ### Plugin metadata snapshot and lookup table
 
@@ -308,6 +308,11 @@ rebuild first when the installation loads compiled output. Embedded executable c
 changes require a newly built executable. External on-disk plugins continue to
 capture updated source and dependencies on explicit reload.
 
+Bundled public surfaces that would load TypeScript below `node_modules` use the
+matching `dist/extensions/<plugin>/` or `dist-runtime/extensions/<plugin>/`
+JavaScript artifact when available. Resolution follows release symlinks, so Git
+releases built by older updaters do not need a manual relocation to start.
+
 For development, `OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS=1` lets an explicit reload
 capture a bundled plugin's own code: its package tree and the build chunks that
 `dist/runtime-dependency-ownership.json` lists for that plugin. Those chunks are used
@@ -332,9 +337,7 @@ paths. Host cache and recovery leases can retain native captures after preparati
 or its execution source has fully closed, so an unexpected preparation-worker exit
 cannot prematurely release a token. Ordinarily, the last lease retires the physical
 root. Loaded native code retains its physical custody and the unrefed existing
-broker until host exit; closing a cache does not unload native code. Idle capture
-custody does not keep a programmatic host alive: active execution and capture
-requests hold process references, as do resource initialization and cleanup.
+broker until host exit; closing a cache does not unload native code.
 Unbound execution sources reuse that process-owned broker across ordinary Gateway
 close/restart, including when an old cache lease closes after successor admission.
 Transport loss or supervisor-loss recovery leaves terminal broker authority; a

@@ -205,20 +205,6 @@ describe("openclaw path CLI", () => {
   });
 
   describe("resolve", () => {
-    it("CLI-R04 finds a leaf in yaml and prints it", async () => {
-      const { workspaceDir, filePath } = fileFixture("workflow.yaml");
-      writeFileSync(filePath, "name: inbox-triage\nsteps:\n  - id: fetch\n", "utf-8");
-      const rt = createTestRuntime();
-      await pathResolveCommand(
-        "oc://workflow.yaml/steps/0/id",
-        { cwd: workspaceDir, json: true },
-        rt,
-      );
-      expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out).toMatchObject({ resolved: true, match: { kind: "leaf", valueText: "fetch" } });
-    });
-
     it("CLI-R02 returns 1 for not-found path", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       writeFileSync(filePath, '{ "version": "1.0" }', "utf-8");

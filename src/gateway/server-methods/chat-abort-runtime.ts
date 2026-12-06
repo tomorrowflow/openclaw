@@ -27,6 +27,7 @@ import {
   getRpcSourceProjectSessionActive,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { isExplicitRunStopSource } from "../../sessions/session-run-stopped.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { errorShapeFromError } from "../error-shape.js";
@@ -37,7 +38,6 @@ import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abor
 import { prepareChatSessionAbort } from "./chat-abort-session-plan.js";
 import {
   settleChatAbortPersistence,
-  withQueuedCollectorWarning,
   type QueuedCollectorAbortOutcome,
   type ChatAbortSessionSnapshot,
 } from "./chat-aborted-partial.js";
@@ -268,10 +268,7 @@ export function abortDormantSubagentSession(
     }
     if (plan) {
       try {
-        const warning = await plan.finish();
-        if (warning) {
-          outcome = withQueuedCollectorWarning(outcome, warning);
-        }
+        await plan.finish();
       } catch (error) {
         if (outcome.ok) {
           throw error;
@@ -289,6 +286,7 @@ export function abortDormantSubagentSession(
 
 type DescendantStop = Awaited<ReturnType<typeof abortControlledSubagents>>;
 
+/** One Stop's report over several stopped runs: every child counts, any failure fails it. */
 function mergeDescendantStops(merged: DescendantStop, next: DescendantStop): DescendantStop {
   if (!merged || !next) {
     return merged ?? next;
@@ -343,10 +341,15 @@ export async function abortChatRunsForSessionKeyWithPartials(
         return { execCancellation: plan.commands, sessionOrigin: plan.sessionOrigin };
       }
     : undefined;
-  let descendants: DescendantStop;
-  let turnCustody: Map<string, ReturnType<typeof captureExecRequestCancellation>> | undefined;
+  let descendants: Awaited<ReturnType<typeof abortControlledSubagents>>;
   let failure: { error: unknown } | undefined;
+  // Authority over work with no recorded owner (the session's creator) needs the loaded
+  // session: load it before choosing how much of the session this Stop cancels.
+  const preparedEarly = Boolean(params.cascadeDescendants && !plan.canCascade && prepare);
   try {
+    if (preparedEarly) {
+      await prepare?.();
+    }
     if (params.cascadeDescendants && plan.canCascade) {
       descendants = await abortControlledSubagents({
         cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
@@ -359,49 +362,45 @@ export async function abortChatRunsForSessionKeyWithPartials(
           : undefined,
         execCancellation: plan.commands,
         sessionOrigin: plan.sessionOrigin,
-        prepareSelection: prepare ? { acceptsRequest: plan.acceptsRequest, prepare } : undefined,
+        prepareSelection:
+          prepare && !preparedEarly ? { acceptsRequest: plan.acceptsRequest, prepare } : undefined,
         assertCurrent: params.assertCurrent,
         beforeKill: async () => {
           plan.abort();
           return plan.canCascade;
         },
+        stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
       });
     } else {
-      if (prepare) {
+      if (prepare && !preparedEarly) {
         await prepare();
       }
-      if (params.announceRunStopped && !params.cascadeDescendants && !params.runId) {
-        // Native custody can end when the parent unwinds. Capture only the prepared
-        // Stop's targets, then cascade only to runs this Stop actually cancelled.
-        turnCustody = new Map(
-          plan.selectedRunIds.map((runId) => [
-            runId,
-            captureExecRequestCancellation(
-              {
+      // A user's run-less Stop also stops what the stopped turns started: each stopped run
+      // cascades to its own descendants, as an exact-run Stop does. Work this Stop did not
+      // stop, such as a preserved side run, another person's run or an earlier finished
+      // turn, keeps its children; sessions.abort and /stop stop the whole session. Native
+      // children follow their turn's exec custody, which ends when the turn unwinds, so it
+      // is captured for every selected run before any parent stops.
+      const custody = params.announceRunStopped
+        ? new Map(
+            plan.selectedRunIds.map((runId) => [
+              runId,
+              captureExecRequestCancellation({
                 runId,
                 sessionKey: params.sessionKey,
                 sessionId: params.sessionId,
                 agentId: params.agentId,
-              },
-              plan.acceptsRequest,
-            ),
-          ]),
-        );
-      }
+              }),
+            ]),
+          )
+        : undefined;
       plan.abort();
-    }
-    if (!result.unauthorized && !result.error) {
-      params.assertCurrent?.();
-      params.onCancellationStarted?.();
-    }
-    for (const runId of turnCustody ? [...result.runIds] : []) {
-      const execCancellation = turnCustody?.get(runId);
-      if (!execCancellation) {
-        continue;
-      }
-      descendants = mergeDescendantStops(
-        descendants,
-        await abortControlledSubagents({
+      for (const runId of result.runIds) {
+        const execCancellation = custody?.get(runId);
+        if (!execCancellation) {
+          continue;
+        }
+        const next = await abortControlledSubagents({
           cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
           sessionKey: params.sessionKey,
           agentId: params.agentId,
@@ -411,21 +410,26 @@ export async function abortChatRunsForSessionKeyWithPartials(
           lifecycleRevision: params.session?.ok
             ? params.session.value.entry?.lifecycleRevision
             : undefined,
+          assertCurrent: params.assertCurrent,
           parentStopAccepted: () => true,
-        }),
-      );
+        });
+        descendants = mergeDescendantStops(descendants, next);
+      }
+    }
+    if (!result.unauthorized && !result.error) {
+      params.assertCurrent?.();
+      params.onCancellationStarted?.();
     }
   } catch (error) {
     failure = { error };
   }
   // Cancellation consumed these buffers before awaited descendant work could fail.
-  const warning = await settleChatAbortPersistence(() => plan.finish(), failure);
+  await settleChatAbortPersistence(() => plan.finish(), failure);
   return {
     ...result,
     aborted:
       result.aborted ||
       Boolean(descendants?.killed || descendants?.continuationRetired || descendants?.execAborted),
     descendants,
-    ...(warning ? { warning } : {}),
   };
 }

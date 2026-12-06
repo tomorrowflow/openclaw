@@ -6,6 +6,7 @@ import {
   type ErrorShape,
   type SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { SessionWorktreeLifecycleError } from "../../agents/worktrees/errors.js";
@@ -89,7 +90,7 @@ function archiveTargetChanged(params: {
     (patch.expectedSessionId !== undefined &&
       currentEntry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedLifecycleRevision !== undefined &&
-      currentEntry?.lifecycleRevision !== patch.expectedLifecycleRevision) ||
+      (currentEntry?.lifecycleRevision ?? null) !== patch.expectedLifecycleRevision) ||
     (baselineEntry === undefined) !== (currentEntry === undefined) ||
     currentEntry?.sessionId !== baselineEntry?.sessionId ||
     currentEntry?.lifecycleRevision !== baselineEntry?.lifecycleRevision
@@ -343,11 +344,17 @@ async function prepareSessionPatchArchiveFromSource(
       ),
     });
     try {
-      // The admitted lifecycle drain holds the target closed while its processes stop.
+      // An archived chat is hidden, so nothing would manage what it still runs.
       await stopSessionExecProcesses(
         entry?.sessionId ? [...sessionKeys, entry.sessionId] : sessionKeys,
-        () => {},
+        assertCurrent,
       );
+      if (entry?.sessionId) {
+        assertCurrent();
+        await captureSessionMcpRuntimeRetirement({ sessionId: entry.sessionId })?.retire(
+          assertCurrent,
+        );
+      }
     } catch (error) {
       drain.release();
       sessionLog.warn(

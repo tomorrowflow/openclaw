@@ -75,17 +75,10 @@ export function readHostFreeMemoryBytes(): number {
   return available > 0 ? available : os.freemem();
 }
 
-let pressureCgroup: { membership: string; view: ReturnType<typeof readCgroupV2View> } | undefined;
-
 /** Defer optional background work before consuming the last 20% of process or host capacity. */
 export function isMemoryPressureHigh(): boolean {
   const linuxNode = process.platform === "linux" && !process.versions.bun;
-  const membership = linuxNode ? readCgroupV2Membership() : undefined;
-  // A live move via cgroup.procs changes the leaf and its ancestors.
-  if (membership && pressureCgroup?.membership !== membership) {
-    pressureCgroup = { membership, view: readCgroupV2View(membership) };
-  }
-  const view = membership ? pressureCgroup?.view : undefined;
+  const view = linuxNode ? readCgroupV2View() : undefined;
   const delegated = view?.delegated ? readDelegatedMemory(view) : undefined;
   const limit = delegated ? delegated.limitBytes : process.constrainedMemory();
   if (Number.isSafeInteger(limit) && limit > 0) {
@@ -122,9 +115,8 @@ function directoriesToMount(start: string): string[] {
 }
 
 /** Map namespace-relative membership through the visible cgroup2 mount before reading any limits. */
-function readCgroupV2View(
-  membership = process.platform === "linux" ? readCgroupV2Membership() : undefined,
-) {
+function readCgroupV2View() {
+  const membership = process.platform === "linux" ? readCgroupV2Membership() : undefined;
   if (!membership) {
     return undefined;
   }
@@ -265,7 +257,7 @@ function readLibuvMemoryRlimit() {
   return limit;
 }
 
-function readDelegatedCgroupMemory(view: ReturnType<typeof readCgroupV2View>) {
+function readDelegatedMemory(view: ReturnType<typeof readCgroupV2View>) {
   const leaf =
     view?.verified && view.leaf && view.directories.includes(view.leaf) ? view.leaf : undefined;
   const high = leaf && readCgroupV2File(leaf, "memory.high", view?.overmounts)?.trim();
@@ -287,12 +279,55 @@ function readDelegatedCgroupMemory(view: ReturnType<typeof readCgroupV2View>) {
       }
     }
   }
-  return { limitBytes: limitBytes || Infinity, availableBytes };
+  return { limitBytes: Math.min(limitBytes || Infinity, readLibuvMemoryRlimit()), availableBytes };
 }
 
-function readDelegatedMemory(view: ReturnType<typeof readCgroupV2View>) {
-  const { limitBytes, availableBytes } = readDelegatedCgroupMemory(view);
-  return { limitBytes: Math.min(limitBytes, readLibuvMemoryRlimit()), availableBytes };
+/** Ordinary startup mounts keep the native tick. Delegated ticks recheck membership and masks. */
+export function captureDelegatedMemoryPressureReader() {
+  if (process.platform === "linux" && !process.versions.bun && readCgroupV2View()?.delegated) {
+    return () => readDelegatedMemory(readCgroupV2View());
+  }
+  return undefined;
+}
+
+/** Read cgroup-v2 limits through visible ancestors, including a namespaced mount root. */
+export function readCgroupV2MemoryLimits(files: readonly string[]): Record<string, number> {
+  const limits: Record<string, number> = {};
+  const view = readCgroupV2View();
+  for (const directory of view?.directories ?? []) {
+    for (const file of files) {
+      const value = readCgroupV2Number(directory, file, view?.overmounts);
+      if (value !== undefined) {
+        limits[file] = Math.min(limits[file] ?? Infinity, value);
+      }
+    }
+  }
+  return limits;
+}
+
+/** The budget samples the same visible controller that supplied its hard limit. */
+export function captureCgroupV2WorkingSetReader(): (() => number | undefined) | undefined {
+  const view = readCgroupV2View();
+  if (!view) {
+    return undefined;
+  }
+  let found: { directory: string; limit: number } | undefined;
+  for (const directory of view.directories) {
+    const limit = readCgroupV2Number(directory, "memory.max", view.overmounts);
+    if (limit !== undefined && (!found || limit < found.limit)) {
+      found = { directory, limit };
+    }
+  }
+  if (!found) {
+    return undefined;
+  }
+  const { directory } = found;
+  return () => {
+    const current = readCgroupV2Number(directory, "memory.current", view.overmounts);
+    return current === undefined
+      ? undefined
+      : cgroupV2WorkingSetBytes(directory, current, view.overmounts);
+  };
 }
 
 // The process pressure reader covers the leaf. Sibling usage belongs to each shared ancestor,
@@ -332,4 +367,15 @@ function cgroupV2WorkingSetBytes(
   const stat = readCgroupV2File(directory, "memory.stat", overmounts);
   const inactiveFile = Number(stat?.match(/^inactive_file (\d+)$/mu)?.[1] ?? 0);
   return Math.max(0, current - inactiveFile);
+}
+
+/** Hard memory allowance, not free memory or the cgroup's reclaim threshold. */
+export function readEffectiveMemoryLimit() {
+  const total = os.totalmem();
+  const cgroup = readCgroupV2MemoryLimits(["memory.max"])["memory.max"];
+  return {
+    memoryLimitBytes: cgroup === undefined ? total : Math.min(total, cgroup),
+    memoryLimitSource:
+      cgroup !== undefined && cgroup <= total ? ("cgroup-v2" as const) : ("host" as const),
+  };
 }

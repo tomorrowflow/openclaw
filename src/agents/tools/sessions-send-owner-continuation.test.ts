@@ -188,7 +188,11 @@ async function inRun<T>(
         requesterOrigin,
         operationalRunInstance,
         approvalAuthority,
-        receiptAuthority: () => agentRuns.validateAgentRunDelegatedAuthority(approvalAuthority),
+        receiptAuthority: () => {
+          if (!agentRuns.validateAgentRunDelegatedAuthority(approvalAuthority)) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
+        },
       },
       () => (scope ? runWithCronCreatorAuthorityCapability(scope, work) : work()),
     );

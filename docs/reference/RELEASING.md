@@ -71,11 +71,12 @@ validation even when first published to beta.
   package integrity, and all Linux/Windows/macOS Gateway checks, including
   Windows packaged install/upgrade in Release Checks. All-group qualification
   includes all nine Gateway install/upgrade combinations.
-- Selected `openclaw/ci-gate` must succeed unless it is itself waived. A matching
-  job waiver does not require a run; omit `jobName` to waive the entire child
-  role and all descendants without a run or receipt. Optional `step` limits a
-  job waiver to the first incomplete or failed step. Unwaived gaps block, and
-  waived is not passed. **FRV must conclude success.**
+- Selected `openclaw/ci-gate` must succeed unless checked-in exact-job grants
+  cover every failed cause. Missing, skipped, or cancelled required coverage
+  blocks. Exact failed live-provider/Telegram leaves and operator-accepted
+  `2026.11.5-beta.3`/candidate-bound `2026.11.4` jobs may use that policy;
+  candidate, job, version, and attempt restrictions still apply. **FRV must
+  conclude success; publishers cannot waive it.**
 - Coverage spans source CI, packages, plugins, Gateway installs/upgrades, and
   selected app, UI, Telegram, QA, and live-provider checks. Inspect recorded
   profile/OS coverage; skipped or deferred is not passed.
@@ -148,6 +149,24 @@ all nondeferred packages before core. Readback retains failures and deferred
 status, never invented success. Already-public deferred versions require normal
 integrity/selector checks; remaining recovery needs separate authorization and
 original qualified bytes.
+
+### Beta.1 plugin trust closeout
+
+After core npm, Docker, and GitHub activation complete, both the direct publisher
+and Release Button require **Plugin NPM Trust Closeout** for beta.1. It selects
+packages from successful token-bootstrap jobs in the original npm publication,
+not from current registry contents, and runs the existing trusted-publisher
+preflight in `plugin-npm-release.yml` with the original protected tooling ref.
+Releases without bootstrapped packages need no OIDC exchange.
+
+A failed closeout leaves the release published but the overall release run red.
+Configure the listed packages' npm trusted publisher for `openclaw/openclaw`,
+workflow `plugin-npm-release.yml`, environment `npm-publish`, then rerun **only
+the failed closeout job**. If its linked preflight is waiting for environment
+approval, resolve that run first. Closeout does not publish versions, create
+placeholders, change npm trust, or automate npm login/2FA. A successful exchange
+proves current authentication only, not a subsequent publish or permanent trust
+activation. Native app and ClawHub publication remain independent.
 
 ### Watch publication
 
@@ -261,8 +280,22 @@ prerequisites separately; local green is not a hosted receipt.
 
 ## Packages and apps can become available at different times
 
-Selected official npm plugins publish before core (except explicit beta deferrals
-above). ClawHub starts at its existing dispatch point, then runs independently;
+Selected official npm plugins publish before core. For regular releases, a
+successful plugin child can record an automatic deferral when an OIDC publish
+returns the exact npm `ENEEDAUTH` code. The prepared core gate accepts the
+checkpoint only for that child, parent attempt, candidate, and package. It still
+verifies the original qualified artifact and checks registry integrity and
+selectors if that version is already public. Otherwise the plugin stays
+unpublished and needs separate, selected-package recovery using the original
+qualified bytes after the npm trusted-publisher binding is repaired. This is
+separate from the explicit beta deferrals above and never applies to extended-stable.
+
+Core starts once every other plugin publish was accepted and at least 90% of
+them read back with exact bytes and selectors. The run summary lists the rest,
+and postpublish verification still requires every published plugin before the
+release completes.
+
+ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
 core npm, GitHub finalization, main closeout, or retrospective PR. Keep pending/
 failed ClawHub work visible with owner/follow-up; core success does not complete it.
@@ -279,16 +312,7 @@ Documentation updates do not rebuild/replace packages.
 
 Beta notes freeze each beta's changelog/contribution record against npm's
 prepublication `beta` selection—even stable when beta/latest coincide—not
-necessarily the last GitHub prerelease. Stable notes accumulate since the previous
-published regular stable release, captured from npm latest before publication or
-supplied as its previously captured tag. Divergent release branches are supported:
-the shipped tag remains the semantic base, with canonical backport deduplication;
-a main-closeout commit is never a substitute for the shipped boundary. Recovery
-reuses that tag without consulting a moving registry selector. Extended-stable
-uses the previous published release on its own maintenance line. Missing legacy
-records produce diagnostics and retain uncertain contributions; stale legacy
-historical totals warn rather than replace explicit PR rows. Malformed selected
-or canonical historical records and unsupported exclusions remain errors.
+necessarily the last GitHub prerelease. Stable notes accumulate since previous stable.
 
 [Dependency locking](/gateway/security/dependency-locking) covers review;
 release archives carry npm-format locks separately from tarballs.

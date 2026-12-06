@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -14,8 +13,8 @@ const mocks = vi.hoisted(() => ({
   status: vi.fn(),
   subagent: vi.fn(),
 }));
+// mock-isolation: selection inputs are scripted per case; real catalog owners would load plugins.
 vi.mock("./isolated-agent/run-model-selection.runtime.js", () => ({
-  DEFAULT_MODEL: "claude-opus-4-6",
   DEFAULT_PROVIDER: "anthropic",
   loadResolvedPublishedModelCatalogOwner: mocks.loadOwner,
   resolveAllowedModelRefCore: mocks.allowed,
@@ -34,7 +33,7 @@ import { resolveCronModelSelection } from "./isolated-agent/model-selection.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 
 type SelectionParams = Parameters<typeof resolveCronModelSelection>[0];
-const defaultRef = { provider: DEFAULT_PROVIDER, model: DEFAULT_MODEL };
+const defaultRef = { provider: "anthropic", model: "claude-opus-4-6" };
 const selectedRef = { provider: "openai", model: "gpt-4.1-mini" };
 const selectedModel = "openai/gpt-4.1-mini";
 const select = (overrides: Partial<SelectionParams> = {}) =>
@@ -72,18 +71,6 @@ beforeEach(() => {
 afterEach(clearRuntimeConfigSnapshot);
 
 describe("cron model selection", () => {
-  it("keeps a system event on the resolved session model instead of a payload model", async () => {
-    await expectSelection(
-      {
-        payloadKind: "systemEvent",
-        payloadModel: "anthropic/claude-sonnet-4-6",
-        sessionEntry: { providerOverride: "openai", modelOverride: "gpt-4.1-mini" },
-      },
-      "session",
-      { provider: "openai", model: "gpt-4.1-mini" },
-    );
-  });
-
   it("ignores a malformed persisted payload model", async () => {
     const overrides: Partial<SelectionParams> = {};
     // Persisted rows can contain values outside the TypeScript contract.

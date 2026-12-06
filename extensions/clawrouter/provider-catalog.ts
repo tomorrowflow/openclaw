@@ -22,6 +22,7 @@ import {
   readClawRouterCapabilityOffers,
   type ClawRouterCapabilityOffer,
 } from "./capability-offers.js";
+import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
 
@@ -32,6 +33,8 @@ export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(
 );
 
 const PROVIDER_ID = "clawrouter";
+/** Code on the refusal for a model the selected key's catalog does not offer. */
+export const CLAWROUTER_MODEL_NOT_OFFERED_CODE = "clawrouter_model_not_offered";
 // Inventory changes infrequently; inference still enforces current grants and budgets.
 // Explicit catalog refresh bypasses this response cache at the acquisition owner.
 const CATALOG_CACHE_TTL_MS = 60 * 60_000;
@@ -81,6 +84,7 @@ type RouteMetadata = {
   baseUrl: string;
   upstreamModel?: string;
   serviceTiers?: string[];
+  permittedServiceTiers?: string[];
   hostedWebSearch?: true;
 };
 
@@ -233,7 +237,6 @@ function parseCatalogProvider(value: unknown): CatalogProvider | undefined {
 
 // Older router catalogs omit input. Match exact native OpenAI identities, not a
 // GPT generation prefix: unknown siblings can have different modality contracts.
-// Both routed GPT-6.2 IDs were verified with live images in openclaw/openclaw#200878 (2026-11-18).
 const OPENAI_NATIVE_IMAGE_MODEL_IDS = new Set([
   "gpt-6.2-sol",
   "gpt-6.2-astra",
@@ -313,7 +316,16 @@ function buildRoutedModel(
             offer.url.endsWith("/chat/completions"),
         )
       : undefined;
-  if (
+  if (provider.id === "aws-bedrock") {
+    const converse = selectConverseOffer(provider.httpOffers, id, upstream);
+    if (!converse) {
+      return undefined;
+    }
+    api = "bedrock-converse-stream";
+    endpoint = converse.endpoint;
+    baseUrl = converseBaseUrl(converse);
+    upstreamModel = upstream;
+  } else if (
     provider.id === "vercel-ai-gateway" &&
     id === "vercel-ai-gateway/anthropic/claude-sonnet-4.6"
   ) {
@@ -460,6 +472,17 @@ function buildRoutedModel(
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
     }
   }
+  const permittedTiers =
+    provider.id === "openai" && api === "openai-responses"
+      ? provider.httpOffers.find(
+          (offer) =>
+            offer.model?.id === id &&
+            offer.routeKind === "unified" &&
+            offer.endpoint === endpoint &&
+            offer.requestFormat === "openai.responses" &&
+            offer.methods.includes("POST"),
+        )?.permittedServiceTiers
+      : undefined;
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
@@ -555,6 +578,7 @@ function buildRoutedModel(
         provider.hostedWebSearchModels.has(id)
           ? { hostedWebSearch: true }
           : {}),
+        ...(permittedTiers ? { permittedServiceTiers: permittedTiers } : {}),
         // Only this catalog provider/transport owns OpenAI scheduling tiers.
         ...(provider.id === "openai" && api === "openai-responses" && serviceTiers?.length
           ? { serviceTiers }
@@ -625,7 +649,12 @@ export async function buildClawRouterProviderConfig(params: {
       }))
   ) {
     // An undefined preparation result lets a configured row bypass this catalog denial.
-    throw new Error("ClawRouter catalog does not offer the selected model");
+    throw Object.assign(
+      new Error(
+        `ClawRouter catalog does not offer ${requestedModelId} to this key. Choose a model it offers (openclaw models list --provider clawrouter), or ask your ClawRouter admin to grant this one.`,
+      ),
+      { code: CLAWROUTER_MODEL_NOT_OFFERED_CODE },
+    );
   }
   return {
     baseUrl: `${rootUrl}/v1`,
@@ -644,7 +673,8 @@ function readRouteMetadata(params: ProviderRuntimeModel["params"]): RouteMetadat
     (api !== "openai-responses" &&
       api !== "openai-completions" &&
       api !== "anthropic-messages" &&
-      api !== "google-generative-ai")
+      api !== "google-generative-ai" &&
+      api !== "bedrock-converse-stream")
   ) {
     return undefined;
   }
