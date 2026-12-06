@@ -1,4 +1,6 @@
 // Workboard tests cover a board's operator delegate: the agent that decides rung a rounds for the operator.
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
@@ -65,9 +67,12 @@ describe("Workboard operator delegate", () => {
     await store.upsertBoard({ id: "app", orchestration: { classRungs: { docs: { rung: "b" } } } });
     await expect(delegate()).resolves.toEqual(CHEF);
 
-    await expect(
-      store.upsertBoard({ id: "app", orchestration: { operatorDelegate: { agentId: "a b" } } }),
-    ).rejects.toThrow("operatorDelegate needs an agentId");
+    // Agent tools act as `agent:<canonical id>`, so "Chef" would never match.
+    for (const agentId of ["a b", "Chef"]) {
+      await expect(
+        store.upsertBoard({ id: "app", orchestration: { operatorDelegate: { agentId } } }),
+      ).rejects.toThrow("operatorDelegate needs a canonical agentId");
+    }
     await expect(delegate()).resolves.toEqual(CHEF);
 
     await store.upsertBoard({ id: "app", orchestration: { operatorDelegate: null } });
@@ -80,10 +85,12 @@ describe("Workboard operator delegate", () => {
     await expect(move(store, "dev", card.id, "done")).rejects.toThrow(
       "Rung a: the operator accepts unclassified tickets.",
     );
-    // The operator's readiness gate, not the agent's request for a verdict.
-    await expect(move(store, "chef", card.id, "done")).rejects.toThrow(
-      "The board automation hasn't posted its verdict on this round yet",
-    );
+    // The operator's readiness gate, not the agent's request for a verdict;
+    // the delegate's own verdict does not clear it.
+    const unready = "The board automation hasn't posted its verdict on this round yet";
+    await expect(move(store, "chef", card.id, "done")).rejects.toThrow(unready);
+    await comment(store, "chef", card.id, "Verdict: accept");
+    await expect(move(store, "chef", card.id, "done")).rejects.toThrow(unready);
     await postVerdict(store, card.id, "Verdict: accept");
     await move(store, "chef", card.id, "done");
 
@@ -149,6 +156,22 @@ describe("Workboard operator delegate", () => {
     );
     expect(lastBrief(gateway)).toContain("Rework as recommended: rename the flag.");
     expect(lastBrief(gateway)).not.toContain("board delegation");
+  });
+
+  it("leaves the accept of a pull request that changes a flow report to the operator", async () => {
+    const ticket = await finishNodeTicket({
+      files: { "docs/flows/dictation.html": "<p>flow</p>" },
+      beforeCommit: (worktree) => mkdirSync(path.join(worktree, "docs/flows"), { recursive: true }),
+    });
+    const { store, card, handoffs, warn } = ticket;
+    await handoffs.resume(warn);
+    await store.upsertBoard({ id: "default", orchestration: { operatorDelegate: CHEF } });
+    await postVerdict(store, card.id, "Verdict: accept");
+
+    await expect(move(store, "chef", card.id, "done")).rejects.toThrow(
+      "This pull request changes a flow report (docs/flows/dictation.html), so the operator decides it.",
+    );
+    expect((await store.get(card.id))?.status).toBe("review");
   });
 
   it("leaves the delegate an agent under rung b rules", async () => {

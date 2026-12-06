@@ -11,6 +11,7 @@ import {
   type WorkboardVerifierSettings,
 } from "@openclaw/workboard-contract";
 import { resolveOptionalIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import { isSecretRef, isValidSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeHeldPaths } from "./held-paths.js";
@@ -23,7 +24,7 @@ import type { WorkboardBoardInput } from "./store-inputs.js";
 import { normalizeBoardId, normalizeWorkspace } from "./store-normalizers.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeExecutionTarget, normalizePreviewArgv } from "./store-target-normalizers.js";
-import { normalizeBoundedString, normalizeCommentSource } from "./store-value-normalizers.js";
+import { normalizeBoundedString } from "./store-value-normalizers.js";
 
 export function normalizeBoardMetadata(
   input: WorkboardBoardInput,
@@ -238,10 +239,11 @@ function normalizeOperatorDelegate(value: unknown): WorkboardOperatorDelegate | 
     throw new Error("operatorDelegate must be { agentId, automationJobId? } or null.");
   }
   const agentId = normalizeOptionalString(value.agentId);
-  // The delegate's moves and comments carry `agent:<agentId>`.
-  if (!agentId || !normalizeCommentSource(`agent:${agentId}`)) {
+  const canonical = agentId ? normalizeAgentIdStrict(agentId) : undefined;
+  // The delegate's moves carry `agent:<canonical id>`, so any other spelling would never match.
+  if (!agentId || !canonical?.ok || canonical.value !== agentId) {
     throw new Error(
-      "operatorDelegate needs an agentId of up to 64 letters, digits, _, . or - characters.",
+      "operatorDelegate needs a canonical agentId: up to 64 lower-case letters, digits, _ or -, starting with a letter or digit.",
     );
   }
   const automationJobId = normalizeBoundedString(

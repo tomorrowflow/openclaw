@@ -226,7 +226,7 @@ export async function withImportedNodeTicketMove(params: {
   const readiness =
     actor || next.metadata?.automation?.probe
       ? undefined
-      : nodeReviewReadiness(next, worktree, worktree.handoff, params.now);
+      : nodeReviewReadiness(next, worktree, worktree.handoff, params.now, delegatedTo);
   if (readiness?.kind === "verifying") {
     throw new Error(
       "This round's verification is still running; wait for its comment before deciding.",
@@ -252,7 +252,8 @@ export async function withImportedNodeTicketMove(params: {
   });
   const handoff = delegatedTo ? { ...accepted, delegatedTo } : accepted;
   // `sampled` marks an agent's accept; its rework verdict moves on to publish the draft PR.
-  if (actor && handoff.sampled !== undefined) {
+  // A delegated accept is not the operator's own either.
+  if ((actor && handoff.sampled !== undefined) || (delegatedTo && !rework)) {
     const flowReports = await pullRequestFlowReports(
       target.hostRepoPath,
       nodeTicketBaseRef(target),

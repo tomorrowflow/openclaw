@@ -1021,7 +1021,11 @@ the agent that decides rounds for you on this board:
 The delegate decides only the rounds you decide: a round whose class is at
 rung a, or one that ran before its class reached b. Its move of such a round
 counts as yours. It waits for the same verification and verdict you wait for,
-records no `sampled`, and opens the draft PR the way your accept does. It can
+records no `sampled`, and opens the draft PR the way your accept does. Its own
+`Verdict:` comment does not end that wait, so if you make the board's reviewer
+agent the delegate, its rounds become decidable only at the readiness
+deadline. Like any agent, it cannot accept a pull request that changes a flow
+report; you decide those. It can
 also move the round to `todo` from review to rework it, after a comment that
 says what should change (a comment that starts with `Verdict:` is not
 feedback). Each decision adds a Workboard comment such as "Accepted by chef
@@ -1033,8 +1037,9 @@ agreement counts (see [Trust KPIs](#trust-kpis)). With `automationJobId` set,
 a `Verdict:` comment from another agent that makes such a round ready to
 decide runs that job right away, once per verdict. A verdict posted before
 its round's verification ended runs nothing, and the job's own schedule picks
-the round up. Saving refuses an `agentId` that is not up to 64 letters,
-digits, `_`, `.`, or `-`; `operatorDelegate: null` takes the delegation back,
+the round up. Saving refuses an `agentId` that is not a canonical agent id:
+up to 64 lower-case letters, digits, `_`, or `-`, starting with a letter or
+digit. `operatorDelegate: null` takes the delegation back,
 from the next move on.
 
 A board's `orchestration.verifier`, operator-set the same way, runs an
