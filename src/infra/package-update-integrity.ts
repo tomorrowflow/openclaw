@@ -466,7 +466,10 @@ export function createPackageIntegrityReader(
       if (fileFailed) {
         await drainFiles();
       }
-      if (stat.ino === 0n || (device !== undefined && device !== stat.dev)) {
+      if (stat.ino === 0n) {
+        throw packageTreeStatMismatchError(relative, stat);
+      }
+      if (device !== undefined && device !== stat.dev) {
         throw new Error("Package rollback filesystem identity is unavailable");
       }
       if (!relative) {

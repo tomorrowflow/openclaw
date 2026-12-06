@@ -9,7 +9,7 @@ import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
 
 // Rows that set compat.defaultThinkingLevel own their thinking profile; no provider hook runs.
-// Record each owned ladder and default independently of its manifest data.
+// Each expectation is the profile the deleted provider hook returned for that row.
 const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "deepseek/deepseek-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash": deepSeekV4(),

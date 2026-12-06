@@ -1,10 +1,12 @@
 import { resolve } from "node:path";
-import type { CopilotSession, SessionConfig } from "@github/copilot-sdk";
+import type { CopilotSession, MessageOptions, SessionConfig } from "@github/copilot-sdk";
 import type { AgentHarness } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { tokenFingerprint } from "./auth-bridge.js";
 import { createCopilotByokProxy } from "./byok-proxy.js";
 import { buildAssistantMessage } from "./event-bridge-transcript.js";
+import { resolveCopilotSessionModel } from "./model-selection.js";
 import { createCopilotAbortError } from "./prompt-error.js";
 import { resolveCopilotProvider } from "./provider-bridge.js";
 import type { CopilotClientPool, PooledClient } from "./runtime.js";
@@ -14,8 +16,15 @@ import { normalizeCopilotUsage } from "./usage-bridge.js";
 type AgentHarnessIsolatedCompletion = NonNullable<AgentHarness["runIsolatedCompletionV2"]>;
 type AgentHarnessIsolatedCompletionParams = Parameters<AgentHarnessIsolatedCompletion>[0];
 type AgentHarnessIsolatedCompletionResult = Awaited<ReturnType<AgentHarnessIsolatedCompletion>>;
+/** The side-question turn Copilot sends; the host's request policy may rewrite it. */
+export type CopilotSideQuestionRequest = {
+  prompt: string;
+  prependContext?: string;
+  appendContext?: string;
+  images?: Array<ImageContent & { displayName?: string }>;
+};
 
-type IsolatedSession = Pick<CopilotSession, "abort" | "disconnect" | "on" | "sendAndWait">;
+type IsolatedSession = Pick<CopilotSession, "abort" | "disconnect" | "sendAndWait">;
 
 type CompletionBoundary = {
   abortSignal?: AbortSignal;
@@ -115,6 +124,8 @@ async function awaitWithinCompletionBoundary<T>(params: {
 export async function runCopilotIsolatedCompletion(
   params: AgentHarnessIsolatedCompletionParams,
   getPool: () => Promise<CopilotClientPool>,
+  message?: CopilotSideQuestionRequest,
+  prepareRequest?: (request: CopilotSideQuestionRequest) => Promise<CopilotSideQuestionRequest>,
 ): Promise<AgentHarnessIsolatedCompletionResult> {
   const reasoningEffort = resolveReasoningEffort(params.thinkLevel);
   if (params.thinkLevel !== undefined && reasoningEffort === undefined) {
@@ -133,6 +144,7 @@ export async function runCopilotIsolatedCompletion(
   }
   const authorization = params.authorization;
   const { auth, model } = authorization;
+  const sessionModel = resolveCopilotSessionModel(model, params);
   const apiKey = auth.apiKey?.trim();
   if (!apiKey) {
     throw new Error("[copilot] isolated completion requires the prepared credential");
@@ -202,7 +214,7 @@ export async function runCopilotIsolatedCompletion(
     handle = acquiredHandle;
     const sessionConfig: SessionConfig = {
       ...createCopilotIsolatedSessionRestrictions(),
-      model: model.id,
+      ...sessionModel,
       ...(githubAuth ? { gitHubToken: apiKey } : {}),
       ...(sessionProvider.provider ? { provider: sessionProvider.provider } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -218,21 +230,41 @@ export async function runCopilotIsolatedCompletion(
       },
     });
     session = createdSession;
+    unsubscribeUsage = createdSession.on("assistant.usage", (event) => {
+      if (event.agentId !== undefined) {
+        return;
+      }
+      usage = normalizeCopilotUsage(event.data);
+    });
     await awaitWithinCompletionBoundary({
       boundary,
       start: () => createdSession.rpc.remote.disable(),
     });
-    unsubscribeUsage = createdSession.on("assistant.usage", (event) => {
-      if (event.agentId === undefined) {
-        usage = normalizeCopilotUsage(event.data);
-      }
-    });
+    let request = message ?? { prompt: params.prompt };
+    if (prepareRequest) {
+      request = await awaitWithinCompletionBoundary({
+        boundary,
+        start: () => prepareRequest(request),
+      });
+    }
+    const attachments: MessageOptions["attachments"] = request.images?.map((image) => ({
+      type: "blob",
+      data: image.data,
+      mimeType: image.mimeType,
+      ...(image.displayName !== undefined ? { displayName: image.displayName } : {}),
+    }));
     const requestHeaders = sessionProvider.provider?.headers;
     const event = await awaitWithinCompletionBoundary({
       boundary,
       start: (remainingMs) =>
         createdSession.sendAndWait(
-          { prompt: params.prompt, ...(requestHeaders ? { requestHeaders } : {}) },
+          {
+            prompt: [request.prependContext, request.prompt, request.appendContext]
+              .filter((part): part is string => part !== undefined)
+              .join("\n\n"),
+            ...(attachments?.length ? { attachments } : {}),
+            ...(requestHeaders ? { requestHeaders } : {}),
+          },
           remainingMs,
         ),
       onBoundary: () => {

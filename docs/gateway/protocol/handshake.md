@@ -271,6 +271,11 @@ storage, and publishes the correlation only after the row commits. It is not
 provider replay data. This worker-only field travels between the exact
 builds admitted by the bundle, version, and feature checks above.
 
+Historical assistant messages in launch history, inference context, and transcript
+commits may omit `usage.cost` when no price was recorded. Missing cost remains
+unknown, not zero. Fresh inference terminal messages retain required cost fields;
+this history distinction does not enable older worker builds.
+
 For an identity-audited attached run, the live turn capability can record the
 credential, build, owner-epoch, and placement checks as one enforced admission
 receipt. The receipt contains none of the credential, build hashes, tokens,
@@ -320,12 +325,19 @@ presence. The Control UI advertises `hello-health-on-demand` and
 `hello-presence-self`; the presence stream avoids caching a roster across
 connections. Keep the `ultrafast` legacy projection while released decoders need it.
 
+Clients that negotiate `model-catalog-snapshot` and send `modelCatalog` receive an
+initial `models.snapshot` event after hello. This works for native apps and other
+operator clients as well as the browser Control UI; the Gateway uses the same
+`models.list` scope and session-access checks for each client. Clients that do not
+request a snapshot continue to load the catalog through `models.list`.
+
 Capabilities do not grant authorization. For tools that require client capabilities:
 
-- The session records the operator declaration on each operator turn. Empty
-  declarations or channel turns clear it; internal wakes and restart resumes
-  retain it. Existing sessions acquire it on their next operator turn; reset or
-  deletion removes it.
+- The session records the operator declaration on each operator turn; an empty
+  declaration replaces it with none. Channel turns, outbound sends, internal wakes
+  and restart resumes carry no declaration and retain it, so the session's tool
+  definitions stay the same when it alternates sources. Existing sessions acquire
+  it on their next operator turn; reset or deletion removes it.
 - Tool listing uses that session fact. Execution still checks current client
   capabilities and, for attached-client tools, the bound recipient's connection.
   For example, `screen` requires its requesting Control UI to remain connected.

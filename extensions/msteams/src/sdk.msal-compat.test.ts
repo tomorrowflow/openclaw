@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { ClientSecretCredential } from "@azure/identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadMSTeamsSdkWithAuth } from "./sdk.js";
 
@@ -20,42 +21,39 @@ const token = [
   ),
   "fixture",
 ].join(".");
-
+function reply(url: string) {
+  expect(new URL(url).hostname).toBe("login.microsoftonline.com");
+  if (url.includes("openid-configuration")) {
+    return metadata;
+  }
+  if (url.includes("/discovery/instance")) {
+    return {
+      tenant_discovery_endpoint: authority + "/v2.0/.well-known/openid-configuration",
+      metadata: [
+        {
+          preferred_network: "login.microsoftonline.com",
+          preferred_cache: "login.microsoftonline.com",
+          aliases: ["login.microsoftonline.com"],
+        },
+      ],
+    };
+  }
+  expect(new URL(url).origin + new URL(url).pathname).toBe(metadata.token_endpoint);
+  return { token_type: "Bearer", access_token: token, expires_in: 3600 };
+}
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
-describe("Teams SDK MSAL compatibility", () => {
-  it("resolves the patched MSAL from the Teams SDK dependency edge", () => {
-    const teamsRequire = createRequire(require.resolve("@microsoft/teams.apps"));
-    expect(teamsRequire("@azure/msal-node/package.json")).toMatchObject({ version: "7.1.2" });
-  });
-
-  it("acquires a client-credentials token through the real SDK and MSAL", async () => {
-    const requests: URLSearchParams[] = [];
+describe("scoped MSAL 7 compatibility", () => {
+  it("acquires a Teams app token through the real SDK and MSAL", async () => {
+    const requests: Array<{ url: string; body: string }> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
-        const requestUrl = new URL(url);
-        expect(requestUrl.hostname).toBe("login.microsoftonline.com");
-        if (requestUrl.pathname.endsWith("/openid-configuration")) {
-          return Response.json(metadata);
-        }
-        if (requestUrl.pathname.includes("/discovery/instance")) {
-          return Response.json({
-            tenant_discovery_endpoint: authority + "/v2.0/.well-known/openid-configuration",
-            metadata: [
-              {
-                preferred_network: requestUrl.hostname,
-                preferred_cache: requestUrl.hostname,
-                aliases: [requestUrl.hostname],
-              },
-            ],
-          });
-        }
-        expect(requestUrl.origin + requestUrl.pathname).toBe(metadata.token_endpoint);
-        requests.push(new URLSearchParams(typeof init?.body === "string" ? init.body : ""));
-        return Response.json({ token_type: "Bearer", access_token: token, expires_in: 3600 });
+        requests.push({ url, body: typeof init?.body === "string" ? init.body : "" });
+        return Response.json(reply(url));
       }),
     );
     const { app } = await loadMSTeamsSdkWithAuth({
@@ -66,8 +64,36 @@ describe("Teams SDK MSAL compatibility", () => {
     });
     const result = await app.tokenProvider.getAppToken("https://graph.microsoft.com/.default");
     expect(String(result)).toBe(token);
-    expect(requests.map((form) => form.get("grant_type"))).toEqual(["client_credentials"]);
-    expect(requests[0]?.get("client_id")).toBe(clientId);
-    expect(requests[0]?.get("client_secret")).toBe("fixture-secret");
+    const tokenRequest = requests.find((request) =>
+      request.url.startsWith(metadata.token_endpoint),
+    );
+    expect(tokenRequest).toBeDefined();
+    const grant = new URLSearchParams(tokenRequest?.body);
+    expect(grant.get("grant_type")).toBe("client_credentials");
+    expect(grant.get("client_id")).toBe(clientId);
+    expect(grant.get("client_secret")).toBe("fixture-secret");
+  });
+
+  it("acquires an Azure Identity token through its actual HTTP adapter", async () => {
+    const azureRequire = createRequire(require.resolve("@azure/identity"));
+    const { createHttpHeaders } = azureRequire("@azure/core-rest-pipeline");
+    const requests: string[] = [];
+    const credential = new ClientSecretCredential(tenant, clientId, "fixture-secret", {
+      disableInstanceDiscovery: true,
+      httpClient: {
+        async sendRequest(request) {
+          requests.push(request.url);
+          return {
+            request,
+            status: 200,
+            headers: createHttpHeaders(),
+            bodyAsText: JSON.stringify(reply(request.url)),
+          };
+        },
+      },
+    });
+    const result = await credential.getToken("https://graph.microsoft.com/.default");
+    expect(result.token).toBe(token);
+    expect(requests.some((url) => url.startsWith(metadata.token_endpoint))).toBe(true);
   });
 });

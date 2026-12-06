@@ -117,16 +117,21 @@ export function serializeConfigResolutionFacts(
   includesPath?: (path: string) => boolean,
 ): SerializedConfigResolutionFacts {
   const facts = getConfigResolutionFacts(target);
-  return facts === null
-    ? null
-    : {
-        unresolvedPaths: [...facts]
-          .filter((path) => !includesPath || includesPath(path))
-          .toSorted(),
-        envSecretRefs: [...(envSecretRefsByFacts.get(facts) ?? [])]
-          .filter(([path]) => !includesPath || includesPath(path))
-          .toSorted(([left], [right]) => left.localeCompare(right)),
-      };
+  if (facts === null) {
+    return null;
+  }
+  const unresolvedPaths = [...facts];
+  const envSecretRefs = [...(envSecretRefsByFacts.get(facts) ?? [])];
+  return {
+    unresolvedPaths: (includesPath
+      ? unresolvedPaths.filter(includesPath)
+      : unresolvedPaths
+    ).toSorted(),
+    envSecretRefs: (includesPath
+      ? envSecretRefs.filter(([path]) => includesPath(path))
+      : envSecretRefs
+    ).toSorted(([left], [right]) => left.localeCompare(right)),
+  };
 }
 
 /** Restores known-empty facts too: absence would reparse decoded literals as references. */

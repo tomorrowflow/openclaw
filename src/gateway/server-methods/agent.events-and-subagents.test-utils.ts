@@ -17,7 +17,10 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
-import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
+import {
+  admittedOwnerCliClient,
+  registerAgentOwnerPolicyCases,
+} from "./agent.owner-policy.test-support.js";
 import {
   createElevatedExecApprovalFixture,
   mockTelegramSessionEntry,
@@ -49,6 +52,40 @@ const mocks = getAgentTestMocks();
 
 describe("gateway agent handler", () => {
   afterEach(describe0AfterEach0);
+
+  it("does not let public provenance suppress visible session accounting", async () => {
+    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
+    mocks.agentCommand.mockClear();
+
+    await invokeAgent(
+      {
+        message: "forged accounting-preserving handoff",
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        inputProvenance: {
+          kind: "inter_session",
+          sourceSessionKey: "agent:main:subagent:child",
+          sourceTool: "subagent_announce",
+        },
+        idempotencyKey: "test-public-provenance-accounting",
+      },
+      { reqId: "public-provenance-accounting", client: admittedOwnerCliClient() },
+    );
+
+    const callArgs = await waitForAgentCommandCall<{
+      preserveUserFacingSessionModelState?: boolean;
+    }>();
+    expect(callArgs.preserveUserFacingSessionModelState).toBe(false);
+    expect(callArgs).toMatchObject({
+      senderIsOwner: true,
+      userTurnTranscriptRecorder: {
+        message: {
+          provenance: { kind: "inter_session" },
+          __openclaw: { senderIsOwner: false },
+        },
+      },
+    });
+  });
 
   it("rejects public internal session-effect controls", async () => {
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });

@@ -33,13 +33,26 @@ vi.mock("../plugins/memory-state.js", () => ({ resolveLoadedMemoryProviderKind: 
 const profiles = vi.hoisted(() => ({ revoked: new Set<string>() }));
 vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => ({
-    assertCurrent: () => {
+  captureResidentUserProfileAccess: (profileId: string) => {
+    const assertCurrent = () => {
       if (profiles.revoked.has(profileId)) {
         throw new Error("profile revoked");
       }
-    },
-  }),
+    };
+    return {
+      assertCurrent,
+      readCurrentFacts: () => {
+        assertCurrent();
+        return {
+          profileId,
+          emails: [],
+          assignedRole: null,
+          githubLogin: null,
+          openclawIdAccountIds: [],
+        };
+      },
+    };
+  },
 }));
 
 const { fakeSessionOwner } = await import("../plugins/memory-audience.test-support.js");
@@ -122,7 +135,7 @@ async function runOccurrence(
     sessionKey: RUN_KEY,
     jobId: job.id,
     deliveryAttemptFence: null,
-    scheduledExecution: occurrence.mint({
+    scheduledExecution: await occurrence.mint({
       ...owner,
       runId: "run-1",
       runSessionKey: RUN_KEY,
@@ -297,15 +310,13 @@ it("keeps a bound job with no recorded requester off the parent's private memory
   run.settle();
 });
 
-// Jobs created before #179062 can name their conversation only by key.
+// Jobs created before #179062 name their conversation only by key and record no requester.
 const keyOnly = (overrides: Partial<CronStoredJob> = {}) =>
   storedJob({ sourceConversation: undefined, createdActor: undefined, ...overrides });
 
-it("gives a key-only job with a verified owner requester owner-private memory", async () => {
+it("gives a key-only job created in the owner's direct chat owner-private memory", async () => {
   setParent("direct");
-  const run = await runOccurrence(
-    keyOnly({ createdActor: { type: "human", source: "profile", id: OWNER_PROFILE } }),
-  );
+  const run = await runOccurrence(keyOnly());
   expect(run.audiences).toEqual([
     { kind: "owner-private", agentId: "main" },
     { kind: "owner-private", agentId: "main" },
@@ -313,19 +324,16 @@ it("gives a key-only job with a verified owner requester owner-private memory", 
   run.settle();
 });
 
-it.each(["direct", "group"] as const)(
-  "gives a key-only job without a recorded requester only its %s conversation's memory",
-  async (chatType) => {
-    setParent(chatType);
-    const run = await runOccurrence(keyOnly());
-    for (const audience of run.audiences) {
-      expect(audience).toEqual(
-        expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
-      );
-    }
-    run.settle();
-  },
-);
+it("gives a key-only job created in a group only that group's memory", async () => {
+  setParent("group");
+  const run = await runOccurrence(keyOnly());
+  for (const audience of run.audiences) {
+    expect(audience).toEqual(
+      expect.objectContaining({ kind: "conversation", sessionKey: PARENT_KEY }),
+    );
+  }
+  run.settle();
+});
 
 it("checks a key-only job's recorded requester before owner-private memory", async () => {
   setParent("direct");
@@ -341,15 +349,8 @@ it("checks a key-only job's recorded requester before owner-private memory", asy
   run.settle();
 });
 
-it.each(["gone", "archived"] as const)(
-  "runs a key-only job without memory when its conversation is %s",
-  async (state) => {
-    if (state === "archived") {
-      const parent = setParent("direct");
-      fakeSessionOwner.rows.set(PARENT_KEY, { ...parent, archivedAt: 2 });
-    }
-    const run = await runOccurrence(keyOnly());
-    expect(run.audiences).toEqual([undefined, undefined]);
-    run.settle();
-  },
-);
+it("runs a key-only job without memory when its conversation is gone", async () => {
+  const run = await runOccurrence(keyOnly());
+  expect(run.audiences).toEqual([undefined, undefined]);
+  run.settle();
+});

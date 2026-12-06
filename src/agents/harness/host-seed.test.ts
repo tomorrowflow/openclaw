@@ -15,8 +15,8 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { onAgentRuntimeEvent, type AgentEventPayload } from "../../infra/agent-events.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
-import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -458,6 +458,7 @@ it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)"
         ...request,
         workspaceDir: state.workspaceDir,
         modelInput: ["text", "image"],
+        workspaceOnly: false,
         assertCurrent: () => {},
       }),
     );

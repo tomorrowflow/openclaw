@@ -597,7 +597,12 @@ export function dispatchClaudeCliThinking(params: {
     const content = Array.isArray(params.parsed.message.content)
       ? params.parsed.message.content
       : [];
-    for (const [index, block] of content.entries()) {
+    // Claude Code replays each finished block as a one-block record before that
+    // block's content_block_stop, so the open stream block identifies it; its
+    // position in the record is always 0.
+    const openBlockIndex = content.length === 1 ? tracker.currentSyntheticBlockIndex : undefined;
+    for (const [position, block] of content.entries()) {
+      const index = openBlockIndex ?? position;
       // redacted_thinking blocks are opaque provider material with no text lane.
       if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
         continue;
@@ -723,6 +728,12 @@ export function partitionLeadingTaggedReasoning(
   return reasoningText
     ? { pending: false, reasoningText, visibleText: text.slice(end) }
     : { pending: false, reasoningText: "", visibleText: text };
+}
+
+/** Visible text after leading tagged reasoning; empty while that reasoning is unterminated. */
+export function claudeVisibleText(text: string): string {
+  const visible = partitionLeadingTaggedReasoning(text, true);
+  return visible.pending ? "" : visible.visibleText.trim();
 }
 
 export function createLeadingTaggedReasoningRouter(retained: RetainedOutputScope) {

@@ -2,6 +2,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
+import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
 import { maybeRepairBundledPluginLoadPaths } from "../commands/doctor/shared/bundled-plugin-load-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -72,11 +73,15 @@ describe("plugin sync bundled load paths", () => {
           brave: { enabled: true, config: { marker: "keep" } },
         });
         expect(result.config.plugins?.allow).toEqual(["brave"]);
-        // Stable refreshes the installed index, not main's per-record reload batch.
-        // No new or changed install record may masquerade as a managed reload target.
-        expect(result.config.plugins?.installs ?? {}).toEqual(
-          retained ? config.plugins?.installs : {},
+        expect(result.config.plugins?.installs?.brave).toEqual(
+          retained ? config.plugins?.installs?.brave : undefined,
         );
+        expect(
+          collectPluginReloadTargets(
+            config.plugins?.installs ?? {},
+            result.config.plugins?.installs ?? {},
+          ),
+        ).toEqual([]);
         if (!retained) {
           const index = withPluginCache(createPluginCache(), () =>
             loadInstalledPluginIndex({

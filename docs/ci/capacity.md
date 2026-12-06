@@ -6,6 +6,36 @@ read_when:
   - You need the measured timings behind shard packing
 ---
 
+## Boat start admission
+
+Ordinary admitted Boat CI uses the GitHub-hosted plan and spends starts on its
+longest eligible Node rows first, with at most 20 Boat jobs per run. Preflight reads
+`GET /api/v1/limits` for the configured `BOAT_ORG`, using the existing
+`BOAT_API_KEY`. It uses included limits only, leaves 20% daily headroom, and
+paces the observed hourly usage against 80% of the daily limit divided by 24.
+It also retains 20% of the minute allowance. For a 2,400-start plan, those
+targets are 1,920 starts per day and 80 per hour.
+
+When no Boat starts are admitted, including unknown, exhausted or mismatched
+account state, CI uses the GitHub-hosted plan without allocating Boat or
+Blacksmith jobs. A positive allowance also keeps overflow on GitHub-hosted
+runners. Only rows mapped to `boat-large` or `boat-xlarge` can use the allowance,
+preserving the hosted plan's 16 GiB memory floor and at most four-CPU envelope.
+The prepared-workspace test stays hosted. Selected Boat rows retain their group
+memory and worker limits; other rows keep the complete hosted test inventory.
+
+This is a quota snapshot, not an atomic reservation. Concurrent preflights and
+other workflows can consume the observed allowance; the reserve absorbs ordinary
+overlap but is not a hard account-wide cap. Explicit qualification and release
+workflows retain their own admission. No wallet top-up or paid overflow is enabled.
+
+`CI Boat Recovery` handles a completed first attempt whose only failed workload
+jobs stopped in Boat runner setup with a sandbox-start plan-limit annotation. It
+rechecks the current same-repository PR or branch head and requests one failed-job
+retry. Existing retry routing uses GitHub-hosted runners. It does not retry actual
+test failures, cancelled runs, superseded heads, or a second attempt. The recovery
+workflow reads GitHub metadata only and never checks out the failed run's code.
+
 ## Runner registration budget
 
 The CP10 candidate emits 122 Node rows for its broad PR. At 96 active rows,
@@ -122,6 +152,21 @@ they still count toward the compact cap. The existing file-owner splitting,
 timing weights, process boundaries, runner requirements, and admission limits
 remain authoritative. If compaction cannot fit the complete inventory, preflight
 fails instead of dropping work or increasing either cap.
+
+GitHub-hosted compact plans retain their usual short time targets when they fit.
+If newly measured work still exceeds the row cap after normal packing retries,
+the planner rebuilds from the same owners with a larger non-tooling time target.
+It tries a scale based on the excess row count, then at most an eightfold scale;
+the largest composite target is 1,680 seconds, below half the ordinary 60-minute
+deadline. These are planning targets, not wall-time guarantees. Tooling file
+partitions, incident-backed file ceilings, distinct-family rules, worker limits,
+prerequisite ownership, row caps, and execution deadlines remain in force.
+Every resulting job must fit its existing deadline, or admission still fails.
+
+Pure Blacksmith partitioning uses its native timing history, file costs, and
+preparation budget. GitHub-only measurements cannot add native partitions.
+GitHub and hybrid plans retain hosted costs; hybrid must still fit its hosted
+retry path. Native worker limits, file coverage, and packing budgets are unchanged.
 
 The approved row-cap increase raises compact plans from 80 to 90 rows and final Node matrices from 64/120 to 70/130 push/PR rows. It reserves room for the measured isolated Gateway-server family and measured plugin-envelope packing. At the limits, each run can admit six more Node registrations on push or ten more on PR; compact rows are already included in that total. Across the retained four-main/21-PR arrival envelope, the increase is `4 × 6 + 21 × 10 = 234`, taking the conservative ceiling from 4,776 to 5,010. Runner classes, workers, matrix concurrency and timeouts retain their existing policies. The cap increase alone does not establish a runtime improvement.
 

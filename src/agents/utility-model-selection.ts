@@ -257,7 +257,7 @@ function resolveUtilityRefs(params: {
       agentId: params.agentId,
       allowPluginNormalization: false,
       manifestPlugins: params.plugins,
-    }).provider || params.providerFallback;
+    })?.provider ?? params.providerFallback;
   const aliasIndex = buildModelAliasIndex({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -314,7 +314,7 @@ export function selectUtilityModel(params: UtilityModelSelectionParams): Utility
         manifestPlugins: params.metadataSnapshot?.plugins,
       });
   // No configured model means no primary to derive a utility model from.
-  if (!primary.provider) {
+  if (!primary) {
     return { disabled: "config" };
   }
   const automatic = resolveAutomaticUtilityModel({

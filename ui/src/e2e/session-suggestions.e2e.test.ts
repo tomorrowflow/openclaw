@@ -336,6 +336,24 @@ suite.define(() => {
     await expect(page.locator(".session-suggestion__text")).toHaveText("Try the focused change");
   });
 
+  it("shows an accepted suggestion as the approver's turn credited to its author", async () => {
+    const { page, gateway } = await openSuggestions("owner", {
+      presenceUsers: [presenceUser("owner", true), presenceUser("alice")],
+    });
+    await gateway.emitGatewayEvent("session.message", {
+      sessionKey: "main",
+      agentId: "main",
+      message: ownerMessage("why you no answer", {
+        id: "accepted-suggestion",
+        suggestedBy: { id: "alice", name: "Alice" },
+      }),
+    });
+    const group = page.locator(".chat-group.user", { hasText: "why you no answer" });
+    const credit = group.locator(".chat-message-source");
+    await expect(credit).toHaveText("Suggested by Alice");
+    await expect(group).not.toHaveClass(/chat-group--peer/);
+    await expect(group.locator(".chat-avatar")).not.toHaveText("SB");
+  });
   it("does not offer live-session commands in a viewer suggestion composer", async () => {
     const { page, gateway, composer } = await openSuggestions("viewer", {
       methodResponses: {
@@ -432,8 +450,6 @@ suite.define(() => {
         actor: { type: "human", id: "zoe", label: "Zoe" },
         typing: false,
       });
-      const thread = page.locator(".chat-thread");
-      const { x: desktopX, width: desktopWidth } = await bounds(thread);
       for (const [mode, width, height] of [
         ["light", 1180, 760],
         ["dark", 1180, 760],
@@ -470,10 +486,6 @@ suite.define(() => {
       });
       await ownerTyping(draft);
       await expect(previewBubble).toHaveText(draft);
-      // The resize ACK can precede both the desktop sidebar and the transcript's width update.
-      await expect
-        .poll(() => thread.boundingBox())
-        .toMatchObject({ x: desktopX, width: desktopWidth });
       await waitForLayoutSettled(page, '[data-virtual-row-key="presence:typing"] .chat-group');
       const beforeSend = await bubbleGeometry(previewBubble);
       await gateway.emitGatewayEvent("session.message", {

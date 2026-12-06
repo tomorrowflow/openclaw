@@ -172,7 +172,7 @@ export function scheduleGatewayHandlerPrewarm(params: {
 export function scheduleGatewayPrewarm(
   params: Parameters<typeof scheduleGatewayHandlerPrewarm>[0],
 ): GatewayIdleTaskHandle[] {
-  // Leave scarce cgroup memory to requests; every warmup has a request-time loader.
+  // Leave scarce memory to requests; every warmup has a request-time loader.
   if (isMemoryPressureHigh()) {
     return [];
   }

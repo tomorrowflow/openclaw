@@ -205,7 +205,11 @@ export function registerYieldFollowupAdoptionTests({
         );
       }
       const event = endedEvent(runId, 333);
-      await settleLifecycle(event);
+      if (killed) {
+        lifecycleHandler(event);
+      } else {
+        await settleLifecycle(event);
+      }
       const run = findRequesterRun(runId);
       if (killed) {
         expectUnpausedKill(run, { cleanupCompletedAt: killedCleanupAt });

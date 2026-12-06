@@ -108,10 +108,10 @@ test.each([false, true])("does not revive reset context in forks (active=%s)", a
       requireNonEmptyString(full.payload?.sessionId, "full fork session id"),
       requireNonEmptyString(full.payload?.key, "full fork session key"),
     ),
-  ).toEqual(
-    active
+  ).toEqual([
+    ...parentMessages,
+    ...(active
       ? [
-          ...parentMessages,
           {
             role: "toolResult",
             toolCallId: "new-call",
@@ -126,7 +126,7 @@ test.each([false, true])("does not revive reset context in forks (active=%s)", a
             timestamp: expect.any(Number),
           },
         ]
-      : parentMessages,
-  );
+      : []),
+  ]);
   expect(await loadTranscriptEvents(parentScope)).toEqual(originalEvents);
 });

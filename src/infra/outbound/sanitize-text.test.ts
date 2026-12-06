@@ -4,7 +4,7 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
-import { stripInternalRuntimeScaffoldingFromPayload } from "./deliver-payload.js";
+import { stripInternalRuntimeScaffoldingFromPayload } from "./deliver-payload-normalize.js";
 import { stripInternalRuntimeScaffolding } from "./protocol-scaffolding.js";
 import { sanitizeForPlainText } from "./sanitize-text.js";
 
@@ -17,6 +17,14 @@ describe("sanitizeForPlainText", () => {
     "Set latency<budget. Then check:\n\n```\nif (a<b) { return c>d; }\n```\n\nand confirm concurrency>4 is safe.",
   ])("preserves literal syntax (%#)", (input) => {
     expect(sanitizeForPlainText(input)).toBe(input);
+  });
+
+  it("strips deeply nested non-convertible tags in linear time", () => {
+    const depth = 32_000;
+    const input = `${"<a>".repeat(depth)}x${"</a>".repeat(depth)}`;
+    const started = performance.now();
+    expect(sanitizeForPlainText(input)).toBe("x");
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("converts attributed inline tags without matching tag-name prefixes", () => {

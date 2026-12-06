@@ -141,9 +141,10 @@ export function createSessionRowProjectionRevisions(
         Pick<Row, "materializedSequence" | "profileRevision" | "subagentRevision">,
     ) {
       const boardChanged = row.hasBoard !== prepared.hasBoard;
+      const sharingChanged = row.membership !== prepared.membership;
       const changed =
         boardChanged ||
-        row.membership !== prepared.membership ||
+        sharingChanged ||
         row.materialized !== prepared.materialized ||
         row.facts !== prepared.facts ||
         row.fallbackModel !== prepared.fallbackModel;
@@ -151,8 +152,8 @@ export function createSessionRowProjectionRevisions(
       if (!changed) {
         return;
       }
-      if (boardChanged) {
-        invalidate(true);
+      if (boardChanged || sharingChanged) {
+        invalidate(boardChanged);
       }
       publishFacts(row);
       if (boardChanged && !isIncognitoSessionKey(row.key)) {

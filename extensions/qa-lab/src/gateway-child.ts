@@ -232,17 +232,27 @@ async function startOwnedGatewayChild(
       return active.identity?.pid ?? active.child.pid ?? null;
     },
     getProcessCpuMs: () => readProcessTreeCpuMs(active.identity?.pid ?? active.child.pid ?? null),
-    getProcessRssBytes: () =>
-      readProcessTreeRssBytes(active.identity?.pid ?? active.child.pid ?? null),
+    getProcessRssBytes: () => {
+      const rootPid = active.identity?.pid ?? active.child.pid ?? null;
+      return readProcessTreeRssBytes(rootPid, (reason) => {
+        try {
+          // Suite success can discard Gateway logs; keep unavailable sampling in the runner log.
+          writeSync(2, `[qa-rss] at=${new Date().toISOString()} rootPid=${rootPid} ${reason}\n`);
+        } catch {
+          // Diagnostic sink failure must not change the strict unavailable metric.
+        }
+      });
+    },
     token: gatewayToken,
     workspaceDir,
     tempRoot,
     configPath,
     runtimeEnv: runningEnv,
-    // The wrapper also owns the packaged runtime UID and private state for CLI calls.
-    cliCommand: params.command
-      ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
-      : undefined,
+    // Verified launchers implement a Gateway-only process boundary, not a direct CLI.
+    cliCommand:
+      params.command && !params.command.processBoundary
+        ? { executablePath: nodeExecPath, argsPrefix: [...cliArgsPrefix], cwd: gatewayCwd }
+        : undefined,
     logs,
     ...createQaGatewayChildLogAccess(output),
     runCli(args: readonly string[]) {

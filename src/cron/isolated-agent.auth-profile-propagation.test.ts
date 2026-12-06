@@ -45,7 +45,7 @@ const { resolveAgentDir } = await import("./isolated-agent/run.runtime.js");
 const { captureCronInferenceBinding } = await import("./inference-binding.runtime.js");
 const { prepareCronRunInference } = await import("./run-inference.js");
 const { captureCronUpdatedInferenceBinding } =
-  await import("../gateway/server-methods/cron-input-validation.js");
+  await import("../gateway/server-methods/cron-inference-account.js");
 const platformId = "openai:platform";
 const subscriptionId = "openai:subscription";
 const claudeProfile = "anthropic:default";
@@ -1128,6 +1128,10 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(result.status).toBe("error");
       expect(result.error).toContain(
         `runs on account ${claudeProfile}, which was removed or signed out`,
+      );
+      expect(result.error).toContain("list accounts: openclaw gateway call models.authStatus");
+      expect(result.error).toContain(
+        "To use a key in the environment or provider config instead: openclaw automations edit test-job --model <provider/model>.",
       );
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(h.runCliAgentMock).not.toHaveBeenCalled();

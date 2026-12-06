@@ -49,24 +49,30 @@ function resolveFrozenTelegramCommandScenario(sourceRoot: string): string | unde
 
 function resolveFrozenTelegramContextScenario(sourceRoot: string): string | undefined {
   const report = readSource(sourceRoot, "src/auto-reply/reply/commands-context-report.ts");
-  // Only the known legacy default selects list. Current targets must still
-  // prove the bare command's stable help text; never select based on a live reply.
-  if (!report?.includes('if (!sub || sub === "help") {')) {
+  // Project known frozen contracts from source, not from a live reply. The
+  // release harness's bare command still returns the stable help response.
+  const legacy = report?.includes('if (!sub || sub === "help") {');
+  const budget = report?.includes('if (sub === "help") {') && report.includes("Prompt budget");
+  if (!legacy && !budget) {
     return undefined;
   }
-  const currentConfig =
+  const releaseConfig =
     "      commandText: /context\n" +
     "      replyMarker: /context list\n" +
     "      expectedDetails: Inline shortcut\n";
   const trusted = readFileSync(path.join(TRUSTED_ROOT, CONTEXT_SCENARIO), "utf8");
-  if (trusted.split(currentConfig).length !== 2) {
+  if (trusted.split(releaseConfig).length !== 2) {
     throw new Error("trusted Telegram context command fixture changed");
   }
   return trusted.replace(
-    currentConfig,
-    "      commandText: /context list\n" +
-      "      replyMarker: Context breakdown\n" +
-      '      expectedDetails: "System prompt ("\n',
+    releaseConfig,
+    legacy
+      ? "      commandText: /context list\n" +
+          "      replyMarker: Context breakdown\n" +
+          '      expectedDetails: "System prompt ("\n'
+      : "      commandText: /context\n" +
+          "      replyMarker: Prompt budget\n" +
+          "      expectedDetails: /context list\n",
   );
 }
 

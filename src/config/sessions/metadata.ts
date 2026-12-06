@@ -11,6 +11,7 @@ import {
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
+import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "./client-capabilities.js";
 import { resolveGroupSessionKey } from "./group.js";
 import {
   mergeSessionOrigin,
@@ -104,16 +105,25 @@ export function prepareSessionMetaPatch(params: {
   const clientChannel = normalizeMessageChannel(
     params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
   );
+  // Only a client declaration records capabilities. A channel turn or outbound route bookkeeping
+  // has none, so it keeps the recorded catalog and the session's tool definitions stay cached.
+  const caps = params.ctx.GatewayClientCaps;
   return {
     clientCapabilities:
+      caps !== undefined &&
       params.ctx.InternalTurnSource === undefined &&
       (params.ctx.InputProvenance === undefined ||
         params.ctx.InputProvenance.kind === "external_user") &&
       clientChannel !== undefined &&
-      // Synthetic Gateway callers, such as restart replay, have no client declaration to record.
-      (sourceChannel !== INTERNAL_MESSAGE_CHANNEL || params.ctx.GatewayClientCaps !== undefined) &&
       !isInternalNonDeliveryChannel(clientChannel)
-        ? [...new Set(params.ctx.GatewayClientCaps ?? [])].toSorted()
+        ? [
+            ...new Set([
+              ...caps.filter((cap) => cap !== WEBCHAT_PROMPT_REACTIONS_CAPABILITY),
+              ...(sourceChannel === INTERNAL_MESSAGE_CHANNEL
+                ? [WEBCHAT_PROMPT_REACTIONS_CAPABILITY]
+                : []),
+            ]),
+          ].toSorted()
         : undefined,
     group: prepareGroupSessionPatch(params),
     privateTelegramTopicName:

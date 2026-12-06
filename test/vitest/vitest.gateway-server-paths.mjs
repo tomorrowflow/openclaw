@@ -1,3 +1,4 @@
+import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
 // Plugin integration tests retain Gateway runtime setup outside core source.
@@ -11,6 +12,7 @@ export const gatewayPluginTestFiles = [
   "test/plugins/deep-research-routing.gateway.test.ts",
   "test/plugins/deep-research-startup.gateway.test.ts",
   "test/plugins/reef-shutdown.gateway.test.ts",
+  "test/plugins/session-share-publication.gateway.test.ts",
   "test/plugins/team-reports-http.gateway.test.ts",
 ];
 
@@ -30,6 +32,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/call-device-auth.worker.test.ts",
   "src/gateway/chat-auth-readiness.integration.test.ts",
   "src/gateway/chat-display-projection.cron.test.ts",
+  "src/gateway/chat-send-goal-first-turn.test.ts",
   "src/gateway/config-reload.activation.integration.test.ts",
   "src/gateway/config-reload.lease-retry.test.ts",
   "src/gateway/config-reload.test.ts",
@@ -48,6 +51,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/control-ui-session-prs-staleness.test.ts",
   "src/gateway/control-ui-session-prs.test.ts",
   "src/gateway/control-ui-session-task-prs.test.ts",
+  "src/gateway/control-ui.avatar-http.test.ts",
   "src/gateway/control-ui.http.test.ts",
   "src/gateway/control-ui.response-authority.test.ts",
   "src/gateway/conversation-send.test.ts",
@@ -96,9 +100,10 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/github-publication-legacy-options.test.ts",
   "src/gateway/github-publication-native.test.ts",
   "src/gateway/github-publication-personal-pending.test.ts",
+  "src/gateway/github-publication-private-session.test.ts",
   "src/gateway/github-publication-reconciliation.test.ts",
   "src/gateway/github-publication-requester-aliases.test.ts",
-  "src/gateway/github-publication-requester.local-owner.test.ts",
+  "src/gateway/github-publication-requester.members.test.ts",
   "src/gateway/github-publication-requester.test.ts",
   "src/gateway/github-publication-runtime.test.ts",
   "src/gateway/github-publication-session-access.test.ts",
@@ -121,7 +126,6 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/health/collector.deadline.test.ts",
   "src/gateway/health/collector.session-store-reuse.test.ts",
   "src/gateway/health/delivery-queue-cache.test.ts",
-  "src/gateway/http-auth-utils.openclaw-id-tunnel.test.ts",
   "src/gateway/http-auth-utils.paired-device.test.ts",
   "src/gateway/http-auth-utils.test.ts",
   "src/gateway/http-session-control.incognito.test.ts",
@@ -134,6 +138,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/managed-image-attachments.authority.test.ts",
   "src/gateway/managed-image-attachments.branch-retention.test.ts",
   "src/gateway/managed-image-attachments.conditional.test.ts",
+  "src/gateway/managed-image-attachments.playback.test.ts",
   "src/gateway/managed-image-attachments.recovery.test.ts",
   "src/gateway/managed-image-attachments.sqlite-visibility.test.ts",
   "src/gateway/managed-image-attachments.test.ts",
@@ -159,10 +164,14 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/node-invoke-system-run-approval.test.ts",
   "src/gateway/node-reapproval-coordinator.test.ts",
   "src/gateway/openai-compatible-agent-run.test.ts",
+  "src/gateway/openclaw-id/account-link.persistence.test.ts",
   "src/gateway/openclaw-id/claw-store.persistence.test.ts",
   "src/gateway/openclaw-id/member-profiles.persistence.test.ts",
+  "src/gateway/openclaw-id/member-source-role-upgrade.test.ts",
   "src/gateway/openclaw-id/remote-signout.test.ts",
   "src/gateway/openclaw-id/scheduled-source.persistence.test.ts",
+  "src/gateway/openclaw-id/service.disabled-member-import.test.ts",
+  "src/gateway/openclaw-id/service.role-presets.test.ts",
   "src/gateway/openresponses-session-store.test.ts",
   "src/gateway/operator-approval-mcp-grants.test.ts",
   "src/gateway/operator-approval-placement-grants.test.ts",
@@ -181,6 +190,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/operator-run-recovery.channel.test.ts",
   "src/gateway/operator-run-recovery.effects.test.ts",
   "src/gateway/operator-run-recovery.native.test.ts",
+  "src/gateway/operator-run-recovery.start-grant.test.ts",
   "src/gateway/operator-run-recovery.test.ts",
   "src/gateway/probe.device-auth-scope.test.ts",
   "src/gateway/progress-card-store.worker.test.ts",
@@ -292,7 +302,6 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-history-worker.integration.test.ts",
   "src/gateway/session-involvement.test.ts",
   "src/gateway/session-lifecycle-incognito.test.ts",
-  "src/gateway/session-lifecycle-run-failure-policy.test.ts",
   "src/gateway/session-lifecycle-run-failure.test.ts",
   "src/gateway/session-lifecycle-source-authority.test.ts",
   "src/gateway/session-lifecycle-state.persistence.test.ts",
@@ -304,10 +313,13 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-message-events.test.ts",
   "src/gateway/session-pr-workspace-adoption.test.ts",
   "src/gateway/session-produced-media-delivery.test.ts",
+  "src/gateway/session-project-move.test.ts",
   "src/gateway/session-repository-materialization.test.ts",
   "src/gateway/session-repository-publication-handoff.test.ts",
+  "src/gateway/session-restart-resume-custody.refusal.test.ts",
   "src/gateway/session-restart-resume-custody.test.ts",
   "src/gateway/session-restart-resume.admission.test.ts",
+  "src/gateway/session-restart-resume.scope.test.ts",
   "src/gateway/session-restart-resume.test.ts",
   "src/gateway/session-row-event-ancestor-placement.test.ts",
   "src/gateway/session-row-event-trees.test.ts",
@@ -352,6 +364,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-utils.subagent-payloads.test.ts",
   "src/gateway/session-utils.subagent.test.ts",
   "src/gateway/session-utils.test.ts",
+  "src/gateway/session-workspace-carry.test.ts",
   "src/gateway/session-yield-sweep.test.ts",
   "src/gateway/sessions-history-http.membership.test.ts",
   "src/gateway/sessions-history-http.model-policy.test.ts",
@@ -615,6 +628,7 @@ export const gatewayClientTestInclude = [
   "src/gateway/**/*gateway-cli-backend*.test.ts",
 ];
 export const gatewayClientTestExclude = [
+  ...databaseWorkerCoreTestFiles,
   ...gatewayDatabaseWorkerTestFiles,
   "src/gateway/**/*server*.test.ts",
   "src/gateway/server-methods/**/*.test.ts",
@@ -668,6 +682,9 @@ export const gatewayMethodsTestInclude = [
 ];
 // Gateway server tests that need private process state or a private module graph.
 export const gatewayServerIsolatedTestFiles = [
+  // Real Gateway startup requires the host-owned shared-state broker.
+  "src/gateway/operator-admission.table.test.ts",
+  "src/gateway/cli-context-usage.gateway.integration.test.ts",
   // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
@@ -749,7 +766,10 @@ export const gatewayCoreTestExclude = [
   "src/gateway/sessions-history-http.test.ts",
 ];
 
-export const gatewayServerExcludedTestFiles = ["src/gateway/gateway.test.ts"];
+export const gatewayServerExcludedTestFiles = [
+  "src/gateway/gateway.test.ts",
+  ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);
 const gatewayServerExcludedTestFileSet = new Set(gatewayServerExcludedTestFiles);

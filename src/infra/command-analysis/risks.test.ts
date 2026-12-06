@@ -142,31 +142,25 @@ describe("command-analysis risks", () => {
   });
 
   it("checks both effective and original argv for segment inline eval", () => {
-    const inlineArgv = ["sudo", "python3", "-c", "print(1)"];
-    const scriptArgv = ["sudo", "python3", "script.py"];
+    const argv = ["sudo", "python3", "-c", "print(1)"];
     const executable = {
       kind: "executable",
       rawExecutable: "sudo",
       executableName: "sudo",
     } as const;
-    for (const [argv, effectiveArgv] of [
-      [scriptArgv, inlineArgv],
-      [inlineArgv, scriptArgv],
-    ] as const) {
-      const hit = detectInlineEvalInSegments([
-        {
-          raw: argv.join(" "),
-          argv,
-          resolution: {
-            kind: "command",
-            execution: executable,
-            policy: executable,
-            effectiveArgv,
-          },
+    const hit = detectInlineEvalInSegments([
+      {
+        raw: "sudo python3 -c 'print(1)'",
+        argv,
+        resolution: {
+          kind: "command",
+          execution: executable,
+          policy: executable,
+          effectiveArgv: argv,
         },
-      ]);
-      expect(hit?.normalizedExecutable).toBe("python3");
-    }
+      },
+    ]);
+    expect(hit?.normalizedExecutable).toBe("python3");
   });
 });
 

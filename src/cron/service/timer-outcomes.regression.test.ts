@@ -22,6 +22,7 @@ import {
   needsCronTimerMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
+import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -134,12 +135,9 @@ const operatorSource: RestartRecoveryOperatorSource = {
   },
 };
 
-it.each([
-  { code: "aborted", enabled: true },
-  { code: "internal_error", enabled: false },
-] as const)(
-  "a key-linked watcher whose condition ends with $code stays enabled: $enabled",
-  ({ code, enabled }) => {
+it.each(["aborted", "internal_error"] as const)(
+  "a key-linked watcher whose condition ends with %s stays enabled",
+  (code) => {
     const { job, apply } = outcomeFixture(startedAt, {
       trigger: { script: "return { fire: false }" },
       operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
@@ -149,8 +147,9 @@ it.each([
       error: `cron trigger evaluation failed (${code})`,
       ...cronScriptFailureMetadata("trigger", code),
     });
-    expect(job.enabled).toBe(enabled);
-    expect(job.state.nextRunAtMs !== undefined).toBe(enabled);
+    expect(job.enabled).toBe(true);
+    expect(job.state.nextRunAtMs).toBeDefined();
+    expect(job.state.autoDisabled).toBeUndefined();
   },
 );
 
@@ -301,6 +300,28 @@ it.each([
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
 });
 
+it.each([
+  { resetMs: undefined, retryMs: 30_010, alert: false },
+  { resetMs: -1, retryMs: 30_010, alert: false },
+  { resetMs: 20_000, retryMs: 30_010, alert: false },
+  { resetMs: 3_600_000, retryMs: 3_600_000, alert: true },
+])("keeps a one-shot retry past its provider reset ($resetMs)", ({ resetMs, retryMs, alert }) => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    failureAlert: { after: 1, cooldownMs: 0 },
+  });
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetMs === undefined ? undefined : startedAt + resetMs,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.nextRunAtMs).toBe(startedAt + retryMs);
+  expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
+});
+
 it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
   const resetAt = startedAt + 45_000;
   const { job, apply } = outcomeFixture(startedAt, {
@@ -321,6 +342,8 @@ it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
   { path: "isolated", expr: "*/5 * * * *", resetMs: 20 * 60_000 + 30_000 },
+  { path: "isolated", expr: "at", resetMs: 60 * 60_000 },
+  { path: "session-target", expr: "at", resetMs: 60 * 60_000 },
 ] as const)(
   "keeps the $path job ($expr) at its first slot after the provider's reset across restart",
   async ({ path, expr, resetMs }) => {
@@ -332,14 +355,17 @@ it.each([
         id: `rate-limited-${path}`,
         name: "rate limited",
         scheduledAt: now,
-        schedule: { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
+        schedule:
+          expr === "at"
+            ? { kind: "at", at: new Date(now).toISOString() }
+            : { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
         payload: { kind: "agentTurn", message: "report" },
         state: { nextRunAtMs: now },
       }),
       ...(path === "session-target" ? { sessionTarget: "session:agent:main:target" as const } : {}),
     };
     await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const run = vi.fn(async () => ({
+    const run = vi.fn(async (): ReturnType<CronServiceDeps["runIsolatedAgentJob"]> => ({
       status: "error" as const,
       error: "429 rate limited",
       provider: "openai",
@@ -355,18 +381,37 @@ it.each([
     await onTimer(state);
     expect(run).toHaveBeenCalledOnce();
     const [persisted] = (await loadCronStore(store.storePath)).jobs;
-    const expectedNext = computeJobNextRunAtMs(job, resetAt - 1);
+    const expectedNext = expr === "at" ? resetAt : computeJobNextRunAtMs(job, resetAt - 1);
     expect(persisted?.state.nextRunAtMs).toBe(expectedNext);
 
-    const missedSlot = computeJobNextRunAtMs(job, now)!;
+    const missedSlot = expr === "at" ? now + 30_000 : computeJobNextRunAtMs(job, now)!;
+    let restartedAt = missedSlot + 1_000;
     const restarted = createCronServiceState({
       storePath: store.storePath,
-      nowMs: () => missedSlot + 1_000,
+      nowMs: () => restartedAt,
       runIsolatedAgentJob: run,
       runSessionEvent: run,
     });
+    if (expr === "at" && path === "isolated") {
+      const paused = await update(state, job.id, { enabled: false });
+      expect(paused.state.nextRunAtMs).toBeUndefined();
+      const resumed = await update(restarted, job.id, { enabled: true });
+      expect(resumed.state.nextRunAtMs).toBe(resetAt);
+    }
     await runMissedJobs(restarted, { deferAgentWork: true });
     expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(expectedNext);
+    if (expr === "at") {
+      await onTimer(restarted);
+      expect(run).toHaveBeenCalledOnce();
+      run.mockResolvedValueOnce({ status: "ok" });
+      restartedAt = resetAt;
+      await onTimer(restarted);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect((await loadCronStore(store.storePath)).jobs[0]).toMatchObject({
+        enabled: false,
+        state: { lastRunStatus: "ok", consecutiveErrors: 0 },
+      });
+    }
   },
 );
 
@@ -420,7 +465,7 @@ it.each(["timer maintenance", "startup catch-up"] as const)(
   },
 );
 
-it("records failure diagnostics and auto-disables on the tenth consecutive failure", async () => {
+it("records failure diagnostics and keeps the job scheduled on its tenth consecutive failure", async () => {
   const enqueueSessionEvent = vi.fn();
   const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
     async () => undefined,
@@ -466,80 +511,17 @@ it("records failure diagnostics and auto-disables on the tenth consecutive failu
     startedAt: startedAt + 60_000,
     endedAt: startedAt + 60_010,
   });
-  expect(job.enabled).toBe(false);
-  expect(job.state.nextRunAtMs).toBeUndefined();
-  expect(job.state.autoDisabled).toEqual({
-    reason: "consecutive-failures",
-    atMs: startedAt + 60_010,
-    consecutiveErrors: 10,
-  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBeGreaterThan(startedAt + 60_010);
+  expect(job.state.autoDisabled).toBeUndefined();
   expect(deferredNotifications).toHaveLength(1);
   await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
-    'Automation "outcome" was auto-disabled after 10 consecutive run failures.',
+    'Automation "outcome" failed 10 times in a row',
   );
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
-
-it.each([
-  { name: "alerts disabled for the job", overrides: { failureAlert: false } },
-  { name: "no failure route", overrides: { delivery: { mode: "none" } } },
-] as const)("keeps the owning-agent notice with $name", async ({ overrides }) => {
-  const enqueueSessionEvent = vi.fn();
-  const sendCronFailureAlert = vi.fn(async () => undefined);
-  const { state, job, apply, deferredNotifications } = outcomeFixture(
-    startedAt,
-    { ...overrides, state: { consecutiveErrors: 9 } } as Partial<CronStoredJob>,
-    { enqueueSessionEvent, sendCronFailureAlert, defaultAgentId: "main" },
-  );
-
-  apply({ status: "error", error: "tenth failure" });
-  expect(job.state.autoDisabled?.reason).toBe("consecutive-failures");
-  expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["auto-disabled"]);
-  await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
-  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("was auto-disabled after 10 consecutive run failures"),
-    expect.objectContaining({ contextKey: `cron:${job.id}:auto-disabled` }),
-  );
-  expect(sendCronFailureAlert).not.toHaveBeenCalled();
-});
-
-it.each([
-  {
-    name: "webhook route, no earlier alert",
-    failureAlert: { after: 20, mode: "webhook", to: "https://alerts.example.com/hook" },
-    earlierNotice: false,
-  },
-  { name: "announce route, no earlier alert", failureAlert: { after: 20 }, earlierNotice: false },
-  { name: "announce route, earlier owner notice", failureAlert: { after: 2 }, earlierNotice: true },
-] as const)(
-  "sends an owned job's auto-disable notice through its route, not a repair turn ($name)",
-  ({ failureAlert, earlierNotice }) => {
-    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
-      owner: { agentId: "main", sessionKey: "agent:main:main" },
-      failureAlert: { ...failureAlert },
-      state: {
-        consecutiveErrors: 9,
-        ...(earlierNotice
-          ? {
-              lastFailureAlertAtMs: startedAt - 60_000,
-              failureAlertIncident: { scope: "run", signature: "earlier" },
-            }
-          : {}),
-      },
-    } as Partial<CronStoredJob>);
-
-    apply({ status: "error", error: "tenth failure" });
-
-    expect(job.enabled).toBe(false);
-    expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
-    const [notification] = deferredNotifications;
-    expect(notification?.kind === "failure-alert" && notification.payload.text).toContain(
-      "was auto-disabled after 10 consecutive run failures",
-    );
-  },
-);
 
 it.each([
   { hasOperatorSource: false, profileId: "openai:synthetic-account" },

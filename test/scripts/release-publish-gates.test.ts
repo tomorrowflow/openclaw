@@ -248,7 +248,8 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
     childRole: "normalCi",
     jobName: "synthetic Q-only leaf",
     reason: "Synthetic regression fixture",
-    step: "Synthetic failing step",
+    aggregates: [],
+    evidence: { runId: "42", runAttempt: 2 },
   };
   const writePolicy = (waivers: (typeof grant)[], corrupt = false) => {
     const bytes = Buffer.from(
@@ -268,12 +269,7 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
       }),
     );
   };
-  const failedJob = {
-    name: grant.jobName,
-    status: "completed",
-    conclusion: "failure",
-    firstIncompleteStep: grant.step,
-  };
+  const failedJob = { name: grant.jobName, status: "completed", conclusion: "failure" };
   const currentManifest = {
     ...manifest,
     workflowSha: q,
@@ -343,7 +339,7 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(responsePath)}, 'utf8'));
     writePolicy([grant]);
     const accepted = run(args);
     expect(accepted.status, accepted.stderr).toBe(0);
-    writePolicy([{ ...grant, step: "Wrong step" }]);
+    writePolicy([{ ...grant, evidence: { runId: "42", runAttempt: 1 } }]);
     const stale = run(args);
     expect(stale.status, stale.stderr).toBe(1);
     expect(stale.stderr).toContain("failed selected job evidence");

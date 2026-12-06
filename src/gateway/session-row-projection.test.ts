@@ -135,13 +135,10 @@ it("retains materialized rows and sharing after unchanged prepared reads, but pu
       } else {
         removeSessionMember(scope, "fixture-viewer");
       }
-      const committed = projection.sharingRevision;
-      expect(committed).not.toBe(revision);
-      expect(projection.readMembership(query)?.has("fixture-viewer")).toBe(member);
       await projection.ensureMaterialized();
       expect(projection.describe(query)!.membership.has("fixture-viewer")).toBe(member);
       expect(projection.describe(query)!.materialized).not.toBe(prior);
-      expect(projection.sharingRevision).toBe(committed);
+      expect(projection.sharingRevision).not.toBe(revision);
     }
   }, true));
 
@@ -968,7 +965,7 @@ it("prepares cold ACP shared facts without filesystem work in optional receipt l
       if (pending) {
         const reply = await pending.reply;
         pending.assertCurrent();
-        pending.accept(reply);
+        await pending.accept(reply);
         pending.assertCurrent();
       }
       expect(observed).toHaveBeenCalledTimes(1);

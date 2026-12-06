@@ -72,7 +72,6 @@ apply the inherited spawn limit.
 - **Run timeout:** pass `runTimeoutSeconds` to set a timeout for a specific native, ACP, or visible sub-agent run. When omitted, OpenClaw uses `agents.defaults.subagents.runTimeoutSeconds` if configured; otherwise it falls back to `0` (no timeout). An explicit `0` disables the timeout for that run.
 - **Process lifetime:** a detached OpenClaw sub-agent has its own run lifecycle. A background task created inside an external CLI backend is different: it shares the parent CLI subprocess and stops if that parent reaches `agents.defaults.timeoutSeconds`.
 - **Task delivery:** hidden and visible native sub-agents receive their delegated task in a user message appended after any forked history. Model-only runtime context identifies the current assignment; the Control UI displays only the task text. Hidden sub-agents receive exact child and requester session identities (omitted for `blind` children), their label, and requester channel alongside the assignment. Their system prompt carries shared runtime rules, keeping its prefix reusable across equivalent child spawns. Inherited conversation remains background context.
-- **Parent assignments:** a visible child receives its verified spawning parent's opening task as an assignment. Later `sessions_send` messages from that parent, including after a reset, identify the relationship but keep the inter-session warning. Messages from other sessions do not carry parent attribution. Parent messages are agent-authored: they do not grant new tool permissions or override explicit user instructions.
 - **Audience:** when Draft sessions are enabled, a child spawned from a Draft session starts as Draft before receiving its task or forked history. This applies to hidden helpers, visible sessions, and admitted ACP children. `visible: true` controls navigation and persistence, not sharing. Publishing the parent later does not change the child's audience.
 - **Disabled Draft creation:** spawning a new child from an existing Draft is refused while Draft creation is disabled, including when the policy changes during preparation. Continue in the existing Draft or ask an administrator to enable Draft creation. Work in an already-created child can continue.
 
@@ -99,7 +98,26 @@ model response, such as completed tool output, and respects compaction and reset
 boundaries. An oversized fork starts isolated with an explanatory note. Spawns
 also include resolved child model metadata:
 `resolvedModel` contains the applied model ref and `resolvedProvider` contains
-the provider prefix when the ref has one.
+the provider prefix when the ref has one. Native subagent and visible-session
+spawns also report `resolvedRuntime`, the runtime the child resolves to (for
+example `openclaw` or `claude-cli`), and `resolvedAuth`, the credential kind:
+`api-key`, `oauth`, `token`, `native` for a CLI runtime's own login (for
+example the Claude CLI's sign-in, which the CLI owns), `unavailable` when the
+selected route has no credential, or `unknown`. A harness login that reports
+its credential kind shows that kind, so a Codex child signed in with an API key
+reads `api-key`, as `session_status` does. `resolvedAuthProfile`
+names the auth profile that supplies the credential (`personal account` for
+personal account profiles). Together they show whether the child bills through
+an API key or a subscription login, with one exception: `native` does not tell
+a Claude CLI signed in with an API key, an `apiKeyHelper`, or a third-party
+provider login apart from a claude.ai subscription login, because the Claude
+CLI discovery reports one mode for every login method (`session_status` shows
+`native (claude-cli)` for all of them). They describe the primary model at spawn
+time; the run re-resolves credentials when it starts and may use a configured
+fallback. Before the Gateway has published its prepared model facts (for
+example right after startup), a CLI or harness runtime's own login is not
+visible, so those children read `unknown`. Cloud-placed visible sessions omit
+them because the worker's credentials are not visible to the Gateway.
 
 ### Cloud placement
 

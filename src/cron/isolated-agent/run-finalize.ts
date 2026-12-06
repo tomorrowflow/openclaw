@@ -20,6 +20,7 @@ import {
 } from "../../infra/heartbeat-compat.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
 import {
@@ -59,11 +60,19 @@ const cronContextRuntimeLoader = createLazyImportLoader(() => import("./run-cont
  * `describeStop()` produced, so the mechanical watchdog reason must not replace it.
  */
 export function resolveCronRecoveryClassification(
-  operation?: Pick<ReplyOperation, "staleExpiryReason" | "recoveryClassification">,
+  operation?: Pick<ReplyOperation, "staleExpiryReason" | "recoveryClassification" | "abortSignal">,
+  options?: { includePendingTools: boolean },
 ): string | undefined {
-  return operation?.staleExpiryReason === "rate_limited"
-    ? undefined
-    : operation?.recoveryClassification;
+  if (operation?.staleExpiryReason === "rate_limited") {
+    return undefined;
+  }
+  const classification = operation?.recoveryClassification;
+  const failure = options?.includePendingTools
+    ? readSessionWatchdogFailure(operation?.abortSignal.reason)
+    : undefined;
+  return classification && failure?.pendingTools.length
+    ? `${classification} staleReason=${failure.staleReason} pendingTools=${JSON.stringify(failure.pendingTools)}`
+    : classification;
 }
 
 /** Shared closed notification detail for returned and thrown watchdog failures. */
@@ -89,8 +98,9 @@ export async function finalizeCronRun(params: {
    * was aborted without a descriptive error message. Optional.
    */
   recoveryClassification?: string;
+  recoveryError?: string;
 }): Promise<RunCronAgentTurnResult> {
-  const { prepared, execution, recoveryClassification } = params;
+  const { prepared, execution, recoveryClassification, recoveryError } = params;
   const finalRunResult = execution.runResult;
   let replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const rawFinalText = finalRunResult.meta?.finalAssistantRawText;
@@ -257,7 +267,7 @@ export async function finalizeCronRun(params: {
     const error =
       metaErrorMessage ||
       (recoveryClassification && recoveryClassification.trim().length > 0
-        ? recoveryClassification
+        ? (recoveryError ?? recoveryClassification)
         : "cron isolated agent run aborted");
     await cleanupRunSession("cron-delete-after-run-aborted");
     return prepared.withRunSession({

@@ -118,14 +118,17 @@ it.each([
     }
     const { body } = await prepareUpdateFailureReport(
       {
-        attemptId: "backup-probe-test",
-        result: { mode: "npm", status: "error", steps: [], durationMs: 1 },
-        recordedRun: {
-          runId: "backup-probe-test",
+        attemptId: "sqlite-header-probe-test",
+        result: {
+          status: "error",
+          mode: "npm",
+          durationMs: 1,
           steps: [
             {
-              step: "package-update",
-              status: "failed",
+              name: "package-update",
+              command: "",
+              cwd: "",
+              durationMs: 1,
               exitCode: 1,
               failureFacts: [createUpdateErrorFact("package-update", failure, {})],
             },

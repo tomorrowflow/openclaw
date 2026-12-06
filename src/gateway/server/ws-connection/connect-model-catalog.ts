@@ -1,7 +1,5 @@
 import {
   GATEWAY_CLIENT_CAPS,
-  GATEWAY_CLIENT_IDS,
-  isNativeAppUiClient,
   hasGatewayClientCap,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type {
@@ -26,10 +24,7 @@ export async function publishConnectModelCatalog(
   const requestedScope = client?.connect.modelCatalog;
   if (
     !client ||
-    !(
-      client.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI ||
-      isNativeAppUiClient(client.connect.client)
-    ) ||
+    client.internal?.publicationTransport ||
     !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT) ||
     !requestedScope
   ) {

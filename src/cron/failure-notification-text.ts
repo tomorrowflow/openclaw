@@ -1,4 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { automationAccountUnrecordedRefusalText } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -77,10 +78,14 @@ export function cronFailureDetailLines(
   }
   if (failureNotificationDetail.kind === "inference-account-unrecorded") {
     // The refusal names the stored account; keep it in automation history, not in chat.
-    return [
-      "Cause: the automation has no recorded inference account.",
-      "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
-    ];
+    return [automationAccountUnrecordedRefusalText];
+  }
+  if (failureNotificationDetail.kind === "human-owner-unavailable") {
+    return failureNotificationDetail.catalogUnavailable
+      ? [
+          "The Gateway could not check the automation's owner. Wait until the Gateway is ready and try again.",
+        ]
+      : ["Ask an administrator to review the owner on the Automations page."];
   }
   if (failureNotificationDetail.kind === "invalid-target") {
     return [

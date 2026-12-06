@@ -7,13 +7,14 @@ import {
 } from "../config/resolution-facts.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
 import {
   captureRemoteModelCatalogStartupSnapshot,
   withRemoteModelCatalogSnapshot,
 } from "../model-catalog/remote-overlay.js";
-import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { isManifestPluginAvailableForControlPlane } from "../plugins/manifest-contract-eligibility.js";
 import { restorePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
@@ -78,7 +79,6 @@ import {
 import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import { scopeSyntheticAuthProviderRefs } from "./prepared-model-runtime.synthetic-auth.js";
 import type { PreparedModelRuntimePluginGeneration } from "./prepared-model-runtime.types.js";
-import { AuthStorage } from "./sessions/auth-storage.core.js";
 
 type WorkerGeneration = {
   config: Readonly<{
@@ -125,10 +125,7 @@ async function prepareWorkerGeneration(
     restorePluginMetadataSnapshot(value.pluginMetadataSnapshot);
   // The parent owns native harness observations; this worker owns provider catalog hooks.
   // An empty eligible set stays empty instead of reopening unscoped plugin discovery.
-  const normalizedConfig = normalizePluginsConfigWithResolverCore(
-    config.runtime.plugins,
-    metadata.normalizePluginId,
-  );
+  const normalizedConfig = normalizePluginsConfig(config.runtime.plugins);
   const basePluginIds =
     pluginIds ??
     (previous && [...previous.pluginIds]) ??
@@ -314,17 +311,24 @@ async function runCatalogRequest(
     }
     const { prepareAgentCatalogSource } =
       await import("./prepared-model-runtime.scoped-catalog.js");
+    const { collectPreparedModelRuntimeProviderIds } =
+      await import("./prepared-model-runtime.configured.js");
     const { prepareFullCatalogFacts } = await import("./prepared-model-runtime.full-catalog.js");
+    const { AuthStorage } = await import("./sessions/auth-storage.core.js");
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
+    const credentialIds =
+      request.providerIds || config.models?.mode === "replace"
+        ? Object.keys(credentials)
+        : collectPreparedModelRuntimeProviderIds(config, credentials, true, []);
+    const discoveryIds = [...value.providerIds, ...credentialIds, ...(request.providerIds ?? [])];
+    const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
       ...value.catalogFacts,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
       credentials,
-      providerIds: [
-        ...new Set(request.providerIds ?? [...value.providerIds, ...Object.keys(credentials)]),
-      ].toSorted((left, right) => left.localeCompare(right)),
+      providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({
@@ -332,13 +336,7 @@ async function runCatalogRequest(
       env: value.input.env,
       workspaceDir: value.input.workspaceDir,
       pluginMetadataSnapshot,
-      providerDiscoveryProviderIds: [
-        ...new Set([
-          ...value.providerIds,
-          ...Object.keys(credentials),
-          ...exactAgentFacts.providerIds,
-        ]),
-      ],
+      providerDiscoveryProviderIds: discoveryIds,
     });
     // Unknown credential providers are not plugin owners. Keep planning coverage bounded
     // by this metadata generation, independently of which owners require runtime loading.
@@ -584,6 +582,9 @@ async function runCatalogRequest(
 
 if (parentPort) {
   const data = workerData as PreparedModelCatalogWorkerData;
+  if (data.directoryWatchPort) {
+    installDirectoryWatchPort(data.directoryWatchPort);
+  }
   if (data.databaseEngineSelection) {
     installDatabaseEngineSelection(data.databaseEngineSelection);
   }

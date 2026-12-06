@@ -348,17 +348,14 @@ describe("Gateway catalog worker pool", () => {
           discoveryFailures: attempt,
           expiresAt: Date.now() + delay,
         });
-        const runtime = currentRuntime(fixture);
-        expect(runtime.readFullModelCatalog!()?.pendingProviders).toBeUndefined();
-        // Stable reports pending status for expiry renewals, so each failure settles that status.
-        expect(failures).toHaveLength(attempt);
+        expect(currentRuntime(fixture).readFullModelCatalog!()?.pendingProviders).toBeUndefined();
+        expect(failures).toHaveLength(1);
         vi.setSystemTime(Date.now() + delay - 1);
-        runtime.refreshExpiredModelCatalog!();
-        expect(runtime.readFullModelCatalog!()?.pendingProviders).toBeUndefined();
+        currentRuntime(fixture).refreshExpiredModelCatalog!();
         expect(observed.spawned).toHaveLength(attempt);
         if (attempt < 3) {
           vi.setSystemTime(Date.now() + 1);
-          runtime.refreshExpiredModelCatalog!();
+          currentRuntime(fixture).refreshExpiredModelCatalog!();
         }
       }
     } finally {

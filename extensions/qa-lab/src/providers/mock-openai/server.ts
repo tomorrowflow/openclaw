@@ -16,15 +16,13 @@ import {
 } from "../shared/mock-model-config.js";
 import { resolveMockProviderVariant } from "../shared/mock-provider-variant.js";
 import { registerQaSessionObserver } from "../shared/session-observer-registry.js";
-import {
-  buildMessagesPayload,
-  normalizeAnthropicMessagesRequest,
-} from "./mock-anthropic-messages.js";
+import { buildMessagesPayload } from "./mock-anthropic-messages.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
 import { resolveAfterToolHttpFailure } from "./mock-openai-after-tool-failures.js";
 import {
   buildAssistantText,
   buildImageGenerationCompletionReply,
+  buildQaImageGenerationArgs,
   buildImageInspectionReply,
   readForkedContextCompletion,
   isCanonicalCompactionRetryWriteResult,
@@ -32,6 +30,8 @@ import {
 } from "./mock-openai-assistant-text.js";
 import { planAutomationScenarioTurn } from "./mock-openai-automation-turns.js";
 import {
+  QA_COMPACTION_RETRY_DURABLE_MARKER,
+  QA_COMPACTION_RETRY_BULKY_MARKER,
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
@@ -41,7 +41,6 @@ import {
   type StreamEvent,
   type MockOpenAiRequestKind,
   type MockCompactionSummaryFaultMode,
-  type AnthropicMessagesRequest,
   type QaMockProviderDispatchRequest,
   type QaMockProviderDispatchResult,
   TINY_PNG_BASE64,
@@ -97,7 +96,7 @@ import {
   QA_SUBAGENT_TERMINAL_METADATA_SENTINEL,
   QA_NATIVE_STOP_DELAY_PROMPT_RE,
   QA_NATIVE_STOP_DELAY_MS,
-  QA_IMAGE_GENERATION_PROMPT_RE as imageRe,
+  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_REASONING_ONLY_RETRY_NEEDLE,
   QA_EMPTY_RESPONSE_RETRY_NEEDLE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
@@ -167,10 +166,12 @@ import {
   extractAllToolOutputText,
   extractFollowthroughEvidenceText,
   normalizeResponsesInput,
+  normalizeQaMockProviderRequest,
   buildSlackMpimHistoryReply,
   extractUserTurnTexts,
   extractInstructionsText,
   extractAllRequestTexts,
+  classifyMockOpenAiRequest,
   buildWhatsAppPendingHistoryReply,
   buildWhatsAppBroadcastReply,
   buildWhatsAppGroupDispatchReply,
@@ -178,7 +179,6 @@ import {
   countImageInputs,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
-import { classifyMockOpenAiRequest } from "./mock-openai-request-kind.js";
 import { createMockOpenAiRequestLog } from "./mock-openai-request-log.js";
 import { writeMockOpenAiResponsesHttp } from "./mock-openai-responses-http.js";
 import { attachQaMockResponsesWebSocketServer } from "./mock-openai-responses-websocket.js";
@@ -194,7 +194,7 @@ import {
   encodeCodeModeTarget,
   resolveCodeModeExecSurface,
   canCallScenarioTool,
-  planPendingCommandProgress,
+  buildCommandProgressEvents,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
   readRestartCheckpointProgress,
@@ -235,41 +235,6 @@ const MOCK_HTTP_POST_ROUTES = new Map([
 const QA_COMPACTION_RETRY_PROMPT_RE = /compaction retry mutating tool check/i;
 const QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES = 256 * 1024;
 const QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES = 96 * 1024;
-const QA_COMPACTION_RETRY_DURABLE_MARKER = "QA-COMPACTION-DURABLE-MARKER";
-const QA_COMPACTION_RETRY_BULKY_MARKER = "QA-COMPACTION-BULKY-HISTORICAL-MARKER";
-const QA_COMPACTION_RETRY_HISTORICAL_PHRASE = "post-marker historical user block";
-const QA_COMPACTION_RETRY_SUMMARY = `## Decisions
-- Continue the compaction retry from durable context without replaying a completed mutation.
-
-## Open TODOs
-- Write compaction-retry-summary.txt exactly once.
-- Return the final replay-safety marker.
-
-## Constraints/Rules
-- Preserve ${QA_COMPACTION_RETRY_DURABLE_MARKER}.
-- Write exactly: Replay safety: unsafe after write.
-
-## Pending user asks
-- Create compaction-retry-summary.txt, then reply exactly: Protocol note: replay unsafe after write.
-
-## Exact identifiers
-- ${QA_COMPACTION_RETRY_DURABLE_MARKER}
-- compaction-retry-summary.txt`;
-const QA_COMPACTION_RETRY_HISTORICAL_SUMMARY = `## Decisions
-- Preserve the latest ${QA_COMPACTION_RETRY_HISTORICAL_PHRASE} context through staged compaction.
-
-## Open TODOs
-- Continue summarizing the ${QA_COMPACTION_RETRY_HISTORICAL_PHRASE} sequence.
-
-## Constraints/Rules
-- Keep historical content distinct from live task state.
-- Do not invent durable context absent from the summarized history.
-
-## Pending user asks
-- Retain the ${QA_COMPACTION_RETRY_HISTORICAL_PHRASE} details.
-
-## Exact identifiers
-- None captured.`;
 const QA_RESTART_CHECKPOINT_COUNT = 3;
 const QA_RESTART_FINAL_TEXT = "RESTART-CODE-MODE-WAIT-OK";
 const QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE = /failed tool terminal recovery qa check/i;
@@ -444,29 +409,7 @@ async function buildResponsesPayload(
         "reasoning_compaction_summary_fault",
       );
     }
-    return buildAssistantEvents(
-      hasCompactionRetryDurableContext
-        ? QA_COMPACTION_RETRY_SUMMARY
-        : allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER) ||
-            allInputText.includes(QA_COMPACTION_RETRY_HISTORICAL_PHRASE)
-          ? QA_COMPACTION_RETRY_HISTORICAL_SUMMARY
-          : resolveCompactionRecoverySummary(allInputText),
-    );
-  }
-  if (
-    prompt ===
-    "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status."
-  ) {
-    const assignment = extractUserTurnTexts(input).at(-2) ?? "";
-    if (
-      imageRe.test(assignment) ||
-      QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE.test(assignment) ||
-      /\b(?:QA_TELEMETRY_PROBE\.md|OTEL-PLUGIN-USAGE-OK)\b/u.test(assignment)
-    ) {
-      // These fixtures finished their scripted work before the hidden check.
-      // Don't replay the tool or replace the original answer with a generic response.
-      return buildAssistantEvents("NO_REPLY");
-    }
+    return buildAssistantEvents(resolveCompactionRecoverySummary(allInputText));
   }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
@@ -1194,7 +1137,7 @@ async function buildResponsesPayload(
   }
   if (slackProgressDirectives) {
     if (hasToolOutput(slackProgressInput)) {
-      const pending = planPendingCommandProgress(
+      const pending = buildCommandProgressEvents(
         toolDeclarationBody,
         slackProgressInput,
         slackProgressDirectives.execCommand,
@@ -1227,14 +1170,8 @@ async function buildResponsesPayload(
     // Progress scenarios share transcripts. Only the selected prompt's result can finish it.
     const progressInput = turn ? input.slice(turn.index) : [];
     const command = !expectsError && execCommandFromToolProgressPrompt(scenarioFamilyPrompt);
-    if (!hasToolOutput(progressInput)) {
-      return buildToolCallEventsWithArgs(
-        command ? "exec" : "read",
-        command ? { command } : { path: readTargetFromPrompt(scenarioFamilyPrompt) },
-      );
-    }
     if (command) {
-      const pending = planPendingCommandProgress(
+      const pending = buildCommandProgressEvents(
         toolDeclarationBody,
         progressInput,
         command,
@@ -1247,6 +1184,10 @@ async function buildResponsesPayload(
       if (pending) {
         return pending;
       }
+    } else if (!hasToolOutput(progressInput)) {
+      return buildToolCallEventsWithArgs("read", {
+        path: readTargetFromPrompt(scenarioFamilyPrompt),
+      });
     }
     const output = extractToolOutput(progressInput);
     const reply =
@@ -1674,15 +1615,14 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    extractLatestScenarioFamilyPrompt([...allUserTexts.slice(0, -1), currentPrompt], imageRe) &&
+    QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) &&
     !hasCompletedToolOutput &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
-    return buildToolCallEventsWithArgs("image_generate", {
-      prompt: "A QA lighthouse on a dark sea with a tiny protocol droid silhouette.",
-      filename: "qa-lighthouse.png",
-      size: "1024x1024",
-    });
+    const args = buildQaImageGenerationArgs(currentPrompt);
+    return args
+      ? buildToolCallEventsWithArgs("image_generate", args)
+      : buildAssistantEvents("NO_REPLY");
   }
   const subagentFanout = planSubagentFanoutTurn(subagentFanoutRequest);
   if (subagentFanout) {
@@ -1858,15 +1798,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
   const dispatchProvider = async (
     request: QaMockProviderDispatchRequest,
   ): Promise<QaMockProviderDispatchResult> => {
-    const normalized =
-      request.route === "anthropic-messages"
-        ? normalizeAnthropicMessagesRequest(request.body as AnthropicMessagesRequest)
-        : {
-            body: request.body,
-            input: normalizeResponsesInput(request.body.input),
-            model: typeof request.body.model === "string" ? request.body.model : "",
-          };
+    const normalized = normalizeQaMockProviderRequest(request);
     const { body, input, model } = normalized;
+    if (normalized.invalidToolOutput) {
+      return { events: buildAssistantEvents("BUG-TOOL-PROGRESS-CALL-MISMATCH"), model };
+    }
     if (isRemoteCompactionV2Request(input)) {
       return { events: buildRemoteCompactionV2Events(), model };
     }
@@ -1983,22 +1919,22 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             : shouldFail
               ? buildAssistantEvents("")
               : buildAssistantEvents("ANTHROPIC-THINKING-ERROR-RECOVERED-OK");
+      } else if (uxStream) {
+        events = uxStream.events;
       } else {
-        events =
-          (requestKind === "fixture-completion-check"
-            ? buildAssistantEvents("NO_REPLY")
-            : uxStream?.events) ??
-          (await buildResponsesPayload(body, scenarioState, {
-            subagentTurn,
-            waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
-            requestKind,
-            compactionSummaryFaultMode,
-          }));
+        events = await buildResponsesPayload(body, scenarioState, {
+          subagentTurn,
+          waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
+          requestKind,
+          compactionSummaryFaultMode,
+        });
       }
     } finally {
       inflightRequests.delete(inflightRequestId);
     }
-    events = request.route === "anthropic-messages" ? adaptAnthropicToolCallIds(events) : events;
+    if (request.route === "anthropic-messages") {
+      events = adaptAnthropicToolCallIds(events);
+    }
     const plannedTool = extractScenarioPlannedTool(events);
     const terminalRequesterCase =
       subagentTurn?.kind === "kickoff" ? subagentTurn.caseName : undefined;

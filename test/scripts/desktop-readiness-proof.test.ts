@@ -22,10 +22,16 @@ const waitForReady = (
   timeout = 25,
   stdout: string[] = [],
   stderr: string[] = [],
-  proc = processState(),
 ) =>
-  testing.waitForGatewayReady(proc, stdout, stderr, 12345, timeout, fetchImpl, undefined, (entry) =>
-    diagnostics.push(entry),
+  testing.waitForGatewayReady(
+    processState(),
+    stdout,
+    stderr,
+    12345,
+    timeout,
+    fetchImpl,
+    undefined,
+    (entry) => diagnostics.push(entry),
   );
 
 function evidence(failure?: unknown) {
@@ -106,17 +112,13 @@ it.each([false, true])(
       .mockResolvedValueOnce(new Response('{"ready":true,"failing":[]}', { status: 200 }))
       .mockResolvedValueOnce(new Response('{"ok":true,"status":"started"}', { status: 200 }));
     let now = 1_000;
-    const proc = Object.defineProperty(processState(), "exitCode", {
-      get() {
-        // Advance between the loop's budget check and probe admission, not on clock reads.
-        now = expired ? 1_025 : 1_024;
-        return null;
-      },
-    });
-    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const ticks = [1_000, 1_024];
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => (expired ? (ticks.shift() ?? 1_026) : now++));
     let failure: unknown;
     try {
-      failure = await waitForReady(fetchImpl, 25, [], [], proc).catch((error: unknown) => error);
+      failure = await waitForReady(fetchImpl).catch((error: unknown) => error);
     } finally {
       clock.mockRestore();
     }
@@ -137,7 +139,6 @@ it.each([false, true])(
       expect(failure).toBeUndefined();
       expect(entry).toMatchObject({ outcome: "ready", attempts: 1 });
       expect(entry.deadlineMs - entry.startedAtMs).toBe(25);
-      expect(entry.probes[0]!.startedAtMs).toBe(1_024);
       expect(entry.probes[0]!.deadlineMs).toBe(entry.deadlineMs);
     }
   },

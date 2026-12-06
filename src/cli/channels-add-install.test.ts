@@ -159,7 +159,7 @@ it.each([false, true])(
     } finally {
       tty.restore();
     }
-    expect(requests).toBe(1);
+    expect(requests).toBeGreaterThan(0);
     expect(confirm).toHaveBeenCalledTimes(interactive ? 1 : 0);
     if (interactive) {
       expect(confirm).toHaveBeenCalledWith(

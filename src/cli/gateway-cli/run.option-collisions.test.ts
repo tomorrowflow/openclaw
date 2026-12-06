@@ -38,8 +38,7 @@ import {
 import {
   failedGatewayRunConfigSnapshot,
   completeGatewayRunSnapshot as completeSnapshot,
-  registerGatewayRestartPortTests,
-  registerInvalidConfigResetTests,
+  registerGatewayRunConfigGuardTests,
   gatewayRunReadFailures,
   type RuntimeDotEnvLoadResult,
 } from "./run-config.test-support.js";
@@ -498,8 +497,7 @@ describe("gateway run option collisions", () => {
     return await prepareGatewayRunBootstrap({ opts: { reset: true }, runtime: defaultRuntime });
   }
 
-  registerInvalidConfigResetTests(configState);
-  registerGatewayRestartPortTests({ ...mocks, configState, runUnconfigured });
+  registerGatewayRunConfigGuardTests({ ...mocks, configState, runUnconfigured });
   function callArg(mock: { mock: { calls: unknown[][] } }, index = 0, argIndex = 0): unknown {
     const call = mock.mock.calls[index];
     if (!call) {
@@ -1185,11 +1183,7 @@ describe("gateway run option collisions", () => {
       startGatewayServer.mockRejectedValueOnce(error);
     }
     parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
-    const startDebugProxyCapture = vi.fn(async () => {});
-    const restoreHooks = installGatewayRunRuntimeHooks({
-      refreshManagedProxy,
-      startDebugProxyCapture,
-    });
+    const restoreHooks = installGatewayRunRuntimeHooks({ refreshManagedProxy });
     try {
       await expectExit(78);
     } finally {
@@ -1213,12 +1207,6 @@ describe("gateway run option collisions", () => {
     }
     expect(triageAfterFailure).not.toHaveBeenCalled();
     expect(startGatewayServer).toHaveBeenCalledTimes(phase === "server" ? 1 : 0);
-    if (phase === "server") {
-      expect(startDebugProxyCapture).toHaveBeenCalledOnce();
-      expect(startDebugProxyCapture).toHaveBeenCalledBefore(startGatewayServer);
-    } else {
-      expect(startDebugProxyCapture).not.toHaveBeenCalled();
-    }
   });
 
   it("blocks invalid config without automatic recovery", async () => {

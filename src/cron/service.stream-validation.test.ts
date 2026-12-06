@@ -275,7 +275,6 @@ function runBatch(
   onTriggerDisposition?: (disposition: "fired" | "dropped" | "error" | "busy") => void,
 ) {
   return cron.run(job.id, "force", {
-    evaluateTrigger: true,
     streamBatch: batch,
     payload: job.payload,
     onTriggerDisposition,
@@ -311,9 +310,10 @@ describe("cron stream trigger composition", () => {
       message: "gate message",
       state: { seen: true },
     }));
-    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    // A once trigger disarms only after the run completes, including its default announce delivery.
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
     await withStream(
-      { trigger: { script: "json({ fire: true })" }, delivery: { mode: "none" } },
+      { trigger: { script: "json({ fire: true })" } },
       { evaluateCronTrigger, runIsolatedAgentJob },
       async (cron, job) => {
         const configured = await cron.update(job.id, {
@@ -334,11 +334,13 @@ describe("cron stream trigger composition", () => {
   it("passes a batch to a script payload without a gate and persists its state", async () => {
     const runScriptJob = vi.fn(async () => ({
       status: "ok" as const,
+      delivered: false,
+      deliverySuppressionReason: "empty" as const,
       stateChanged: true,
       state: { revision: 2 },
     }));
     await withStream(
-      { payload: { kind: "script", script: "return {}" }, delivery: { mode: "none" } },
+      { payload: { kind: "script", script: "return {}" } },
       { runScriptJob },
       async (cron, job, storePath) => {
         await runBatch(cron, job, "script batch");

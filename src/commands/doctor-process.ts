@@ -89,16 +89,15 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
   retainCommandProcessCleanup(settlement);
   const releaseExitGate = registerSignalExitGate(settlement, () => cancellation.abort());
   try {
-    const result = await worker.finally(() => {
-      for (const stream of ["stdout", "stderr"] as const) {
-        if (!truncated) {
-          append(stream, output[stream].decoder.end());
-        }
-        if (output[stream].pending) {
-          write(stream, output[stream].pending);
-        }
+    const result = await worker;
+    for (const stream of ["stdout", "stderr"] as const) {
+      if (!truncated) {
+        append(stream, output[stream].decoder.end());
       }
-    });
+      if (output[stream].pending) {
+        write(stream, output[stream].pending);
+      }
+    }
     if (outputFailure) {
       throw outputFailure.error;
     }

@@ -91,7 +91,7 @@ async function prepareCronSessionFixture(state: OpenClawTestState, onQueued?: ()
     defaultAgentId: "main",
     log: createNoopLogger(),
     admitScheduledOccurrence: ({ job }) =>
-      admitScheduledOccurrence({ cfg: config, job, agentId: scope.agentId, trigger: "cron" }),
+      admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
     resolveSessionEventTarget: () => scope,
     runSessionEvent: (params) =>
       runCronSessionTurn({

@@ -179,7 +179,7 @@ export function formatScheduledContextReport(report: ScheduledContextReport): st
       report.unbound.map(
         (entry) => `- ${label(entry.job)}: \`${entry.parentSessionKey}\` is recorded by key only`,
       ),
-      "  Eligible detached runs can read the conversation's memory without binding; they keep their own board and workspace. Bind an automation from its creating conversation to link it explicitly.",
+      "  Detached runs read the conversation's current memory; all runs keep their own board and workspace. Recreate one from its conversation to bind it.",
     ),
     ...section(
       `${pluralize(report.runtimeOwner.length, "automation")} ${report.runtimeOwner.length === 1 ? "runs" : "run"} on a CLI backend, where scheduled runs now get the owner-only tools embedded runs already had:`,

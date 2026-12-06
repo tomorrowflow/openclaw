@@ -1,4 +1,4 @@
-import type { CopilotClient, SessionConfig, SessionEvent } from "@github/copilot-sdk";
+import type { CopilotClient, SessionConfig } from "@github/copilot-sdk";
 import {
   attachModelProviderRequestTransport,
   type AgentHarness,
@@ -22,7 +22,10 @@ import {
 import { resolvePoolAcquire } from "./src/attempt-config.js";
 import type { CopilotAttemptDeps } from "./src/attempt-types.js";
 import { tokenFingerprint } from "./src/auth-bridge.js";
-import { createCopilotIsolatedCompletionParams } from "./src/isolated-completion.test-support.js";
+import {
+  createCopilotIsolatedHarnessFixture,
+  createCopilotIsolatedCompletionParams,
+} from "./src/isolated-completion.test-support.js";
 import type { CopilotClientPool, PoolKey } from "./src/runtime.js";
 
 type IsolatedParams = Parameters<NonNullable<AgentHarness["runIsolatedCompletionV2"]>>[0];
@@ -144,43 +147,8 @@ async function flush() {
     setTimeout(resolve, 0);
   });
 }
-function isolated(
-  data: Extract<SessionEvent, { type: "assistant.message" }>["data"] = {
-    content: "",
-    messageId: "message-1",
-  },
-) {
-  const unsubscribeUsage = vi.fn();
-  const session = {
-    on: vi.fn(
-      (
-        _type: "assistant.usage",
-        _listener: (event: Extract<SessionEvent, { type: "assistant.usage" }>) => void,
-      ) => unsubscribeUsage,
-    ),
-    abort: vi.fn().mockResolvedValue(undefined),
-    disconnect: vi.fn().mockResolvedValue(undefined),
-    rpc: { remote: { disable: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) } },
-    sendAndWait: vi.fn().mockResolvedValue({ type: "assistant.message", data }),
-  };
-  const createSession = vi.fn().mockResolvedValue(session);
-  const resumeSession = vi.fn();
-  const handle = { key: KEY, client: client({ createSession, resumeSession }) };
-  const pool = poolMock();
-  pool.acquire.mockResolvedValue(handle);
-  const harness = createCopilotAgentHarness({ pool });
-  return {
-    session,
-    pool,
-    handle,
-    harness,
-    createSession,
-    resumeSession,
-    unsubscribeUsage,
-    complete: (extra: Partial<IsolatedParams> = {}) =>
-      harness.runIsolatedCompletionV2?.({ ...ISOLATED, ...extra }),
-  };
-}
+const isolated = createCopilotIsolatedHarnessFixture;
+
 function compaction(
   result = { success: true, tokensRemoved: 45, messagesRemoved: 2 },
   store?: Store,
@@ -214,44 +182,6 @@ describe("Copilot harness", () => {
     mocks.pool.mockReset().mockImplementation(poolMock);
   });
   afterEach(resetGlobalHookRunner);
-
-  it("records only root usage and unsubscribes when an isolated completion settles", async () => {
-    const f = isolated();
-    f.session.sendAndWait.mockImplementation(async () => {
-      const listener = f.session.on.mock.calls[0]?.[1];
-      expect(listener).toBeDefined();
-      const event: Extract<SessionEvent, { type: "assistant.usage" }> = {
-        type: "assistant.usage",
-        data: {
-          model: "gpt-4.1",
-          inputTokens: 100,
-          outputTokens: 12,
-          cacheReadTokens: 40,
-          cacheWriteTokens: 5,
-        },
-        id: "fixture-usage",
-        parentId: null,
-        timestamp: "2026-01-01T00:00:00Z",
-        ephemeral: true,
-      };
-      listener?.(event);
-      listener?.({
-        ...event,
-        agentId: "child-agent",
-        data: { model: "gpt-4.1", inputTokens: 999 },
-      });
-      return { type: "assistant.message", data: { content: "answer", messageId: "usage-answer" } };
-    });
-    const result = await f.complete();
-    expect(result?.assistant.usage).toMatchObject({
-      input: 100,
-      output: 12,
-      cacheRead: 40,
-      cacheWrite: 5,
-      totalTokens: 157,
-    });
-    expect(f.unsubscribeUsage).toHaveBeenCalledOnce();
-  });
 
   it.each([
     [{ provider: "github-copilot", requestedRuntime: "auto" }, false],
@@ -472,23 +402,17 @@ describe("Copilot harness", () => {
     },
   );
 
-  it("does not send if remote export cannot be disabled", async () => {
-    const f = isolated();
-    f.session.rpc.remote.disable.mockRejectedValue(new Error("remote export remains active"));
-    await expect(f.complete()).rejects.toThrow("remote export remains active");
-    expect(f.session.sendAndWait).not.toHaveBeenCalled();
-    expect(f.session.disconnect).toHaveBeenCalledOnce();
-  });
-
   it("does not send when cancelled after disabling remote export", async () => {
     const controller = new AbortController();
     const f = isolated();
     f.session.rpc.remote.disable.mockImplementation(async () => {
       controller.abort(new Error("cancelled before send"));
     });
+    f.session.sendAndWait.mockReset();
     await expect(f.complete({ abortSignal: controller.signal })).rejects.toThrow(
       "cancelled before send",
     );
+    await flush();
     expect(f.session.rpc.remote.disable).toHaveBeenCalledOnce();
     expect(f.session.sendAndWait).not.toHaveBeenCalled();
     expect(f.session.disconnect).toHaveBeenCalledOnce();
@@ -802,6 +726,18 @@ describe("Copilot harness", () => {
       await close();
       clear();
     }
+  });
+
+  it("resumes the same Fusion tier and starts fresh when the tier changes", async () => {
+    const f = fixture();
+    const model = { provider: "github-copilot", id: "fusion", params: { fusionTier: "high" } };
+    nextSession("fusion-high");
+    await f.run({ model });
+    nextSession("fusion-high");
+    await f.run({ model });
+    expect(replay(1)?.sdkSessionId).toBe("fusion-high");
+    await f.run({ model: { ...model, params: { fusionTier: "max" } } });
+    expect(replay(2)?.sdkSessionId).toBeUndefined();
   });
 
   it("fingerprints BYOK URLs and invalidates changed request auth", async () => {

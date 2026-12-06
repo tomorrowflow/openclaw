@@ -52,11 +52,8 @@ it.each([
     };
     setRuntimeConfigSnapshot(cfg);
     const prepareModel = vi.fn(async () => preparedModel());
-    const completeModel = vi.fn<typeof import("./session-observer-model.js").defaultCompleteModel>(
-      async ({ operatorAuthority }) => {
-        operatorAuthority?.assertCurrent();
-        return modelMessage({ headline: "Working", health: "on-track" });
-      },
+    const completeModel = vi.fn(async () =>
+      modelMessage({ headline: "Working", health: "on-track" }),
     );
     const complete = createSessionObserverCompletion({
       getConfig: () => cfg,

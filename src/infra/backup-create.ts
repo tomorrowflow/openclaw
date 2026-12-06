@@ -75,9 +75,10 @@ import { walkBackupTar } from "./backup-tar-walk.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
 import { safeStat } from "./path-existence.js";
+import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
 import { isUpdateCapturePath } from "./update-capture-paths.js";
 
-const loadTarRuntime = createLazyRuntimeModule(() => import("tar"));
+const loadTarRuntime = createLazyRuntimeModule(() => import("tar/raw"));
 
 export type BackupCreateOptions = {
   /** Internal lifecycle cancellation for backup preparation, not admitted repairs. */
@@ -286,6 +287,7 @@ async function createConsistentStateSnapshotPlan(params: {
             postgresSnapshots: [],
             postgresAnchors: [],
             discoveredSourcePaths: new Set<string>(),
+            deferredContentChecks: new Map(),
           }
         : await captureSqlite(params.tempDir),
     };
@@ -506,6 +508,11 @@ async function createBackupArchiveAttempt(
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
     const skippedEntries = new Map<string, "volatile" | "vanished">();
     const opaqueSqliteSourcePaths = new Map<string, "archived" | "skipped">();
+    const deferredContentChecks = stateSqliteBackup.deferredContentChecks;
+    const archivedContentChecks = new Map(
+      [...deferredContentChecks].map(([source, check]) => [source, check.content]),
+    );
+    const verifiedContentPaths = new Set<string>();
     // Linked state roots can have distinct configured and canonical capture siblings.
     // Otherwise the inventory owns privacy admission, except for config-only exports.
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
@@ -574,6 +581,7 @@ async function createBackupArchiveAttempt(
         }
         externalSymbolicLinks.length = 0;
         opaqueSqliteSourcePaths.clear();
+        verifiedContentPaths.clear();
         const prepared = await writeArchiveStreamToFile({
           archivePath: attemptTempArchivePath,
           onProgress: opts.onProgress,
@@ -601,6 +609,8 @@ async function createBackupArchiveAttempt(
                   );
                 },
                 filter: tarFilter,
+                contentChecks: archivedContentChecks,
+                onContentVerified: (source) => verifiedContentPaths.add(source),
                 onVanished: (sourcePath) => {
                   if (requiredSourcePaths.has(sourcePath)) {
                     throw new Error(`Required backup source disappeared: ${sourcePath}`);
@@ -682,6 +692,11 @@ async function createBackupArchiveAttempt(
         });
         try {
           await plan.configCapture?.assertRootAlias?.();
+          for (const [sourcePath, check] of deferredContentChecks) {
+            if (!verifiedContentPaths.has(sourcePath)) {
+              await assertDeferredSqliteContent(sourcePath, check);
+            }
+          }
         } catch (error) {
           if (!removePreparedBackupArchive(prepared)) {
             publication.pendingCleanupArchives.push(prepared);

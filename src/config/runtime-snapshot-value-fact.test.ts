@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { createConfigResolutionFacts, setConfigResolutionFacts } from "./resolution-facts.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot as getSnapshot,
@@ -34,6 +35,15 @@ afterEach(() => {
 
 it.each<[string, Config, string, boolean]>([
   ["sidebar preferences", sidebar(), "config-presentation", false],
+  [
+    "browser profiles",
+    { browser: { profiles: { temporary: { cdpPort: 18801, color: "#123456" } } } },
+    "config-presentation",
+    false,
+  ],
+  ["authored browser profiles", { browser: { profiles: {} } }, "config-presentation", true],
+  ["browser settings", { browser: { headless: true } }, "config-presentation", false],
+  ["logging", { logging: { level: "debug" } }, "config-presentation", true],
   ["agent identity", identity(), "config-profiles", false],
   ["authored sidebar preferences", sidebar(), "config-presentation", true],
   ["authored agent identity", identity(), "config-profiles", true],
@@ -46,21 +56,33 @@ it.each<[string, Config, string, boolean]>([
   expect(published).toHaveBeenCalledExactlyOnceWith({ all: true, scope });
 });
 
-it("retains conversation projections for browser settings but not a model change", () => {
+it.each<[string, Config]>([
+  ["model catalog", { models: { mode: "replace" } }],
+  ["provider credentials", { auth: { order: { openai: ["second"] } } }],
+  ["agent model", { agents: { defaults: { model: { primary: "openai/second" } } } }],
+  ["runtime placement", { cloudWorkers: { requiredProfile: "fixture" } }],
+  ["unknown dependency", Object.assign({ ui: {} }, { futureModelPolicy: { enabled: true } })],
+])("invalidates model metadata for %s", (_label, change) => {
+  setSnapshot({});
+  const before = modelKey();
+  setSnapshot(change);
+  expect(modelKey()).not.toBe(before);
+});
+
+it("scopes resolution provenance to the same reader dependencies as values", () => {
   const initial: Config = {};
+  setConfigResolutionFacts(initial, createConfigResolutionFacts([]));
   setSnapshot(initial);
-  const key = modelKey();
+  const before = modelKey();
   const changes = watchChanges();
-
-  const browser: Config = { browser: { headless: true } };
-  setSnapshot(browser);
-  expect(modelKey()).toBe(key);
+  const next: Config = {};
+  setConfigResolutionFacts(
+    next,
+    createConfigResolutionFacts([{ configPath: "browser.cdpUrl", varName: "BROWSER_URL" }]),
+  );
+  setSnapshot(next);
+  expect(modelKey()).toBe(before);
   expect(changes).toHaveBeenCalledExactlyOnceWith({ all: true, scope: "config-presentation" });
-
-  changes.mockClear();
-  setSnapshot({ ...browser, agents: { defaults: { model: { primary: "openai/second" } } } });
-  expect(modelKey()).not.toBe(key);
-  expect(changes).toHaveBeenCalledExactlyOnceWith({ all: true, scope: "config" });
 });
 
 it("reuses publication hashes and model keys across equal mutable fleet clones", () => {

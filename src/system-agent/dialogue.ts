@@ -304,6 +304,7 @@ export function createCaptureRuntime(): CaptureRuntime {
   };
 }
 
+/** Only the terminal chat uses /openclaw for navigation; web chat stays in place. */
 export function agentHandoffReturnHint(surface?: "cli" | "gateway"): string {
   return surface === "gateway"
     ? "You can return through Settings → Ask OpenClaw."

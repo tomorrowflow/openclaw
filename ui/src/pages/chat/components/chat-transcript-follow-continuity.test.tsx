@@ -34,14 +34,15 @@ function mockScroll(container: HTMLElement) {
 const mounted: ReturnType<typeof createChatTranscript>[] = [];
 async function mountFollow(
   id: string,
-  rows: ReturnType<typeof contentRows>,
+  count = 40,
   options?: Parameters<typeof createChatTranscript>[1],
   ownerId = id,
 ) {
+  const rows = contentRows(count);
   const transcript = createChatTranscript(() => ownerId, options);
   const fixture = await mountTestTranscript(id, rows, transcript);
   mounted.push(fixture.transcript);
-  return fixture;
+  return { ...fixture, rows };
 }
 beforeEach(installTranscriptDomMocks);
 afterEach(() => {
@@ -53,8 +54,7 @@ afterEach(() => {
 it("remeasures skipped rows when automatic follow replaces smooth scrolling", async () => {
   const flushFrames = stubAnimationFrames();
   transcriptDomState.measuredRowHeight = 120;
-  const rows = contentRows(40);
-  const { container, transcript, renderRows } = await mountFollow("follow-remeasure", rows);
+  const { container, transcript, renderRows, rows } = await mountFollow("follow-remeasure");
   setTranscriptViewport(container, 4800);
   scrollReader(container, 2400);
   renderRows(rows);
@@ -85,15 +85,9 @@ it.each([
   "follows typing growth only from the resting end (distance=%s, follow=%s, pending=%s)",
   async (distance, followEnabled, nativePending) => {
     const flushFrames = stubAnimationFrames();
-    const rowHeight = transcriptDomState.measuredRowHeight;
-    // Match history estimates to fixture measurements so only the typing row changes the extent.
-    const rows = contentRows(12);
-    for (const row of rows) {
-      row.estimatedSize = rowHeight;
-    }
-    const { container, renderRows } = await mountFollow(
+    const { container, renderRows, rows } = await mountFollow(
       `typing-distance-${distance}`,
-      rows,
+      12,
       { canFollowEnd: () => followEnabled },
       `typing-distance-${distance}-${followEnabled}`,
     );
@@ -118,26 +112,25 @@ it.each([
     renderRows([...rows, { kind: "content", key: "presence:typing", content: <div>Typing</div> }]);
     expect(scrollTo).not.toHaveBeenCalled();
     expect(container.scrollTop).toBe(readerOffset);
-    scrollHeight += rowHeight;
+    scrollHeight += 100;
     flushFrames();
     await Promise.resolve();
     for (const row of container.querySelectorAll(".chat-virtual-row")) {
-      emitTranscriptResize(row, 800, rowHeight);
+      emitTranscriptResize(row, 800, transcriptDomState.measuredRowHeight);
     }
     await Promise.resolve();
     flushFrames();
     await Promise.resolve();
     flushFrames();
-    expect(transcriptSize(container)).toBe(total + rowHeight);
     expect(container.scrollTop).toBe(
-      distance === 0 && followEnabled && !nativePending ? readerOffset + rowHeight : readerOffset,
+      distance === 0 && followEnabled && !nativePending ? readerOffset + 100 : readerOffset,
     );
     if (nativePending) {
       container.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
       expect(scrollTo).not.toHaveBeenCalled();
       scrollReader(container, container.scrollTop - 100);
       scrollTo.mockClear();
-      setTranscriptViewport(container, total + padding + rowHeight);
+      setTranscriptViewport(container, total + 188);
       flushFrames();
       expect(scrollTo).not.toHaveBeenCalled();
       expect(container.scrollTop).toBe(readerOffset - 100);

@@ -7,7 +7,6 @@ import {
 import { normalizePluginsConfig, resolveEnableState } from "../plugins/config-state.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
-import { hasPluginConfigValues } from "./runtime-secret-scan.js";
 import {
   collectCanonicalSecretInputAssignment as collectSecretInputAssignment,
   type ResolverContext,
@@ -36,10 +35,7 @@ export function collectPluginConfigAssignments(params: {
   loadablePluginOrigins?: ReadonlyMap<string, PluginOrigin>;
 }): void {
   const entries = params.config.plugins?.entries;
-  const configuredEntries = isRecord(entries)
-    ? Object.entries(entries).filter(([, entry]) => hasPluginConfigValues(entry))
-    : [];
-  if (configuredEntries.length === 0) {
+  if (!isRecord(entries) || Object.keys(entries).length === 0) {
     return;
   }
 
@@ -60,17 +56,23 @@ export function collectPluginConfigAssignments(params: {
     env: params.context.env,
     fallbackToBundledMetadataForResolvedBundled: !params.context.manifestRegistry,
     fallbackBundledPluginIds: bundledLoadablePluginIds,
-    pluginIds: configuredEntries.map(([pluginId]) => pluginId),
+    pluginIds: Object.keys(entries),
     manifestRegistry,
   });
 
-  for (const [pluginId, entry] of configuredEntries) {
+  for (const [pluginId, entry] of Object.entries(entries)) {
     const metadata = pluginContracts.get(pluginId);
     if (!metadata?.configContracts.secretInputs?.paths.length) {
       continue;
     }
     const secretInputs = metadata.configContracts.secretInputs;
+    if (!isRecord(entry)) {
+      continue;
+    }
     const pluginConfig = entry.config;
+    if (!isRecord(pluginConfig)) {
+      continue;
+    }
 
     const pluginOrigin = params.loadablePluginOrigins?.get(pluginId);
     const resolvedOrigin = pluginOrigin ?? metadata.origin;

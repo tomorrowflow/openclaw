@@ -56,8 +56,8 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     this.order = [...this.messages.values()].toSorted((a, b) => a.id - b.id);
     for (const row of this.order) {
       registerExternal(row);
-      if (row.image_key) {
-        addToGroup(media, row.image_key, row);
+      if (row.media_key) {
+        addToGroup(media, row.media_key, row);
       }
       if (row.text && row.role) {
         addToGroup(textGroups, key(row.role, row.text), row);
@@ -69,8 +69,8 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       if (match) {
         match.consumed = 1;
       }
-      if (row.image_key) {
-        for (const local of media.get(row.image_key) ?? []) {
+      if (row.media_key) {
+        for (const local of media.get(row.media_key) ?? []) {
           if (local.consumed === 0) {
             local.consumed = RESERVED_FOR_MEDIA_MATCH;
           }

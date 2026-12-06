@@ -249,7 +249,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
                 route: threadChanged ? undefined : params.ctx.transcriptRoute,
                 producer: buildOutboundSessionContext({
                   cfg: params.ctx.cfg,
-                  sessionKey: params.ctx.input.sourceReplySessionKey ?? params.ctx.input.sessionKey,
+                  sessionKey: params.ctx.input.sessionKey,
                   agentId: params.ctx.agentId,
                 }),
                 payload: { ...defaultPayload, text: pluginMessage },
@@ -304,7 +304,6 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,
-    transcriptProducerSessionKey: params.ctx.input.sourceReplySessionKey,
     requesterAccountId: params.ctx.input.requesterAccountId ?? params.ctx.accountId ?? undefined,
     requesterSenderId: params.ctx.input.requesterSenderId ?? undefined,
     requesterSenderName: params.ctx.input.requesterSenderName ?? undefined,

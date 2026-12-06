@@ -36,8 +36,8 @@ it("registers independent image metadata without loading the runtime and delegat
   const expectedMetadata = {
     id: "google",
     label: "Google",
-    defaultModel: "gemini-3.1-flash-image",
-    models: ["gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-3-pro-image"],
+    defaultModel: "gemini-nano-banana-2.1",
+    models: ["gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3-pro-image"],
     capabilities: {
       generate: {
         maxCount: 4,

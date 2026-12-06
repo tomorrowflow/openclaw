@@ -16,9 +16,9 @@ import {
   extractFileContentFromSource,
   extractImageContentFromSource,
 } from "../media/input-files.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
-import { sendInvalidRequest, sendJson, sendUnauthorized, setSseHeaders } from "./http-common.js";
-import { assertGatewayHttpRequestCurrent } from "./http-request-authority.js";
+import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   type AuthorizedGatewayHttpRequest,
@@ -183,7 +183,6 @@ export async function handleOpenResponsesHttpRequest(
             if (part.type !== "input_image" && part.type !== "input_file") {
               continue;
             }
-            assertGatewayHttpRequestCurrent(handled.requestAuth);
             if (rejectDisabledGatewayUpload(res, hasMedia)) {
               return true;
             }
@@ -219,7 +218,12 @@ export async function handleOpenResponsesHttpRequest(
               signal: abortController.signal,
             });
             const outcome = resolveFileExtractionOutcome(file);
-            const content = renderFileAttachmentOutcome(outcome);
+            const rendered = renderFileAttachmentOutcome(outcome);
+            // Bytes the caller sends are the caller's own input; a downloaded URL is web content.
+            const content =
+              rendered !== null && source.type === "url" && outcome.kind === "extracted"
+                ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
+                : rendered;
             if (content !== null) {
               fileContexts.push(
                 renderFileContextBlock({
@@ -238,10 +242,6 @@ export async function handleOpenResponsesHttpRequest(
     }
   } catch (err) {
     if (abortController.signal.aborted) {
-      return true;
-    }
-    if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-      sendUnauthorized(res);
       return true;
     }
     if (rejectDisabledGatewayUpload(res, hasMedia)) {
@@ -306,10 +306,6 @@ export async function handleOpenResponsesHttpRequest(
         responseId: payload.previous_response_id,
       })
     : undefined;
-  if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-    sendUnauthorized(res);
-    return true;
-  }
   if (payload.previous_response_id !== undefined && !previousSessionKey) {
     sendInvalidRequest(
       res,
@@ -374,9 +370,7 @@ export async function handleOpenResponsesHttpRequest(
       usage,
     });
   const rememberSession = () =>
-    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey }, () =>
-      assertGatewayHttpRequestCurrent(handled.requestAuth),
-    );
+    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey });
   const rememberSessionAfterFailure = async () => {
     try {
       await rememberSession();

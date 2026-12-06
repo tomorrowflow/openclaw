@@ -36,6 +36,9 @@ limit. Collector admission instead uses Swarm's `maxChildrenPerGroup` (default
 not raise either group limit. [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler
 and limits independently of these OpenClaw queues.
 
+When a session reaches its active subagent limit, web chat shows the count on
+the launch row and tells you to wait for a subagent to finish before retrying.
+
 Suspended completion deliveries do not block new work. Native subagents, ACP
 sessions, and visible sessions retain their normal active-run limits and
 authorization checks independently of the delivery backlog.
@@ -135,7 +138,6 @@ starting a competing requester turn under the old run's operator authority. Once
 the result is committed to the requester transcript, the Gateway owns restarting
 that interrupted turn from its saved conversation; the registry does not replay
 the completion input.
-
 Completions from different operator invocations use separate settle wakes, each
 with its own retained authority. Sandbox setup failures and an unavailable Gateway
 leave uncommitted results owed for retry. Results already committed to the
@@ -208,9 +210,21 @@ An explicit Stop targeting a parent run cancels the children associated with tha
 run and their descendants, including ordinary sub-agents and [Swarm](/tools/swarm)
 collectors. Successful cancellation keeps selected queued collectors from
 starting while running children stop. Exact-run cancellation does not cancel
-unrelated turns or clear unrelated session-wide queues.
+unrelated turns or clear unrelated session-wide queues. A stopped child keeps the
+text it had streamed in its own session history, like any stopped reply (see
+[Stop semantics](/concepts/session-controller#stop-semantics)).
+
+The caller's authority to stop is checked once, while the Stop selects its runs.
+A caller who loses control before then is refused and nothing stops. After that
+the Stop finishes, even if the caller loses control or the Stop itself ends the
+parent turn that started it. The revocation applies to the caller's next request.
 Cancelling a queued follow-up by its `runId` removes only that follow-up; the
 active run and other queued follow-ups in the same session continue.
+
+Once Stop records its kill claim, a session reset, rotation, or removal does not cancel that
+Stop or require a retry. Stop finishes the claimed original run and joins its
+captured execution. It does not stop a successor run or update the replacement
+session's status or abort marker. A new Stop selects its own current target.
 
 Every new registration records its selected owning agent as `childAgentId`,
 including agent-qualified child keys, and the original child session identity.
@@ -294,6 +308,14 @@ Work that starts after the Stop, including a replacement conversation and its
 children, is not cancelled and needs its own Stop request.
 The cancellation result waits for pending child-session metadata writes before
 checking that the original session still owns the outcome.
+
+Stopped children never deliver their own completion, so an explicit Stop that
+cancels running children (`/stop`, a session-wide `sessions.abort`, or an
+exact-run `chat.abort` / `sessions.abort`) queues one system notice for the
+parent session. The notice names the canceled sub-agents and the kind of Stop
+that ended them. It does not start a turn; the parent reads it on its next turn,
+so the agent knows those sub-agents will not report back and can inspect their
+sessions before continuing.
 
 Incomplete cancellation is reported as an error, not a clean success. `/stop`
 reports actual stopped and failed child counts. A committed child cancellation

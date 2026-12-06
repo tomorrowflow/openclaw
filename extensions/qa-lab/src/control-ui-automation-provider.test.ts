@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { startAutomationProvider } from "./control-ui-automation-provider.test-support.ts";
+import { QA_PLAN_COMPLETION_CHECK_PROMPT } from "./providers/mock-openai/mock-openai-contracts.ts";
 
 it("retains original Responses failures and their request markers for automation diagnostics", async () => {
   const provider = await startAutomationProvider();
@@ -50,7 +51,7 @@ it("retains original Responses failures and their request markers for automation
   }
 });
 
-it("answers the same-turn completion check without replacing the creation reply", async () => {
+it("advances scripted creation within a single Responses turn and records only the add result", async () => {
   const provider = await startAutomationProvider();
   try {
     const input: Record<string, unknown>[] = [
@@ -65,25 +66,33 @@ it("answers the same-turn completion check without replacing the creation reply"
       const payload: { output: Record<string, unknown>[] } = await response.json();
       return payload.output;
     };
-    provider.requests.set("create", { action: "add", job: { name: "Fixture reminder" } });
-    const [call] = await request();
-    if (!call) {
-      throw new Error("Expected an automation tool call");
+    const name = "Fixture reminder";
+    const plan = { action: "plan", names: [name] };
+    const add = { action: "add", job: { name, enabled: false } };
+    provider.requests.set("create", [plan, add]);
+    const created = JSON.stringify({ id: "fixture-job", name, enabled: false });
+    for (const [args, result] of [
+      [plan, '{"type":"automation_creation_plan","planId":"fixture-plan"}'],
+      [add, created],
+    ] as const) {
+      const [call] = await request();
+      if (!call) {
+        throw new Error("Expected an automation tool call");
+      }
+      expect(call).toMatchObject({
+        type: "function_call",
+        name: "automations",
+        arguments: JSON.stringify(args),
+        call_id: expect.any(String),
+      });
+      expect(provider.results.has("create")).toBe(false);
+      input.push(call, { type: "function_call_output", call_id: call.call_id, output: result });
     }
-    expect(call).toMatchObject({ type: "function_call", name: "automations" });
-    const created = '{"id":"fixture-job","name":"Fixture reminder"}';
-    input.push(call, { type: "function_call_output", call_id: call.call_id, output: created });
     const reply = await request();
-    expect(reply).toMatchObject([
-      {
-        type: "message",
-        content: [{ type: "output_text", text: expect.stringContaining("create:") }],
-      },
-    ]);
+    expect(reply).toMatchObject([{ type: "message", role: "assistant" }]);
     input.push(...reply, {
       role: "user",
-      content:
-        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+      content: QA_PLAN_COMPLETION_CHECK_PROMPT,
     });
     expect(await request()).toMatchObject([
       { type: "message", content: [{ type: "output_text", text: "NO_REPLY" }] },

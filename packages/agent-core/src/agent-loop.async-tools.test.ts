@@ -254,13 +254,15 @@ it("forwards unchanged updates without copying events or inspecting prior conten
       if (event.type === "message_update") {
         expect(event.assistantMessageEvent).toBe(updates[readsAtUpdate.length]);
         readsAtUpdate.push(blockReads);
+        blockReads = 0;
         expect(event.message).not.toBe(message);
       }
     },
     undefined,
     () => fixtures.reply(message, [{ type: "start", partial: message }, ...updates]),
   );
-  expect(readsAtUpdate).toEqual(updates.map(() => 0));
+  // The repetition guard reads the active reasoning block, never the prior block.
+  expect(readsAtUpdate).toEqual([1, 1, 1, 0, 0, 0, 0, 0]);
 });
 
 it("does not commit an async fragment when a listener changes an ordinary update type", async () => {
@@ -646,7 +648,7 @@ describe("repetition stop at the stream owner", () => {
     });
   }
 
-  async function runResponse(content: AssistantMessage["content"], enabled = true, mode = "text") {
+  async function runResponse(content: AssistantMessage["content"], mode = "text") {
     const terminalOnly = mode === "terminal" || mode === "replaced terminal";
     const initialText = mode.startsWith("replaced")
       ? variedRows.slice(0, loop.length + 1)
@@ -693,7 +695,6 @@ describe("repetition stop at the stream owner", () => {
     const { run, events } = fixtures.captureToolLoop({
       prompt: fixtures.user(),
       tools: [],
-      config: { repetitionGuard: () => enabled },
       streamFn,
     });
     return { result: await run, events, requests };
@@ -719,7 +720,7 @@ describe("repetition stop at the stream owner", () => {
       ...prefix,
       kind === "thinking" ? { type: "thinking", thinking: loop } : { type: "text", text: loop },
     ];
-    const response = await runResponse(content, true, kind);
+    const response = await runResponse(content, kind);
     const expected: AssistantMessage["content"] = [...prefix, { type: "text", text: marker }];
     expectResponse(response, expected, true);
     if (kind.startsWith("replaced")) {
@@ -738,11 +739,6 @@ describe("repetition stop at the stream owner", () => {
     expect(JSON.stringify(replay)).toContain(marker);
   });
 
-  it("leaves the same response untouched when the policy is off", async () => {
-    const content: AssistantMessage["content"] = [{ type: "text", text: loop }];
-    expectResponse(await runResponse(content, false), content);
-  });
-
   it("watches a queued reasoning stream exactly once, in linear work", async () => {
     const prefix = "QUEUED_REASONING:";
     const chunks = Array.from(
@@ -758,7 +754,6 @@ describe("repetition stop at the stream owner", () => {
       const response = await fixtures.captureToolLoop({
         prompt: fixtures.user(),
         tools: [],
-        config: { repetitionGuard: () => true },
         // Every event is queued before the loop reads one: each snapshot already holds all chunks.
         streamFn: () => {
           const message = fixtures.makeAssistantMessage(content);
@@ -797,7 +792,6 @@ describe("repetition stop at the stream owner", () => {
     const { run, events } = fixtures.captureToolLoop({
       prompt: fixtures.user(),
       tools: [],
-      config: { repetitionGuard: () => true },
       streamFn: () =>
         fixtures.reply(rewritten, [
           { type: "start", partial: fixtures.makeAssistantMessage([]) },
@@ -854,7 +848,6 @@ describe("repetition stop at the stream owner", () => {
           },
           fixtures.makeTool("discarded", executed),
         ],
-        config: { repetitionGuard: () => true },
         onEvent: (event) => {
           if (
             event.type === "message_end" &&

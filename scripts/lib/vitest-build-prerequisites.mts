@@ -22,6 +22,7 @@ const aiPackageConsumer = {
 const doctorUiConsumers = [
   "extensions/qa-lab/src/gateway-child-initializer.e2e.test.ts",
   "src/commands/doctor.auth-profile-consumers.e2e.test.ts",
+  "test/doctor-guest-session-upgrade.e2e.test.ts",
   "test/e2e/line-doctor-group-allowlist.built-cli.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-doctor-migration-product-proof.e2e.test.ts",
   "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts",
@@ -164,7 +165,6 @@ const runtimeConsumers = [
     // Compiled catalog workers load the fixture's public SDK through built host artifacts.
     "src/agents/prepared-model-catalog-worker.custody.integration.test.ts",
     "src/agents/prepared-model-catalog-worker.integration.test.ts",
-    "src/agents/prepared-model-catalog-worker.native-renewal.integration.test.ts",
     "src/agents/prepared-model-catalog-worker.oauth-peers.integration.test.ts",
   ].map((file) => ({
     file,
@@ -384,8 +384,8 @@ const runtimeConsumers = [
     "src/gateway/gateway-ssh-upload-signal.test.ts",
     "src/gateway/github-publication-draft.test.ts",
     "src/gateway/github-publication-requester-aliases.test.ts",
-    "src/gateway/github-publication-requester.local-owner.test.ts",
     "src/gateway/github-publication-requester.test.ts",
+    "src/gateway/github-publication-requester.members.test.ts",
   ].map((file) => ({
     file,
     configs: [

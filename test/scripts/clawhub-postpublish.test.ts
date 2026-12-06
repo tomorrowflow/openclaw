@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { crc32 } from "node:zlib";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createClawHubParentAuthorization,
@@ -714,6 +714,9 @@ function authenticatedParentRecoveryFixture(mode: "full" | "selected" | "omitted
   };
   const evidenceClient = {
     ...qualification.client,
+    verifyRetainedPublicationArtifacts() {
+      throw new Error("Unexpected retained publication verification");
+    },
     downloadArtifactArchive() {
       throw new Error("Unexpected publication artifact download");
     },
@@ -2041,6 +2044,7 @@ describe("ClawHub detached postpublish verification", () => {
           DEFER_CLAWHUB: String(deferred),
           RELEASE_NPM_DIST_TAG: tag,
           NORMAL_CLAWHUB_RUN_ID: "",
+          PLUGIN_NPM_RUN_ID: "73",
         },
       });
       expect(written.status, written.stderr).toBe(0);

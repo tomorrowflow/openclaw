@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isStringArray, isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
@@ -42,6 +44,7 @@ import {
   ServiceInspectionError,
   type ServiceInspectionReason,
 } from "./service-inspection-error.js";
+import { resolveServiceManagerEnv } from "./service-process-env.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
@@ -63,6 +66,117 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
     readonly environment: Readonly<Record<string, string>>;
   };
 };
+
+function parseLoadedLaunchAgentEnvironment(
+  block: string,
+  entryPattern = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s,
+): Map<string, string> {
+  const environment = new Map<string, string>();
+  // launchctl prints values verbatim, then writes one newline before the next entry or brace.
+  for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
+    const match = entryPattern.exec(entry);
+    if (!match || environment.has(match[1]!)) {
+      throw new Error("Loaded LaunchAgent environment is unavailable.");
+    }
+    environment.set(match[1]!, match[2]!);
+  }
+  return environment;
+}
+
+function withLaunchAgentEnvironmentMetadata(
+  environment: Record<string, string>,
+  loaded: Readonly<Record<string, string>>,
+  label: string,
+): Record<string, string> {
+  const expected = { ...environment };
+  // launchd-current-service recognizes this native label marker. It is not a user override.
+  if (!Object.hasOwn(environment, "XPC_SERVICE_NAME") && loaded.XPC_SERVICE_NAME === label) {
+    expected.XPC_SERVICE_NAME = label;
+  }
+  // launchd adds logging metadata even when the plist declares no environment.
+  if (!Object.hasOwn(environment, "OSLogRateLimit") && loaded.OSLogRateLimit !== undefined) {
+    expected.OSLogRateLimit = loaded.OSLogRateLimit;
+  }
+  return expected;
+}
+
+function launchAgentPrintMatchesEnvironment(
+  block: string,
+  environment: Record<string, string>,
+  label: string,
+): boolean {
+  const keys = Object.keys(environment);
+  // The scanner splits on a non-whitespace key followed by " => ". Only widen
+  // the snapshot grammar when every staged key has a boundary it can recognize.
+  const comparableKeys = keys.every((key) => key.length > 0 && !/[\s=]/.test(key));
+  const observed = parseLoadedLaunchAgentEnvironment(
+    block,
+    comparableKeys ? /^\t\t([^\s=]+) => (.*)\n$/s : undefined,
+  );
+  const expected = withLaunchAgentEnvironmentMetadata(
+    environment,
+    Object.fromEntries(observed),
+    label,
+  );
+  const remaining = new Set(keys);
+  let offset = 0;
+  // launchctl prints values verbatim. Consume each staged entry whole so a line
+  // inside its value cannot introduce another variable at the comparison boundary.
+  for (const key of observed.keys()) {
+    if (!Object.hasOwn(expected, key)) {
+      continue;
+    }
+    const entry = `\t\t${key} => ${expected[key]}\n`;
+    if (block.startsWith(entry, offset)) {
+      offset += entry.length;
+      remaining.delete(key);
+    }
+  }
+  return offset === block.length && remaining.size === 0;
+}
+
+/** kickstart retains the loaded arguments and inline environment. */
+export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
+  const label = resolveLaunchAgentLabel(env);
+  const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
+  const options = {
+    env: resolveServiceManagerEnv(),
+    encoding: "utf8" as const,
+    timeout: Math.max(1, Math.min(timeoutMs, 2_000)),
+  };
+  const loaded = spawnSync("launchctl", ["print", target], options);
+  const plist =
+    loaded.status === 0 && !loaded.error
+      ? spawnSync(
+          "/usr/bin/plutil",
+          ["-convert", "json", "-o", "-", "--", resolveLaunchAgentPlistPath(env)],
+          options,
+        )
+      : undefined;
+  if (!plist || plist.error || plist.status !== 0) {
+    return false;
+  }
+  try {
+    const job = parseLaunchctlJob(loaded.stdout, target);
+    const definition = safeParseJsonRecord(plist.stdout);
+    const args = definition?.ProgramArguments;
+    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
+    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
+      return false;
+    }
+    if (!isDeepStrictEqual(args, job.arguments)) {
+      return true;
+    }
+    const environment = definition?.EnvironmentVariables ?? {};
+    return (
+      job.environment !== undefined &&
+      isStringRecord(environment) &&
+      !launchAgentPrintMatchesEnvironment(job.environment, environment, label)
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
 export async function readLoadedLaunchAgentState(
@@ -106,14 +220,7 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
-  const environment: Record<string, string> = {};
-  for (const line of job.environment.split("\n").filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)$/.exec(line);
-    if (!match || Object.hasOwn(environment, match[1]!)) {
-      throw new Error("Loaded LaunchAgent environment is unavailable.");
-    }
-    environment[match[1]!] = match[2]!;
-  }
+  const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
@@ -166,22 +273,13 @@ export async function readCorrespondingLaunchAgentCommand(
   ) {
     return null;
   }
-  const loadedEnvironment = { ...observation.environment };
-  // launchd-current-service recognizes this native label marker. It is not a user override.
-  if (
-    !Object.hasOwn(environment, "XPC_SERVICE_NAME") &&
-    loadedEnvironment.XPC_SERVICE_NAME === label
-  ) {
-    delete loadedEnvironment.XPC_SERVICE_NAME;
-  }
-  // launchd adds logging metadata even when the plist declares no environment.
-  if (!Object.hasOwn(environment, "OSLogRateLimit")) {
-    delete loadedEnvironment.OSLogRateLimit;
-  }
   if (
     !isDeepStrictEqual(args, observation.programArguments) ||
     (plist?.WorkingDirectory || undefined) !== observation.workingDirectory ||
-    !isDeepStrictEqual(environment, loadedEnvironment)
+    !isDeepStrictEqual(
+      withLaunchAgentEnvironmentMetadata(environment, observation.environment, label),
+      observation.environment,
+    )
   ) {
     return null;
   }

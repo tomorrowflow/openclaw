@@ -22,7 +22,7 @@ import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
-import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
   getReplyPayloadMetadata,
   isReplyPayloadTerminalContent,
@@ -48,6 +48,7 @@ import {
 import { deliverBlockReply } from "./block-reply-delivery.js";
 import {
   createFollowupPayloadPreparer,
+  resolveFollowupPayloadContext,
   resolveFollowupDeliveryPayloads,
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
@@ -55,10 +56,7 @@ import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
-import {
-  resolveFollowupReplyAnchor,
-  resolveFollowupSourceMessageId,
-} from "./queue/delivery-context.js";
+import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
@@ -73,28 +71,6 @@ import {
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import { buildWaitingStatusPayload } from "./waiting-status.js";
-
-function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
-  return {
-    cfg: turn.config,
-    // Stable WhatsApp quote permission and Slack source anchors share the payload owner.
-    implicitReplyToId:
-      !turn.queued.originatingReplyToId &&
-      (turn.queued.originatingReplyThreading?.implicitCurrentMessage === "allow" ||
-        (normalizeMessageChannel(turn.queued.originatingChannel) === "slack" &&
-          resolveFollowupSourceMessageId(turn.queued)))
-        ? resolveFollowupReplyAnchor(turn.queued)
-        : undefined,
-    messageProvider: turn.queued.run.messageProvider,
-    originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
-    originatingChannel: turn.queued.originatingChannel,
-    originatingChatType: turn.queued.originatingChatType,
-    originatingReplyToMode: turn.queued.originatingReplyToMode,
-    originatingReplyThreading: turn.queued.originatingReplyThreading,
-    originatingTo: turn.queued.originatingTo,
-    originatingThreadId: turn.queued.originatingThreadId,
-  };
-}
 
 /** Resolves one final queued delivery action without performing transport I/O. */
 export async function resolveFollowupDeliveryDecision(params: {
@@ -641,8 +617,12 @@ export async function deliverFollowupDecision(params: {
       await dispatchPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
+      const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
       const result = await routeReply({
-        payload,
+        payload:
+          kind === "final" && currentMessageId !== undefined
+            ? (turn.queued.prepareQueuedOriginReply?.(payload) ?? payload)
+            : payload,
         channel: originatingChannel,
         to: originatingTo,
         agentId: turn.queued.run.agentId,
@@ -654,7 +634,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderUsername: turn.queued.run.senderUsername,
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
-        currentMessageId: resolveFollowupSourceMessageId(turn.queued),
+        currentMessageId,
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||

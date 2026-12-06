@@ -2,7 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection.js";
 import { buildThinkingCatalog } from "../agents/model-thinking-default-core.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../channels/plugins/index.js";
@@ -10,6 +10,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { isActiveRunSafePluginCommand } from "../plugins/plugin-command-runtime.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { CommandTurnContext } from "./command-turn-context.js";
@@ -24,6 +25,7 @@ import type {
   CommandArgs,
   NativeCommandSpec,
 } from "./commands-registry.types.js";
+import { parseSlashCommandOrNull } from "./reply/commands-slash-parse.js";
 
 export { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 
@@ -223,8 +225,15 @@ export function isActiveRunSafeCommandTurn(params: {
             ? resolveTextCommand(`/${commandTurn.commandName}`, params.cfg)
             : null)
         )?.command;
+  if (!command) {
+    return isActiveRunSafePluginCommand(commandTurn.body ?? `/${commandTurn.commandName ?? ""}`, {
+      channel: params.provider ?? "",
+    });
+  }
   return (
     command?.activeRunSafe === true ||
+    (command?.key === "acp" &&
+      parseSlashCommandOrNull(commandTurn.body ?? "", "/acp")?.action === "cancel") ||
     (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
   );
 }
@@ -319,10 +328,9 @@ export function resolveCommandArgChoices(
     const defaults = resolveConfiguredModelRef({
       cfg: cfg ?? {},
       defaultProvider: DEFAULT_PROVIDER,
-      defaultModel: DEFAULT_MODEL,
     });
-    const provider = params.provider ?? defaults.provider ?? DEFAULT_PROVIDER;
-    const model = params.model ?? defaults.model ?? DEFAULT_MODEL;
+    const provider = params.provider ?? defaults?.provider;
+    const model = params.model ?? defaults?.model;
     choices = choices({
       cfg,
       command: params.command,
@@ -330,7 +338,9 @@ export function resolveCommandArgChoices(
       provider,
       model,
       agentRuntime: params.agentRuntime,
-      catalog: params.catalog ?? (cfg ? buildThinkingCatalog({ cfg, provider, model }) : undefined),
+      catalog:
+        params.catalog ??
+        (cfg && provider && model ? buildThinkingCatalog({ cfg, provider, model }) : undefined),
     });
   }
   return choices.map((choice) =>

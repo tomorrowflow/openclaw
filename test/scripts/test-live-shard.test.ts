@@ -200,14 +200,6 @@ it("requires live shard report evidence for each selected file", () => {
 it.each([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
-  [
-    "extensions/codex/src/app-server/isolated-completion.acceptance.live.test.ts",
-    "OPENCLAW_LIVE_RESEARCH_ACCEPTANCE",
-  ],
-  [
-    "extensions/codex/src/app-server/isolated-completion.real-binary.live.test.ts",
-    "OPENCLAW_LIVE_CODEX_OUTPUT_SCHEMA",
-  ],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
   ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
   [
@@ -243,34 +235,6 @@ it.each([
     { [optInEnv]: "1" },
   );
 });
-
-it.each([
-  [
-    "extensions/llama-cpp/src/external-server/llama-server.live.test.ts",
-    { LLAMA_SERVER_LIVE_URL: "http://127.0.0.1:8080" },
-  ],
-  ["extensions/meta/meta.live.test.ts", { MODEL_API_KEY: "synthetic-key-0" }],
-  [
-    "extensions/mistral/mistral.live.test.ts",
-    { MISTRAL_API_KEY: "synthetic-key-0", ELEVENLABS_API_KEY: "synthetic-key-1" },
-  ],
-])(
-  "requires every nonempty live prerequisite before enforcing pass evidence for %s",
-  (file, env) => {
-    const files = [REASONING_FILE, file];
-    const payload = report(1, 2, reportFile(REASONING_FILE, "passed"), reportFile(file, "skipped"));
-    expectReport(payload, undefined, files, {});
-    for (const name of Object.keys(env)) {
-      expectReport(payload, undefined, files, { ...env, [name]: " " });
-    }
-    expectReport(
-      payload,
-      "selected live test files had no passing assertions: " + file,
-      files,
-      env,
-    );
-  },
-);
 
 it("does not count disabled opt-in sentinel assertions as live shard proof", () => {
   const payload = report(

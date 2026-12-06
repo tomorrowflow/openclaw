@@ -16,6 +16,30 @@ export function isSubagentCancellationNotice(entry: SubagentRunRecord): boolean 
   );
 }
 
+function sameCompletionAuthority(
+  first: SubagentCompletionCustody["authority"] | undefined,
+  source: SubagentCompletionCustody["authority"] | undefined,
+): boolean {
+  return (
+    source?.operatorAuthority?.source === first?.operatorAuthority?.source &&
+    source?.operatorAuthority?.invocation === first?.operatorAuthority?.invocation &&
+    isDeepStrictEqual(source?.operatorAuthority?.scopes, first?.operatorAuthority?.scopes) &&
+    isDeepStrictEqual(source?.scopes, first?.scopes)
+  );
+}
+
+/** Display and conversation metadata do not identify the authenticated human. */
+function hasSharedRequester(
+  sources: readonly (SubagentCompletionCustody["authority"] | undefined)[],
+): boolean {
+  const first = sources[0]?.requesterOrigin;
+  return sources.every((source) =>
+    first && source?.requesterOrigin
+      ? hasSameRequesterOrigin(first, source.requesterOrigin)
+      : first === source?.requesterOrigin,
+  );
+}
+
 /** Separate requester turns before admission; a sibling never supplies another invocation's authority. */
 export function selectCompletionAuthorityBatch(
   observed: readonly SubagentRunRecord[],
@@ -33,24 +57,9 @@ export function selectCompletionAuthorityBatch(
     return (
       retired.has(getSubagentRunRuntimeKey(entry)) === isRetired &&
       (resolver && getCanonicalGatewayContextResolver(resolver)) === gateway &&
-      source?.operatorAuthority?.source === first?.operatorAuthority?.source &&
-      source?.operatorAuthority?.invocation === first?.operatorAuthority?.invocation &&
-      isDeepStrictEqual(source?.operatorAuthority?.scopes, first?.operatorAuthority?.scopes) &&
-      isDeepStrictEqual(source?.scopes, first?.scopes)
+      sameCompletionAuthority(first, source)
     );
   });
-}
-
-/** A shared operator source does not make different channel requesters interchangeable. */
-function hasSharedRequester(
-  sources: readonly (SubagentCompletionCustody["authority"] | undefined)[],
-): boolean {
-  const first = sources[0]?.requesterOrigin;
-  return sources.every((source) =>
-    first && source?.requesterOrigin
-      ? hasSameRequesterOrigin(first, source.requesterOrigin)
-      : first === source?.requesterOrigin,
-  );
 }
 
 /** The registry remains the custody owner; this policy only admits its current batch. */
@@ -69,51 +78,28 @@ export function runWithSubagentCompletionBatchAuthority<T>(
   const { batch, custodies } = params;
   batch.forEach(params.assertCurrent);
   const resultEntry = batch.find((entry) => !isSubagentCancellationNotice(entry));
-  if (!resultEntry) {
-    const sources = batch.map((entry) => custodies.get(getSubagentRunRuntimeKey(entry))?.authority);
-    const first = sources[0];
-    const original = first?.operatorAuthority;
-    // A cancellation-only cohort can share its retained requester. Otherwise its
-    // independently admitted cancellation caller still owns the notices.
-    if (
-      !first ||
-      !original ||
-      sources.some(
-        (source) =>
-          source?.signal.aborted !== false ||
-          source.operatorAuthority?.source !== original.source ||
-          source?.operatorAuthority?.invocation !== original.invocation ||
-          !isDeepStrictEqual(source?.operatorAuthority?.scopes, original.scopes),
-      )
-    ) {
-      return run();
-    }
-    sources.forEach((source) => source?.assertCurrent());
-    return first.run(() => run(hasSharedRequester(sources) ? first : undefined));
-  }
-  const firstCustody = custodies.get(getSubagentRunRuntimeKey(resultEntry));
-  const first = firstCustody?.authority.operatorAuthority;
-  // Missing, revoked or mixed custody runs at the System baseline instead of
-  // refusing the result; a sibling never supplies another member's authority.
-  const shared = batch.every((entry) => {
-    const custody = custodies.get(getSubagentRunRuntimeKey(entry));
-    const source = custody?.authority.operatorAuthority;
-    return (
-      custody !== undefined &&
-      !custody.authority.signal.aborted &&
-      source?.source === first?.source &&
-      source?.invocation === first?.invocation &&
-      isDeepStrictEqual(source?.scopes, first?.scopes) &&
-      isDeepStrictEqual(custody.authority.scopes, firstCustody?.authority.scopes)
+  const anchor = resultEntry ?? batch[0];
+  const first = anchor && custodies.get(getSubagentRunRuntimeKey(anchor))?.authority;
+  const sources = batch.map((entry) => custodies.get(getSubagentRunRuntimeKey(entry))?.authority);
+  // Cancellation notices need an operator source; ordinary results can retain
+  // source-less Gateway custody.
+  const shared =
+    first !== undefined &&
+    (resultEntry !== undefined || first.operatorAuthority !== undefined) &&
+    sources.every(
+      (source) => source?.signal.aborted === false && sameCompletionAuthority(first, source),
     );
-  });
   if (!shared) {
     return run();
   }
-  const sameRequester = hasSharedRequester(
-    batch.map((entry) => custodies.get(getSubagentRunRuntimeKey(entry))?.authority),
-  );
-  return params.runWithAuthority(resultEntry, (authority) =>
-    run(sameRequester ? authority : undefined),
-  );
+  // Mixed humans keep operator-owned delivery. Never select one member's
+  // personal identity for the whole wave.
+  const requester = hasSharedRequester(sources);
+  if (resultEntry) {
+    return params.runWithAuthority(resultEntry, (authority) =>
+      run(requester ? authority : undefined),
+    );
+  }
+  sources.forEach((source) => source?.assertCurrent());
+  return first.run(() => run(requester ? first : undefined));
 }

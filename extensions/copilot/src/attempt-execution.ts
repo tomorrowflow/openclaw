@@ -33,7 +33,8 @@ import { completeCopilotAttempt } from "./attempt-finalize.js";
 import { resolveCopilotAttemptSandbox } from "./attempt-prepare.js";
 import {
   createCopilotSessionSetup,
-  prepareCopilotAttemptSession,
+  disableCopilotFinalizationRemoteExport,
+  requireCopilotSdkSessionId,
 } from "./attempt-session-setup.js";
 import {
   createAttemptTranscriptJournal,
@@ -398,12 +399,12 @@ export async function runCopilotExecution(context: {
       nativeSessionHistoryValidated = true;
     }
     sessionRef.current = session;
-    sdkSessionId = await prepareCopilotAttemptSession(
+    if (settledToolFinalization) {
+      await disableCopilotFinalizationRemoteExport(session, input.timeoutMs, params.abortSignal);
+    }
+    sdkSessionId = requireCopilotSdkSessionId(
       session,
       resumeFailureRecovered ? undefined : resumeSessionId,
-      settledToolFinalization
-        ? { timeoutMs: input.timeoutMs, signal: params.abortSignal }
-        : undefined,
     );
     if (deps.onSessionEstablished && !settledToolFinalization) {
       try {

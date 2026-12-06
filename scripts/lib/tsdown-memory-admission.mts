@@ -2,9 +2,10 @@
 import { isDirectRunUrl } from "./direct-run.mjs";
 import { parsePositiveInt } from "./numeric-options.mjs";
 import { readProcessMemoryCapacity, type MemoryLimitParams } from "./process-memory.mts";
-
-export const DEFAULT_TSDOWN_MAX_OLD_SPACE_MB = 12288;
-export const TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB";
+import {
+  DEFAULT_TSDOWN_MAX_OLD_SPACE_MB,
+  TSDOWN_MAX_OLD_SPACE_MB_ENV,
+} from "./tsdown-heap-budget.mts";
 
 const DEFAULT_WINDOWS_TSDOWN_MAX_OLD_SPACE_MB = 8192;
 const DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB";
@@ -105,8 +106,8 @@ export function describeInsufficientTsdownHeap(
       budget.unresolvedCgroupMemory
         ? "[tsdown-build] The process memory limit is not visible through this cgroup mount namespace, so OpenClaw cannot choose a safe default heap."
         : `[tsdown-build] The resolved OpenClaw build heap is ${maxOldSpaceMb}MB, ` +
-          `and a full build needs ${MEASURED_MIN_TSDOWN_HEAP_MB}MB, peaking near 4.7GB once rolldown's ` +
-          `native allocations are counted; those are not covered by --max-old-space-size.`,
+          `and a full build needs ${MEASURED_MIN_TSDOWN_HEAP_MB}MB of Node heap. ` +
+          "Runtime bundling alone has peaked near 4.7GB including native allocations. Other build stages can require more memory.",
       ...outcome,
     ].join("\n"),
   };

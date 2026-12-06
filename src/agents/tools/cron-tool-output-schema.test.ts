@@ -13,6 +13,7 @@ it("accepts every field the scheduler reports in cron status", () => {
     storage: "sqlite",
     sqlitePath: "/synthetic/openclaw.sqlite",
     jobs: 3,
+    reauthorizationRequired: 0,
     nextWakeAtMs: null,
   };
   expect(Value.Check(CronToolOutputSchema, status)).toBe(true);

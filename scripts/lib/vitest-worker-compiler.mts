@@ -12,10 +12,9 @@ import { createPublicSessionLocalesPlugin } from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
   getStandaloneRuntimeProcessOutputOptions,
-  sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
   shouldBundleRuntimeSqliteDependency,
-  standaloneRuntimeProcessBuildEntries,
+  standaloneRuntimeProcessBuildGroups,
 } from "./runtime-process-core-build-entries.mts";
 import { createSqliteSchemaAssetsPlugin } from "./sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
@@ -63,10 +62,14 @@ async function compileVitestWorkerArtifacts(
     );
   }
   if (restored) {
-    await writeVitestWorkerManifest(directory, restored.inputs, restored.outputs, started, {
-      restored: true,
-      cacheSignature: restored.cacheSignature,
-    });
+    const manifest = await prepareVitestWorkerManifest(
+      directory,
+      restored.inputs,
+      restored.outputs,
+      started,
+      { restored: true, cacheSignature: restored.cacheSignature },
+    );
+    fs.writeFileSync(path.join(directory, "manifest.json"), `${JSON.stringify(manifest)}\n`);
     console.error("[vitest-workers] reused local compiler outputs");
     return;
   }
@@ -396,19 +399,16 @@ async function compileVitestWorkerArtifacts(
     ],
   };
   const compileShared = async () => {
-    await build({ ...config, outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames } });
+    await build(config);
     reportPhase("shared entries compiled");
     if (preset === "tooling") {
       return;
     }
-    for (const [name, source] of Object.entries(entry)) {
-      if (!Object.hasOwn(standaloneRuntimeProcessBuildEntries, name)) {
-        continue;
-      }
+    for (const group of standaloneRuntimeProcessBuildGroups(entry)) {
       await build({
         ...config,
-        entry: { [name]: source },
-        outputOptions: getStandaloneRuntimeProcessOutputOptions(name),
+        entry: group,
+        outputOptions: getStandaloneRuntimeProcessOutputOptions(Object.keys(group)[0]!),
       });
     }
     reportPhase("standalone workers compiled");
@@ -525,17 +525,19 @@ async function compileVitestWorkerArtifacts(
     // Output paths stay relative to dist, including package-root runtime assets.
     outputs[path.relative(outDir, destination).replaceAll("\\", "/")] = hash;
   }
-  const manifest = await writeVitestWorkerManifest(directory, inputs, outputs, started);
+  const manifest = await prepareVitestWorkerManifest(directory, inputs, outputs, started);
   reportPhase("compiler outputs verified");
   if (cache) {
     manifest.cacheSignature = await cache.seal(manifest);
     reportPhase("compiler cache inputs sealed");
   }
   manifest.durationMs = performance.now() - started;
-  fs.writeFileSync(path.join(directory, "manifest.json"), `${JSON.stringify(manifest)}\n`);
+  fs.writeFileSync(path.join(directory, "manifest.json"), `${JSON.stringify(manifest)}\n`, {
+    flag: "wx",
+  });
 }
 
-async function writeVitestWorkerManifest(
+async function prepareVitestWorkerManifest(
   directory: string,
   inputs: Record<string, string>,
   outputs: Record<string, string>,
@@ -565,11 +567,6 @@ async function writeVitestWorkerManifest(
     await verifyVitestWorkerArtifacts(directory, manifest);
   }
   manifest.durationMs = performance.now() - started;
-  fs.writeFileSync(
-    path.join(directory, "manifest.json"),
-    `${JSON.stringify(manifest)}\n`,
-    restored ? {} : { flag: "wx" },
-  );
   return manifest;
 }
 

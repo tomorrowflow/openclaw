@@ -10,7 +10,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   ChatSessionCompanionThreads,
-  requestSessionCompanionAnswer,
+  createSessionCompanionAsk,
 } from "./chat-session-companion.ts";
 import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
 import { DirectDictationControl } from "./composer-direct-dictation.ts";
@@ -71,7 +71,7 @@ describe("ChatSessionCompanionThreads", () => {
     const request = vi.fn(async () => ({ answer: "Answer", ts: 1 }));
     const client = { request: request as GatewayBrowserClient["request"] };
 
-    await requestSessionCompanionAnswer(client, "one", "Question", "work");
+    await createSessionCompanionAsk(client, "work")("one", "Question");
 
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.companion.ask",
@@ -107,15 +107,12 @@ describe("ChatSessionCompanionThreads", () => {
 
     const request = vi.fn(async () => ({ answer: "Answer", ts: 1 }));
     const client = { request: request as GatewayBrowserClient["request"] };
-    await requestSessionCompanionAnswer(
+    await createSessionCompanionAsk(
       client,
-      "one",
-      "Question",
       "work",
       undefined,
-      undefined,
       threads.view("one", "work").modelSelection,
-    );
+    )("one", "Question");
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.companion.ask",
       {
@@ -136,7 +133,7 @@ describe("ChatSessionCompanionThreads", () => {
       ts: 1,
     }));
     const client = { request: request as GatewayBrowserClient["request"] };
-    await requestSessionCompanionAnswer(client, "one", "Regarding the selection", "work", [
+    await createSessionCompanionAsk(client, "work")("one", "Regarding the selection", [
       {
         id: "comment",
         mimeType: "text/plain",

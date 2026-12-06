@@ -121,7 +121,16 @@ suite.define(() => {
 
   it("keeps edit, remove, and reorder outcomes exact through reconnect", async () => {
     const page = await newChatPage(suite);
-    const gateway = await installMockGateway(page);
+    const gateway = await installMockGateway(page, {
+      methodResponses: {
+        "chat.history": {
+          messages: [],
+          sessionId: "session:agent:main:main",
+          sessionInfo: { hasActiveRun: false, status: "done" },
+          thinkingLevel: null,
+        },
+      },
+    });
 
     try {
       await page.goto(`${suite.server.baseUrl}settings/appearance`);
@@ -218,7 +227,8 @@ suite.define(() => {
 
       await page
         .getByRole("alert")
-        .getByText("Couldn’t save this message.", { exact: false })
+        .filter({ hasText: "Couldn’t confirm that your browser removed this message." })
+        .getByText("If Remove is still available, try it again.", { exact: true })
         .waitFor({ timeout: 10_000 });
       await row.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);

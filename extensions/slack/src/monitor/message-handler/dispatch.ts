@@ -33,6 +33,7 @@ import { createSlackStreamingDeliveryRuntime } from "./dispatch-streaming.js";
 import {
   createSlackFailureNoticePolicy,
   createSlackQueuedFailureNoticePolicy,
+  isSlackTurnExplicitlyAddressed,
 } from "./failure-notice.js";
 import { finalizeSlackPreviewEdit } from "./preview-finalize.js";
 import type { PreparedSlackMessage } from "./types.js";
@@ -44,7 +45,10 @@ function formatSlackGroupThreadReply(text: string, participant: { name: string }
 
 export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessage) {
   const setup = await createSlackDispatchSetup(prepared);
-  const beginSessionRun = () =>
+  const explicitlyAddressed =
+    prepared.ctxPayload.ChatType === "channel" &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload);
+  const beginSessionRun = (activeMention = explicitlyAddressed) =>
     registerSlackSessionRun(
       prepared.ctx,
       {
@@ -57,6 +61,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         ...prepared.route,
         sessionKey: prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey,
       },
+      activeMention,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
   let releaseDeferred: (() => void) | undefined;
@@ -65,7 +70,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
-        releaseDeferred ??= beginSessionRun();
+        releaseDeferred ??= beginSessionRun(false);
       }
       return accepted;
     },
@@ -441,6 +446,7 @@ async function dispatchSlackMessageWithSetup(
             }
           : undefined,
         onReasoningEnd: async () => {
+          await progress.reasoningCards.seal();
           await progress.onDraftBoundary?.();
           return false;
         },
@@ -456,6 +462,11 @@ async function dispatchSlackMessageWithSetup(
         onToolStart: async (payload) => {
           if (statusReactionsEnabled) {
             await statusReactions.setTool(payload.name);
+          }
+          if (payload.phase === "start") {
+            // Seal before the tool row is admitted so thinking after the
+            // result starts a new card below it.
+            await progress.reasoningCards.noteToolCall();
           }
           return await progress.progressDraft.pushToolEvent(payload);
         },
@@ -509,6 +520,7 @@ async function dispatchSlackMessageWithSetup(
     }
   }
 
+  await progress.drainNativeProgressBeforeClose();
   const completionChunks =
     progress.useNativeProgressStreaming && !progress.nativeProgressCompletionSent
       ? progress.buildNativeProgressCompletionChunks(

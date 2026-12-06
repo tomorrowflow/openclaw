@@ -1,5 +1,5 @@
 import { expect, it, vi, type Mock } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { preparePublishedModelRuntimeChoice } from "../../agents/model-runtime-choice.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../../sessions/model-overrides.js";
@@ -45,10 +45,9 @@ export function registerModelRuntimeDirectiveTests({
           sessionEntry,
           provider: "openai",
           model: "gpt-5",
-          operatorAuthority: createAdmittedRunOperatorAuthority({
+          operatorAuthority: createTestOperatorAuthority({
             profileId: "runtime-policy-fixture",
             scopes: ["operator.write"],
-            assertCurrent() {},
             rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
           }),
         });

@@ -260,7 +260,10 @@ export function hasNoConnectedChatModel(
     !auth.unavailable &&
     auth.providers.every(
       (provider) =>
-        provider.status === "missing" && provider.profiles.length === 0 && !provider.apiKey,
+        provider.status === "missing" &&
+        provider.profiles.length === 0 &&
+        !provider.apiKey &&
+        !provider.nativeAuth,
     ) &&
     !catalog.some(
       (entry) =>
@@ -478,14 +481,13 @@ export function resolveChatFastModeSelectState(input: {
   const isOpenAI = effectiveProvider === "openai";
   const savedMode = activeRow?.effectiveFastMode ?? activeRow?.fastMode;
   const selectedValue = normalizeChatModelAvailabilityKey(
-    normalizeChatModelOverrideValue(
-      input.currentModelOverride ||
-        buildQualifiedChatModelValue(
-          activeRow?.model ?? input.sessionsResult?.defaults?.model ?? "",
+    input.currentModelOverride
+      ? normalizeChatModelOverrideValue(input.currentModelOverride, input.catalog)
+      : resolvePreferredServerChatModelValue(
+          activeRow?.model ?? input.sessionsResult?.defaults?.model,
           effectiveProvider,
+          input.catalog,
         ),
-      input.catalog,
-    ),
   );
   const selectedEntries = input.catalog
     .filter((entry) => catalogModelAvailabilityKey(entry) === selectedValue)

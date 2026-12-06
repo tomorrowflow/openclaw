@@ -8,7 +8,7 @@ import { runStep } from "./update-runner-command.js";
 const context = { env: { HOME: "/home/example" }, stateDir: "/npm-report-state" };
 type FailureStep = Awaited<ReturnType<typeof runStep>>;
 type FailureResult = Parameters<typeof prepareUpdateFailureReport>[0]["result"];
-function failureReport(step: FailureStep, recorded: boolean, extra: Partial<FailureResult> = {}) {
+function failureReport(step: FailureStep, recorded = false, extra: Partial<FailureResult> = {}) {
   const attemptId = "npm-fixture";
   const result: FailureResult = {
     mode: "npm",
@@ -132,7 +132,7 @@ it.each([
   for (const recorded of [false, true]) {
     const report = await failureReport(step, recorded);
     expect(report.body).toContain(guidance);
-    expect(report.body).not.toMatch(/npm error |PRIVATE_IDENTIFIER|\ufffd/u);
+    expect(report.body).not.toMatch(/npm error |PRIVATE_IDENTIFIER|�/u);
   }
 });
 
@@ -233,7 +233,7 @@ it.each([
   },
 ])("keeps npm output with a $leak out of the public report", async ({ secret, lines }) => {
   const step = await installStep(async () => failedOutput(lines.join("\n")));
-  const report = await failureReport(step, false);
+  const report = await failureReport(step);
   const code = lines[0]?.split(" ").at(-1);
   expect(report.body).toContain(`npm failure code: ${code}`);
   expect(report.body).not.toMatch(secret);

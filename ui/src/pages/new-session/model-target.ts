@@ -10,7 +10,7 @@ import type {
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
+import { resolveDaybreakAccessProgram } from "../../lib/chat/daybreak-access-program.ts";
 import {
   buildQualifiedChatModelValue,
   normalizeChatModelProviderId,
@@ -77,12 +77,13 @@ export function resolveDraftAccessProgram(
     requested?: CyberAccessProgram;
   },
 ) {
-  const target = params.model
-    ? resolveDraftModelTarget(params.model, undefined, params.catalog, params.agentRuntime)
-    : resolveDraftDefaultModelTarget(params);
+  const target =
+    resolveDraftModelTarget(params.model, undefined, params.catalog, params.agentRuntime) ??
+    resolveDraftDefaultModelTarget(params);
   const selected = params.requested ?? target?.entry?.cyberAccessProgramDefault;
   const programs = target?.entry?.availableAccessPrograms?.cyber;
-  return (programs && resolveDaybreakModelSwitch(programs, selected, selected)) ?? selected;
+  const { on, program, visible } = resolveDaybreakAccessProgram(programs, selected);
+  return programs && !visible && selected !== "standard" ? undefined : on ? program : selected;
 }
 
 export function resolveDraftModelControls(params: {

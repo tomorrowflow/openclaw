@@ -100,13 +100,15 @@ it.each([
   ["same-ID unmatched run", ""],
   ["permission denied", "operator.admin"],
   ["personal permission denied", "operator.admin"],
+  ["cron run", "Plugin reload did not start. This automation run ends when this turn ends"],
 ])("ends the turn before reload and resumes once: %s", async (outcome, expectedText) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sessionKey = "agent:main:reload";
+    const sessionKey = outcome === "cron run" ? "agent:main:cron:j:run:s" : "agent:main:reload";
     const sessionId = "reload-session";
     const runId = "reload-run";
     const withoutRunId = outcome === "same-ID without run ID";
     const refusesHandoff =
+      outcome === "cron run" ||
       outcome === "same-ID unmatched run" ||
       outcome === "same-ID without run ID" ||
       outcome === "permission denied" ||
@@ -204,11 +206,11 @@ it.each([
             : tool.execute("handoff", request);
         };
         if (refusesHandoff) {
-          await expect(execute()).rejects.toThrow(
-            outcome.includes("permission denied") ? "operator.admin" : callerRequired,
-          );
+          await expect(execute()).rejects.toThrow(expectedText || callerRequired);
+          // Refused before anything yields, fences or reloads; the turn keeps running.
           expect(order).toEqual([]);
           expectNoHandoff();
+          expect(runAbort.signal.aborted).toBe(false);
           expect(operation.result).toBeNull();
           if (other) {
             expect(other).toMatchObject({ result: null, abortSignal: { aborted: false } });
@@ -340,6 +342,7 @@ it.for([
   "cancelled",
   "replaced",
   "system",
+  "non-owner",
   "operator-owner",
 ] as const)(
   "preserves authenticated plugin execution across reload handoff: %s",
@@ -444,7 +447,7 @@ it.for([
           scenario === "system"
             ? undefined
             : createOperatorClient(
-                scenario === "operator-owner"
+                scenario === "non-owner" || scenario === "operator-owner"
                   ? { profileName: `reload-${scenario}`, scopes: ["operator.admin"] }
                   : { profileId: GATEWAY_OWNER_PROFILE_ID, scopes: ["operator.admin"] },
               );
@@ -452,7 +455,7 @@ it.for([
           client.internal = {
             authenticatedOperator: true,
             operatorRoleActor:
-              scenario === "operator-owner"
+              scenario === "non-owner" || scenario === "operator-owner"
                 ? { kind: "operator", profileId: client.authenticatedUserProfile!.profileId }
                 : { kind: "system" },
             operatorAccessAuthority: {
@@ -461,9 +464,8 @@ it.for([
             },
           };
         }
-        const isOwner = scenario !== "system";
-        const invalidated =
-          scenario === "revoked" || scenario === "cancelled" || scenario === "replaced";
+        const isOwner = scenario !== "system" && scenario !== "non-owner";
+        const invalidated = scenario === "cancelled" || scenario === "replaced";
         runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
           const admittedRunContext = await startEmbeddedTurn(params, "resumed owner admission");
           expect(readAdmittedRunOperatorAuthority(admittedRunContext)?.profileId).toBe(
@@ -575,10 +577,11 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // The continuation uses the requesting operator’s admitted scope ceiling.
+            // Only the yielding turn's owner decision plus a live operator source grants owner tools.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
+              senderIsOwner: isOwner || scenario === "system",
               onYield: () => {
                 operation.completeWithAfterClearBarrier(cleanup.promise);
               },

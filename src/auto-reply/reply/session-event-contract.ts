@@ -27,6 +27,7 @@ import type {
   SourceDeliveryPlan,
 } from "../../infra/outbound/source-delivery-plan.types.js";
 import type { SystemEvent } from "../../infra/system-events.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -102,18 +103,22 @@ export type SessionEventOptions = {
     | "hook"
     | "restart"
     | "session"
+    // Watcher reconciliation is model-only input, unlike generic system-event wakes.
+    | "session_state"
     | "device"
     | "plugin"
     // A yielded tool's result resuming its own conversation; hidden from chat display.
     | "tool_handoff"
     | "cron"
-    // The scheduler's repair request for a failing job; hidden from chat display.
+    // The scheduler's repair request for a failing job, or the repair turn of a job notice
+    // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
   contextKey?: string;
   /** Stable identity for durable host producers across restart handoffs. */
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
+  completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
@@ -157,6 +162,10 @@ export type ScheduledSessionAutomation = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** Original authenticated UI admin delegation, revalidated by the restored operator source. */
   automationAdmin?: true;
+  /** Restore the saved requester before an unstarted occurrence is admitted again. */
+  readmitOperator?: (
+    signal: AbortSignal,
+  ) => Promise<Pick<ScheduledSessionAutomation, "operatorAuthority" | "automationAdmin">>;
   admissionSource: NonNullable<AdmittedRunContext["admissionSource"]>;
   executionIdentity?: import("../../cron/service/state.js").CronExecutionIdentityAdmission;
   deliveryAttemptFence?:
@@ -169,6 +178,9 @@ export type ScheduledSessionAutomation = {
   preparePrompt?: (cfg: OpenClawConfig) => Promise<string>;
   /** Selected absent notices share the receiver's exact ordinary creation operation. */
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
+  providerRunSlot?: import("../../cron/service/timer-execution-timeout.js").CronProviderRunSlot;
+  /** Return false to yield the unstarted event to its owner's run-slot wait. */
+  beforeModelRun?: (provider: string) => boolean;
   beforeStart?: (
     operation?: ReplyOperationObservation,
   ) => boolean | NonNullable<CronRunOutcome["admissionDeferredReason"]>;
@@ -193,6 +205,8 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  /** Live completion originated in a scheduled run; never confers its authority. */
+  scheduledOrigin?: true;
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */

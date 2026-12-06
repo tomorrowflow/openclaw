@@ -59,7 +59,6 @@ export type PreparedTranscriptReport = {
 export type TranscriptReportCommit = {
   committed: boolean;
   projectionNeedsReconcile: boolean;
-  cliHistoryChanged?: boolean;
   assistantUpdate?: { messageId: string; messageSeq?: number; lifecycleRevision?: string };
   abortedPartial?: AbortedSessionTranscriptPartialResult;
   sessionEntryChanged?: boolean;
@@ -76,7 +75,7 @@ export type TranscriptReportWorkerOperations = {
   };
   prepare: {
     input: TranscriptReportSelection;
-    output: Result<PreparedTranscriptReport, TranscriptAppendRefusal>;
+    output: Result<PreparedTranscriptReport | "cold", TranscriptAppendRefusal>;
   };
   append: {
     input: Extract<SelectedTranscriptReport, { kind: "custom" }>;

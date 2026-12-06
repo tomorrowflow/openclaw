@@ -1,3 +1,4 @@
+import { DEFAULT_PROVIDER } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
@@ -31,8 +32,8 @@ export function createWorkboardTargetModelCheck(runtime: {
       cfg,
       catalog: [],
       raw: model,
-      defaultProvider: defaultModel.provider,
-      defaultModel: defaultModel.model,
+      defaultProvider: defaultModel?.provider ?? DEFAULT_PROVIDER,
+      defaultModel,
       agentId: resolvedAgentId,
     });
     return "error" in allowed ? allowed.error : undefined;

@@ -34,6 +34,7 @@ export async function inspectGatewayRestart(params: {
   /** Diagnostic-only; protocol reachability never establishes process ownership. */
   allowUnattributedDiagnosticProbe?: boolean;
   probeContext?: GatewayRestartProbeContext;
+  loadProbeContext?: () => Promise<GatewayRestartProbeContext>;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   probeHosts?: readonly string[];
   signal?: AbortSignal;
@@ -43,7 +44,6 @@ export async function inspectGatewayRestart(params: {
   probeTimeoutMs?: number;
   deadline?: GatewayRestartDeadline;
   phase?: string;
-  stateCustodyTransferred?: boolean;
 }): Promise<GatewayRestartSnapshot> {
   const signal = params.deadline?.signal ?? params.signal;
   signal?.throwIfAborted();
@@ -83,12 +83,13 @@ export async function inspectGatewayRestart(params: {
     params.requireOwnedListener === true ||
     params.requireChannelHealth === false;
   let reachability: GatewayReachability | null = null;
-  const loadReachability = () =>
-    read("gateway-health", () =>
+  const loadReachability = async () => {
+    const context = params.probeContext ?? (await params.loadProbeContext?.());
+    return read("gateway-health", () =>
       confirmGatewayReachable({
         assertCurrent: params.assertCurrent,
         port: params.port,
-        ...params.probeContext,
+        ...context,
         ...(params.configuredProbe ? { configuredProbe: params.configuredProbe } : {}),
         env,
         allowHttpVerification: Boolean(expectedVersion) && params.requireChannelHealth === false,
@@ -96,15 +97,13 @@ export async function inspectGatewayRestart(params: {
         ...(signal ? { signal } : {}),
       }),
     );
+  };
   let runtime: GatewayServiceRuntime;
   try {
     runtime = await read("service-runtime", () =>
-      params.timeoutMs === undefined && !params.deadline && !params.stateCustodyTransferred
+      params.timeoutMs === undefined && !params.deadline
         ? params.service.readRuntime(env)
-        : params.service.readRuntime(env, {
-            timeoutMs: remainingTimeoutMs(),
-            ...(params.stateCustodyTransferred ? { stateCustodyTransferred: true } : {}),
-          }),
+        : params.service.readRuntime(env, { timeoutMs: remainingTimeoutMs() }),
     );
   } catch (err) {
     if (hasCommandProcessCleanupError(err)) {
@@ -217,7 +216,6 @@ export async function inspectGatewayRestart(params: {
       throw error;
     }
     signal?.throwIfAborted();
-    hasOwner = true;
     startupPhase ??= "waiting for Gateway state ownership";
   }
   // A stale-install refusal can outlive its native service. The profile-bound

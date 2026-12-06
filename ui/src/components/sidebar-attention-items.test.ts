@@ -52,18 +52,6 @@ function inbox(
 }
 
 describe("sidebar attention projection", () => {
-  it("keeps a meaningful blocker visible after a quiet successful check", () => {
-    const job = cronJob("blocked-job", {
-      lastRunStatus: "ok",
-      lastRunAtMs: 20,
-      lastMeaningfulResult: { outcome: "blocked", summary: "Waiting for input", atMs: 10 },
-    });
-    expect(cronItems([job], 20)).toMatchObject([
-      { label: "blocked-job", detail: "Waiting for input", arrivedAtMs: 10, severity: "warning" },
-    ]);
-    expect(cronItems([{ ...job, enabled: false }], 20)).toEqual([]);
-  });
-
   it("does not flag an actively running job as overdue", () => {
     const running = cronJob("running-id", { lastRunStatus: "ok", nextRunAtMs: 1, runningAtMs: 2 });
     const stalled = cronJob("stalled-id", { lastRunStatus: "ok", nextRunAtMs: 2 });
@@ -73,6 +61,25 @@ describe("sidebar attention projection", () => {
     );
 
     expect(overdue?.label).toBe("stalled-id");
+  });
+
+  it("acknowledges an auto-disable until another run fails", () => {
+    const autoDisabled = {
+      reason: "consecutive-failures" as const,
+      atMs: 150,
+      consecutiveErrors: 1,
+    };
+    const alerts = (lastRunStatus: "ok" | "error", lastRunAtMs: number) =>
+      cronItems([
+        { ...cronJob("archive", { lastRunStatus, lastRunAtMs, autoDisabled }), enabled: false },
+      ]);
+
+    const [failed] = alerts("error", 100);
+    const [recovered] = alerts("ok", 200);
+    const [failedAgain] = alerts("error", 300);
+
+    expect([failed, recovered].map((alert) => alert?.dismissal?.failedAtMs)).toEqual([150, 150]);
+    expect(failedAgain?.dismissal?.failedAtMs).toBe(300);
   });
 
   it("labels and links automation alerts, ordered by failure then recency", () => {

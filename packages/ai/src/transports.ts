@@ -9,6 +9,7 @@ export { resolveCompletionTokenReservation } from "./transports/anthropic-transp
 export * from "./transports/deepseek-text-filter.js";
 export * from "./transports/google-thinking-level.js";
 export * from "./transports/json-unsafe-integers.js";
+export { prepareFinalModelRequestJson } from "./transports/model-request-body.js";
 export * from "./transports/model-max-tokens-params.js";
 export * from "./transports/model-transport-debug.js";
 export * from "./transports/model-transport-url.js";
@@ -27,7 +28,23 @@ export * from "./transports/openai-responses-tool-call-id-shape.js";
 export * from "./transports/openai-responses-transport.js";
 export * from "./transports/openai-transport-params.js";
 export * from "./transports/openai-transport-shared.js";
-export * from "./transports/provider-compaction-replay.js";
+export {
+  CompactionReplayRefreshRequiredError,
+  createCompactionReplayWindowFactCollector,
+  isCompactionReplayCheckpoint,
+  preserveCompactionReplayWindow,
+  readOpenAIResponsesItemRecoveryAnchor,
+  replaceCompactionReplayOwnerContent,
+  replaceCompactionReplayWindowFactContent,
+  requiresCompactionReplayRefresh,
+  resolveCompactionReplayContentRewrite,
+  resolveCompactionReplayEligibility,
+  resolveCompactionReplayPressure,
+  resolveCompactionReplayWindow,
+  stripCompactionReplayCheckpoint,
+  stripCompactionReplayCheckpointInPlace,
+  type CompactionReplayWindowFact,
+} from "./transports/provider-compaction-replay.js";
 export * from "./transports/provider-payload-hook.js";
 export * from "./transports/provider-transport-stream.js";
 export * from "./transports/provider-wait.js";

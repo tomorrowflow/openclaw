@@ -1,7 +1,6 @@
 import {
   getPluginToolMeta,
   projectRuntimeToolInputSchema,
-  type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -274,7 +273,7 @@ export function assertCodexDynamicToolInputMatchesSchema(params: {
  * External MCP tools skip that validation and keep receiving their arguments unchanged.
  */
 export function omitUndeclaredTimeoutArguments(
-  entry: Pick<ProjectedCodexDynamicTool<AnyAgentTool>, "tool" | "inputSchema">,
+  entry: Pick<ProjectedCodexDynamicTool<CodexToolDescriptor>, "tool" | "inputSchema">,
   value: JsonValue | undefined,
 ): JsonValue | undefined {
   const { additionalProperties, properties } = entry.inputSchema;

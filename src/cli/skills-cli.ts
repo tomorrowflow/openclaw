@@ -10,10 +10,10 @@ import {
   type ClawHubSkillVerificationResponse,
 } from "../infra/clawhub-skills.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { resolveSkillStatusEntry, type SkillStatusReport } from "../skills/discovery/status.js";
+import { resolveSkillStatusEntry } from "../skills/discovery/skill-index.js";
+import type { SkillStatusReport } from "../skills/discovery/status.types.js";
 import {
   installSkillFromClawHub,
   readTrackedClawHubSkillSlugs,
@@ -101,13 +101,7 @@ async function loadSkillsStatusReport(
     });
   const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
   if (!(await isImplicitLocalGatewayTarget({ config }))) {
-    if (agentId === undefined) {
-      return requestStatus();
-    }
-    const explicit = normalizeAgentIdStrict(agentId);
-    if (explicit.ok) {
-      return requestStatus(explicit.value);
-    }
+    return requestStatus(normalizeExplicitAgentId(agentId));
   }
   const resolved = await resolveSkillsWorkspace({ config, agentId });
   try {
@@ -403,7 +397,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             config: target.config,
             signal: getAsyncWorkSignal(),
           });
-          if (results.some((result) => result.ok && result.changed)) {
+          if (results.some((result) => result.ok)) {
             await refreshLocalGatewaySkills(target);
           }
           let failed = false;
@@ -423,7 +417,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
               );
               continue;
             }
-            defaultRuntime.log(`${result.slug} already at ${result.version}`);
+            defaultRuntime.log(`Reinstalled ${result.slug}@${result.version}`);
           }
           if (failed) {
             defaultRuntime.exit(1);

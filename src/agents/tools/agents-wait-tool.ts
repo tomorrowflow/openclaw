@@ -23,10 +23,7 @@ import { resolveSwarmConfig } from "../subagents/swarm/swarm-config.js";
 import { describeAgentsWaitTool } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
-import {
-  captureGatewayToolCallerAssertion,
-  getGatewayToolCallerIdentity,
-} from "./gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const MAX_WAIT_IDS = 1_000;
 
@@ -53,6 +50,7 @@ const CollectorCompletionSchema = Type.Object(
     status: Type.Union([
       Type.Literal("done"),
       Type.Literal("failed"),
+      Type.Literal("interrupted"),
       Type.Literal("killed"),
       Type.Literal("timeout"),
     ]),
@@ -351,7 +349,6 @@ async function waitForCollector(params: CollectorWaitParams) {
 
 async function waitForCollectorState(params: CollectorWaitParams) {
   const watchdogAttempt = getGatewayToolCallerIdentity()?.watchdogAttempt;
-  const assertCurrent = captureGatewayToolCallerAssertion();
   const deadline =
     params.timeoutMs === undefined ? undefined : performance.now() + params.timeoutMs;
   let changed: boolean;
@@ -424,7 +421,6 @@ async function waitForCollectorState(params: CollectorWaitParams) {
               return false;
             }
             params.assertCurrent?.();
-            assertCurrent?.();
             return true;
           },
         });
@@ -530,11 +526,12 @@ async function collectNativeSubagentResults(
     abortError: () => createAbortError("agents_wait aborted."),
   });
   // Every harness runs tools under its admitted run, so collection settles that run's receipts.
+  // A completed entry is terminal for every status; the parent now holds the result to handle.
   const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
   if (run) {
     retireAcceptedSessionSpawnCollectionForRun(
       run,
-      result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
+      result.completed.map((entry) => entry.runId),
     );
   }
   const noAuthorizedTargets =

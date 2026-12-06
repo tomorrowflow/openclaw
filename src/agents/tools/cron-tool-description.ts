@@ -6,27 +6,18 @@ export function buildCronToolDescription(params: {
   selfRemoveOnly?: boolean;
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
-  managementOnly?: boolean;
   allowCommandJobs?: boolean;
 }): string {
   if (params.selfRemoveOnly) {
-    return params.managementOnly
-      ? "Inspect or remove only the current automation. Actions: list [includeDisabled] (enabled only by default), get jobId (saved state), remove jobId. Use the current job ID; other jobs and management actions are unavailable."
-      : buildCronSelfDescription({
-          activeRun: params.activeRun === true,
-          nextCheckEnabled: params.nextCheckEnabled === true,
-        });
+    return buildCronSelfDescription({
+      activeRun: params.activeRun === true,
+      nextCheckEnabled: params.nextCheckEnabled === true,
+    });
   }
   const commandPolicySuffix =
     params.allowCommandJobs === false
       ? "\nGateway policy forbids creating, editing, enabling or running command jobs and on-exit command watchers. Use direct Gateway administration for those operations."
       : "";
-  if (params.managementOnly) {
-    return (
-      'Manage any existing automation on this Gateway with the admitted automation management authority. Actions: list [includeDisabled,limit,offset] (enabled-only compact summaries by default; follow nextOffset); get jobId (full saved state, including streamStatus for a known watcher); update jobId job (partial patch, null clears); run jobId (runMode:"force" runs now; waits up to timeoutMs, default 60s; unfinished runs return runId); remove jobId (operator removal requests cancellation of an active run; the result reports activeRunCancellationRequested:true); bind jobId (links an automation that names this conversation only by key to its current incarnation). To stop a saved watcher, use update with job:{enabled:false}, or open it on the Automations page and turn off its Active switch. This pauses the watcher without deleting its saved record. The enabled flag alone does not prove source termination; use get jobId to inspect state.streamStatus. Creator attribution and scheduled execution policy stay intact. Use the Automations page for other actions.' +
-      commandPolicySuffix
-    );
-  }
   const scopeDescription = params.callerScoped
     ? "Gateway policy restricts every model turn to caller-visible automations, including administrator-started conversations. Lists and counts reflect only this scope"
     : "Authenticated configured channel owners and Control UI administrators can manage any Gateway automation. Other turns see caller-visible jobs and scoped counts only";
@@ -38,7 +29,7 @@ export function buildCronToolDescription(params: {
     : "";
   const watcherSetup = params.triggersEnabled
     ? `
-WATCH OUTPUT: for continuous log monitoring and future alerts, add one saved stream directly. Example (replace the path with the requested log):
+WATCH OUTPUT: for continuous log monitoring and future alerts, plan and add one saved stream. Example (replace the path with the requested log):
 {action:"add",job:{name:"Application errors",schedule:{kind:"stream",command:["tail","-n","0","-F","<log path>"],mode:"match",match:"ERROR"},sessionTarget:"current",payload:{kind:"agentTurn",message:"Report the matching application errors."}}}
 Use built-in match mode for a simple condition; no custom trigger script or separate background exec watcher is needed. Inspect finitely if needed before proposing it.
 
@@ -60,13 +51,13 @@ STREAM CONSENT: creation, source changes and reactivation require current creato
     : "";
   return `Schedule saved reminders, recurring work, cross-session follow-ups${params.triggersEnabled ? ", event watchers" : ""}. A one-time wait inside this conversation (CI, a deploy, a short delay) is not an automation: run one background exec that exits when the condition holds. When its running result says the exit wakes this conversation, end the turn; otherwise collect it with process poll. Never model-poll.
 
-ACTIONS: status | list (enabled-only summaries by default; includeDisabled:true includes paused records; follow nextOffset) | get jobId (full details) | add job | update jobId job (partial; null clears) | remove jobId (operator removal requests active-run cancellation) | run jobId (runMode:"force"=now; waits up to timeoutMs, default 60s; unfinished runs return runId) | runs jobId [runId,limit,offset] (recorded outcomes and delivery receipts) | wake text (caller-owned session; mode defaults to next-heartbeat) | bind jobId (owner turn in the automation's parent conversation; links a key-only automation to this conversation). Check unfinished runs later with runs, never a scheduled verification job. wake has no delay; for a later resume use an at job below.
+ACTIONS: status | list (enabled-only summaries by default; includeDisabled:true includes paused records; follow nextOffset) | get jobId (full details) | plan names | add job (position if multiple) | update jobId job (partial; null clears) | remove jobId (operator removal requests active-run cancellation) | run jobId (runMode:"force"=now; waits up to timeoutMs, default 60s; unfinished runs return runId) | runs jobId [runId,limit,offset] (recorded outcomes and delivery receipts) | wake text (caller-owned session; mode defaults to next-heartbeat) | bind jobId (owner turn in the automation's parent conversation; links a key-only automation to this conversation). Check unfinished runs later with runs, never a scheduled verification job. wake has no delay; for a later resume use an at job below.
 
 To pause a saved watcher without deleting its record, update job:{enabled:false}, or turn off its Active switch on the Automations page. The enabled flag and list absence do not prove source termination; use get jobId to inspect state.streamStatus.
 
 SCOPE: ${scopeDescription}: an empty list or failed list/get/update/remove (including not-found) does not establish global absence, even for IDs from your history. Never recreate or replace a known automation for update/remove/reconciliation based on these results; report the visibility limit and ${adminRecovery}. New requested automations may still be created.
 
-ADD: job requires name+schedule+payload.
+ADD: First call {action:"plan",names:["Morning brief"]} (or ALL requested names in order). Then call {action:"add",job:{...}} for one, or set position:1, position:2, etc. for several. The plan needs no internal IDs from the user. Planning alone does not schedule anything. Each job requires name+schedule+payload.
 ${watcherSetup}
 
 SCHEDULE:

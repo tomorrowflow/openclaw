@@ -94,8 +94,6 @@ export type OpenClawStateReadLocation = {
 export type OpenClawStateReadAuthority = {
   signal: AbortSignal;
   assertCurrent(this: void): void;
-  /** Retry only unentered acquisition, sharing this read's bounded admission budget. */
-  acquire<T>(this: void, operation: () => T): T | Promise<T>;
 };
 
 export type OpenClawStateReadCommand =
@@ -238,6 +236,7 @@ export type OpenClawStateReadCommand =
       type: "sessionRows.sharedFacts";
       entries: readonly {
         acp?: AcpSessionReadInput;
+        worktreeId?: string;
         repositoryWorkspace?: RepositoryWorkspaceOwner & { workspaceId: string };
       }[];
     }
@@ -266,6 +265,7 @@ export type OpenClawStateReadRequest = {
 type ReadResult<Reply> = Reply extends { ok: true } ? Omit<Reply, "ok" | "sourceAdmitted"> : Reply;
 
 export type OpenClawStateReadResult =
+  | ReturnType<typeof import("../infra/update-run-status-snapshot.js").readUpdateRunStatusSnapshot>
   | ReadResult<
       ReturnType<
         Awaited<

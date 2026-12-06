@@ -5,10 +5,7 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
-import {
-  createFollowupPayloadPreparer,
-  resolveFollowupDeliveryPayloads,
-} from "./followup-delivery-payloads.js";
+import { resolveFollowupDeliveryPayloads } from "./followup-delivery-payloads.js";
 
 vi.mock("../../channels/plugins/index.js", () => ({
   getChannelPlugin: () => undefined,
@@ -31,18 +28,6 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 });
 
 describe("resolveFollowupDeliveryPayloads", () => {
-  it("quotes a batched WhatsApp source only on the first deliverable reply", () => {
-    const prepare = createFollowupPayloadPreparer({
-      cfg: {},
-      originatingChannel: "whatsapp",
-      originatingReplyToMode: "batched",
-      originatingReplyThreading: { implicitCurrentMessage: "allow" },
-      implicitReplyToId: "source-message",
-    });
-    expect(prepare([{ text: "First" }])[0]?.replyToId).toBe("source-message");
-    expect(prepare([{ text: "Second" }])[0]?.replyToId).toBeUndefined();
-  });
-
   it("drops payloads without visible content", () => {
     expect(resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
   });

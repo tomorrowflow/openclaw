@@ -32,7 +32,7 @@ import {
   prepareProjectedSessionSharing,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
-import { handleChatSend } from "./chat-send-handler.js";
+import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { respondError } from "./response.js";
 import {
@@ -184,7 +184,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
   "session.suggestions.list": defineValidatedGatewayHandler(
     "session.suggestions.list",
     validateSessionSuggestionsListParams,
-    async ({ params, respond, client, context, signal, hasCurrentClientAuthority }) => {
+    async ({ params, respond, client, context, signal }) => {
       const cfg = context.getRuntimeConfig();
       const requested = resolveRequestedSessionAgentId(cfg, params.sessionKey, params.agentId);
       if (!requested.ok) {
@@ -202,11 +202,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         },
         () => {
           signal?.throwIfAborted();
-          if (
-            client?.invalidated ||
-            client?.connectionSignal?.aborted ||
-            hasCurrentClientAuthority?.() === false
-          ) {
+          if (client?.connectionSignal?.aborted) {
             throw new SessionMutationFactsUnavailableError();
           }
         },
@@ -218,14 +214,12 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
       }
       let selected: ReturnType<typeof readCollaborationTarget> = null;
       const readCurrent = () => {
-        if (
-          signal?.aborted ||
-          client?.invalidated ||
-          client?.connectionSignal?.aborted ||
-          hasCurrentClientAuthority?.() === false ||
-          gatewayClientSessionCreator(client)?.id !== identity?.id
-        ) {
-          respondError(respond, ErrorCodes.FORBIDDEN, "suggestion reader authority changed");
+        if (signal?.aborted || client?.connectionSignal?.aborted) {
+          respondError(
+            respond,
+            ErrorCodes.FORBIDDEN,
+            "suggestion read was stopped; retry the request",
+          );
           return null;
         }
         const target = readCollaborationTarget(projection, query, actorFacts);
@@ -407,21 +401,15 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             const captureResponse: RespondFn = (...args) => {
               response = args;
             };
-            // The synthetic dispatch retains its admission behavior; only the sender
-            // attributed to the resulting transcript turn changes.
-            const approver = gatewayClientSessionCreator(client);
+            // The approver sends the turn through ordinary chat entry; the author is display credit.
             const chatClient: GatewayClient = {
               ...client,
               internal: {
                 ...client.internal,
-                syntheticClient: true,
-                senderAttribution: approver
-                  ? {
-                      id: approver.id,
-                      identity: { type: "profile", id: approver.id },
-                      ...(approver.label ? { name: approver.label } : {}),
-                    }
-                  : undefined,
+                suggestedBy: {
+                  id: suggestion.authorId,
+                  ...(suggestion.authorLabel ? { name: suggestion.authorLabel } : {}),
+                },
               },
             };
             const assertRequestCurrent = () => {
@@ -473,6 +461,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 authorization.authorization,
                 assertAdmittedCurrent,
                 assertRequestCurrent,
+                assertAdmittedCurrent,
               );
               if (chatAuthorization) {
                 chatAuthorization = retainForwardedSessionMutationAuthorization(
@@ -505,7 +494,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               };
             }
             try {
-              await handleChatSend({
+              await handleDirectExternalChatSend({
                 req: { ...req, method: "chat.send", params: chatParams },
                 params: chatParams,
                 client: chatClient,

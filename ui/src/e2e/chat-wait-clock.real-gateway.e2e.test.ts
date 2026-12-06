@@ -234,7 +234,7 @@ suite.define(() => {
           await expect.poll(() => provider.requests.length).toBeGreaterThan(0);
           await provider.waitForChild(signal);
           await expect.poll(async () => (await rows()).parent.endedAt ?? 0).toBeGreaterThan(0);
-          await waiting.getByText("Wait for subagents", { exact: true }).waitFor();
+          await waiting.getByText("Waiting for subagents", { exact: true }).waitFor();
           expect(await waiting.count()).toBe(1);
           expect(await clocks(parent)).toEqual([]);
           expect(
@@ -353,7 +353,7 @@ suite.define(() => {
           const persistedResume = await resumedContinuation(parent);
           expect(persistedResume).toBe(completedResume);
           await waiting.waitFor({ state: "hidden" });
-          expect(provider.parentRequests()).toBe(6);
+          expect(provider.parentRequests()).toBe(5);
           await provider.check();
           proof.completed = {
             parent: lifecycle(completed.parent),

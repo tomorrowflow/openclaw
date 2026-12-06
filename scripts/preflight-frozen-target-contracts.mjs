@@ -20,7 +20,6 @@ const toolingClosure = [
   "scripts/lib/canonical-json.mjs",
   "scripts/lib/docker-e2e-plan.mts",
   "scripts/lib/docker-e2e-scenarios.mts",
-  "scripts/e2e/lib/upgrade-survivor/installed-recovery-cases.mjs",
   "scripts/lib/official-external-channel-catalog.json",
   "scripts/lib/official-external-provider-catalog.json",
   "scripts/lib/record-shared.mjs",
@@ -1017,8 +1016,7 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
       );
     }
     if (consumer === "update-channel-switch") {
-      // Older installers do not have a resident ownership report.
-      sources.selected.readText("src/cli/update-cli/update-command-admission-report.ts");
+      required(sources.selected, "src/cli/update-cli/update-command-admission-report.ts");
       required(sources.selected, "src/cli/update-cli/update-command-git.ts");
       required(sources.selected, "src/cli/update-cli/update-command-target.ts");
       required(sources.selected, "src/infra/update-global.ts");

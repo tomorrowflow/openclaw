@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeHttpServer, listenLoopback } from "../test/helpers/gateway-integration-fixtures.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../test/helpers/tls-fixture.js";
 import { createConfigIO } from "./config/config.js";
+import type { OpenClawConfig } from "./config/types.openclaw.js";
 import { probeDockerGatewayHealth } from "./docker-healthcheck.js";
 import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
 import { withTestDir } from "./test-helpers/temp-dir.js";
@@ -92,6 +93,8 @@ describe("Docker healthcheck", () => {
 
   it("recognizes a live TLS Gateway using only its public certificate", async () => {
     vi.unstubAllGlobals();
+    vi.stubEnv("NO_PROXY", "127.0.0.1");
+    vi.stubEnv("no_proxy", "127.0.0.1");
     await withTestDir({ prefix: "docker-healthcheck-tls-" }, async (dir) => {
       const certPath = path.join(dir, "gateway.pem");
       await writeFile(certPath, TEST_TLS_CERT_PEM);
@@ -103,11 +106,13 @@ describe("Docker healthcheck", () => {
       );
       try {
         vi.stubEnv("OPENCLAW_GATEWAY_PORT", new URL(await listenLoopback(server)).port);
-        const defaultImpl = vi.mocked(createConfigIO).getMockImplementation()!;
+        const createDefaultIO = vi.mocked(createConfigIO).getMockImplementation()!;
         await vi.mocked(createConfigIO).withImplementation(
           (...args) => ({
-            ...defaultImpl(...args),
-            loadConfigAsync: async () => ({ gateway: { tls: { enabled: true, certPath } } }),
+            ...createDefaultIO(...args),
+            loadConfigAsync: async (): Promise<OpenClawConfig> => ({
+              gateway: { tls: { enabled: true, certPath } },
+            }),
           }),
           async () => {
             await expect(probeDockerGatewayHealth()).resolves.toBe(true);

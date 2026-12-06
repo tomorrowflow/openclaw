@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { MessageInjectionClosedError } from "../../../auto-reply/reply/message-injection-authority.js";
+import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   getAgentRunContext,
@@ -7,7 +8,7 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import type { MessagePresentation } from "../../../interactive/payload.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { closeDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -28,7 +29,7 @@ import {
   isAgentRunRestartAbortReason,
 } from "../../run-termination.js";
 import { log } from "../logger.js";
-import { readPreparedProviderRequest } from "../provider-prompt-state.js";
+import { readSessionForkContext } from "../provider-prompt-state.js";
 import {
   getEmbeddedRunAttachment,
   isCurrentEmbeddedRunAttachment,
@@ -57,7 +58,6 @@ import type {
 import { createSubscribedToolSearchExecutor } from "./attempt-tool-search-executor.js";
 import {
   createEmbeddedAttemptDeferredLifecycleOwner,
-  publishEmbeddedAttemptDeferredLifecycleOwner,
   type EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
 import {
@@ -85,23 +85,25 @@ function prepareStream(
   let beforeAgentFinalizeRevisionReason: string | undefined;
   let beforeAgentFinalizeRevisionEntryId: string | undefined;
   let finalPresentationCandidate:
-    | { assistant: AssistantMessage; presentation: MessagePresentation }
+    | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
     | undefined;
   let activeQueueAdmissions = 0;
   const isSteeringAdmissionOpen = () => {
-    const { aborted, yieldDetected } = input.getRunState();
-    const { signal } = input.runAbortController;
-    return admission.accepting && !aborted && !yieldDetected && !signal.aborted;
+    const state = input.getRunState();
+    return (
+      admission.accepting &&
+      !state.aborted &&
+      !state.yieldDetected &&
+      !input.runAbortController.signal.aborted
+    );
   };
-  const canRevise = attempt.operation !== "settled-tool-finalization";
-  const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
-  const settlingChildren =
-    attempt.inputProvenance?.kind === "inter_session" &&
-    attempt.inputProvenance.sourceTool === "subagent_settle";
+  const shouldRunBeforeAgentFinalize =
+    attempt.operation !== "settled-tool-finalization" &&
+    hookRunner?.hasHooks("before_agent_finalize");
   const completionCheck =
-    canRevise &&
-    (settlingChildren ||
-      (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
+    attempt.operation !== "settled-tool-finalization" &&
+    !attempt.silentExpected &&
+    resolveReplyExpectation(attempt) !== "optional"
       ? attempt.completionCheck
       : undefined;
   const onBeforeTerminalDelivery: Parameters<
@@ -121,7 +123,8 @@ function prepareStream(
           ) {
             return;
           }
-          const lastAssistant = event.lastAssistant as AssistantMessage | undefined;
+          const lastAssistant =
+            event.lastAssistant?.role === "assistant" ? event.lastAssistant : undefined;
           const lastAssistantMessage =
             normalizeOptionalString(resolveFinalAssistantVisibleText(lastAssistant)) ??
             normalizeOptionalString(resolveFinalAssistantRawText(lastAssistant)) ??
@@ -269,13 +272,8 @@ function prepareStream(
               }
             }
             const currentState = input.getRunState();
-            const userToolWork =
-              (attempt.currentInboundEventKind === "user_request" ||
-                attempt.inputProvenance?.kind === "external_user") &&
-              event.messages.some((message) => message.role === "toolResult");
             if (
-              !completionCheck ||
-              (!completionCheck.unfinishedPlan && !settlingChildren && !userToolWork) ||
+              !completionCheck?.unfinishedPlan ||
               completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
@@ -301,8 +299,7 @@ function prepareStream(
               {
                 customType: "openclaw.plan-completion-check",
                 display: false,
-                content:
-                  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+                content: `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
               },
               { deliverAs: "followUp" },
             );
@@ -632,16 +629,8 @@ function prepareStream(
     messageInjection,
     messageInjectionV2: messageInjection,
     isStreaming: () => activeSession.isStreaming,
-    readSessionForkContext: () => {
-      if (!isCurrentRegistration()) {
-        return undefined;
-      }
-      return {
-        model: attempt.model,
-        promptCacheKey: attempt.promptCacheKey,
-        preparedRequest: readPreparedProviderRequest(attempt.runId),
-      };
-    },
+    readSessionForkContext: () =>
+      isCurrentRegistration() ? readSessionForkContext(attempt) : undefined,
     isAborted: () => input.getRunState().aborted,
     isStopped: () => !isSteeringAdmissionOpen(),
     isCompacting: () => subscription.isCompacting(),
@@ -698,10 +687,21 @@ function prepareStream(
         validateAgentRunDelegatedAuthority(registration.delegatedAuthority) &&
         isCurrentRegistration(),
       trajectoryRecorder: input.trajectoryRecorder ?? null,
-      unsubscribe,
-      clearActiveRun,
+      clearActiveRun: () => {
+        try {
+          unsubscribe();
+        } finally {
+          clearActiveRun();
+        }
+      },
     });
-    publishEmbeddedAttemptDeferredLifecycleOwner(attempt, deferredLifecycleOwner);
+    try {
+      attempt.onDeferredLifecycleOwner(deferredLifecycleOwner);
+    } catch (error) {
+      // Release ownership synchronously; the cleanup scope tracks the diagnostic flush.
+      void deferredLifecycleOwner.discard();
+      throw error;
+    }
   }
 
   return {
@@ -712,7 +712,7 @@ function prepareStream(
     toolSearchCatalogExecutor,
     getBeforeAgentFinalizeRevisionReason: () => beforeAgentFinalizeRevisionReason,
     getBeforeAgentFinalizeRevisionEntryId: () => beforeAgentFinalizeRevisionEntryId,
-    getFinalPresentation: (assistant: AssistantMessage | undefined) =>
+    getFinalPresentation: (assistant: AssistantHistoryMessage | undefined) =>
       assistant && finalPresentationCandidate?.assistant === assistant
         ? finalPresentationCandidate.presentation
         : undefined,

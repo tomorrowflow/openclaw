@@ -26,15 +26,7 @@ export function parseVcard(vcard?: string) {
     if (!baseKey || !ALLOWED_VCARD_KEYS.has(baseKey)) {
       continue;
     }
-    // Consume escape pairs before interpreting bare semicolons as N component separators.
-    const value = rawValue
-      .replace(/\\[\\,;nN]|;/g, (token) => {
-        if (token === ";") {
-          return baseKey === "N" ? " " : token;
-        }
-        return token === "\\n" || token === "\\N" ? " " : token.slice(1);
-      })
-      .trim();
+    const value = rawValue.replace(/\\n/gi, " ").replace(/\\,/g, ",").replace(/\\;/g, ";").trim();
     if (!value) {
       continue;
     }
@@ -79,5 +71,5 @@ function normalizeVcardKey(key: string): string | undefined {
 }
 
 function normalizeVcardName(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
+  return value.replace(/;/g, " ").replace(/\s+/g, " ").trim();
 }

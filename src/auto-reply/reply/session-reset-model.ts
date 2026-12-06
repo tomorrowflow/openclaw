@@ -37,7 +37,7 @@ export async function applyResetModelOverride(params: {
   sessionKey?: string;
   storePath?: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   modelCatalog?: ModelCatalogEntry[];
 }): Promise<void> {
@@ -51,10 +51,6 @@ export async function applyResetModelOverride(params: {
   const leading = /^(\S+)(?:\s+(\S+))?/.exec(rawBody);
   const [, first, second] = leading ?? [];
   if (!first) {
-    return;
-  }
-  const defaultHint = /^default$/i.test(first);
-  if (defaultHint && !params.defaultModel) {
     return;
   }
 
@@ -73,7 +69,9 @@ export async function applyResetModelOverride(params: {
     cfg: params.cfg,
     catalog,
     defaultProvider: params.defaultProvider,
-    defaultModel: { provider: params.defaultProvider, model: params.defaultModel },
+    defaultModel: params.defaultModel
+      ? { provider: params.defaultProvider, model: params.defaultModel }
+      : undefined,
     agentId: params.agentId,
   });
   const allowedModelKeys = modelPolicy.allowedKeys;
@@ -123,7 +121,7 @@ export async function applyResetModelOverride(params: {
 
   // `/new default` mirrors `/model default`: clear a pinned session model so
   // the fresh session resolves the configured default.
-  if (defaultHint) {
+  if (/^default$/i.test(first) && params.defaultModel) {
     selection = {
       provider: params.defaultProvider,
       model: params.defaultModel,

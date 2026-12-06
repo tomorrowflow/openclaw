@@ -9,16 +9,15 @@ type SdkEntrypoint = Parameters<typeof resolveRuntimeWorkerUrl>[0];
 
 /** Discover once while keeping each consumer's writable host independent. */
 export function prepareCompiledSdkHost(
-  entrypoints: readonly SdkEntrypoint[],
+  entrypoints: readonly [SdkEntrypoint, ...SdkEntrypoint[]],
   options: { mode?: "copy" | "link" } = {},
 ) {
   const artifacts = entrypoints.map((entry) => fileURLToPath(resolveRuntimeWorkerUrl(entry)));
   // Standalone and watch-mode Vitest deliberately retain source declarations.
-  const dists = artifacts.map(resolveRuntimeProcessDistRoot);
-  if (dists.some((dist) => !dist)) {
+  if (artifacts.some((file) => path.extname(file) !== ".js")) {
     return () => undefined;
   }
-  const [sourceDist, ...otherDists] = dists;
+  const [sourceDist, ...otherDists] = artifacts.map(resolveRuntimeProcessDistRoot);
   if (!sourceDist || otherDists.some((dist) => dist !== sourceDist)) {
     throw new Error("Compiled SDK entrypoints must share one invocation's dist directory");
   }

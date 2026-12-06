@@ -38,7 +38,6 @@ import {
   isStructuredInputRecord,
   snapshotStructuredInput,
 } from "../agents/harness/structured-input.js";
-import type { SandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { expandToolGroups } from "../agents/tool-policy-shared.js";
 import {
@@ -50,8 +49,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage as formatError } from "../infra/errors.js";
 import { resolveExecModePolicy } from "../infra/exec-approvals-core.js";
 import { maxAsk, minSecurity } from "../infra/exec-approvals-policy.js";
-import type { ImageContent } from "../llm/types.js";
-import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import {
   canInjectReplyMessageTarget,
@@ -168,6 +165,7 @@ export type {
 export {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessPreflightError,
+  AgentHarnessRuntimeUpdateRequiredError,
   AgentHarnessSessionCleanupError,
   AgentHarnessSessionSupersededError,
 } from "../agents/harness/errors.js";
@@ -369,6 +367,7 @@ export {
 export { buildHarnessVisibleReplyGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 export { buildCredentialSafetyPrompt } from "../agents/credential-safety-prompt.js";
 export { buildAgentHarnessBasePrompt } from "../agents/system-prompt-harness-base.js";
+export { compactCatalogForSkillRead } from "../agents/system-prompt-skills.js";
 export { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 export { normalizeQuestionTimeoutSeconds } from "../agents/tools/ask-user-tool-normalization.js";
 export { resolveAttemptFsWorkspaceOnly } from "../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -481,51 +480,7 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
-/** Detect prompt image references and load them through the same limits used by embedded runs. */
-export async function detectAndLoadAgentHarnessPromptImages(params: {
-  prompt: string;
-  userTurnTranscriptRecorder?: EmbeddedAgentQueueMessageOptions["userTurnTranscriptRecorder"];
-  workspaceDir: string;
-  agentWorkspaceDir?: string;
-  model: { input?: string[] };
-  existingImages?: ImageContent[];
-  imageOrder?: PromptImageOrderEntry[];
-  media?: import("../media/media-facts.js").MediaFact[];
-  config?: import("../config/types.openclaw.js").OpenClawConfig;
-  workspaceOnly?: boolean;
-  localRoots?: readonly string[];
-  sandbox?: { root: string; bridge: SandboxFsBridge };
-}): Promise<{
-  images: ImageContent[];
-  imageFactIndexes: Array<number | null>;
-  detectedRefs: Array<{ raw: string; resolved: string; type: "path" | "media-uri" }>;
-  loadedCount: number;
-  skippedCount: number;
-  failedMediaCount: number;
-}> {
-  const [{ resolveImageSanitizationLimits }, { detectAndLoadPromptImages }, { MAX_IMAGE_BYTES }] =
-    await Promise.all([
-      import("../agents/image-sanitization.js"),
-      import("../agents/embedded-agent-runner/run/images.js"),
-      import("@openclaw/media-core/constants"),
-    ]);
-
-  return detectAndLoadPromptImages({
-    prompt: params.prompt,
-    workspaceDir: params.workspaceDir,
-    agentWorkspaceDir: params.agentWorkspaceDir,
-    model: params.model,
-    existingImages: params.existingImages,
-    imageOrder: params.imageOrder,
-    media: params.media,
-    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-    maxBytes: MAX_IMAGE_BYTES,
-    maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
-    workspaceOnly: params.workspaceOnly,
-    localRoots: params.localRoots,
-    sandbox: params.sandbox,
-  });
-}
+export { detectAndLoadAgentHarnessPromptImages } from "./agent-harness-prompt-images.js";
 
 /** Load static MCP metadata without connecting transports or discovering tools. */
 export async function loadAgentHarnessMcpConfig(

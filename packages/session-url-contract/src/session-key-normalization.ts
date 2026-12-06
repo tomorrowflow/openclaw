@@ -33,17 +33,12 @@ function casePreservingPeerSpan(
   return undefined;
 }
 
-function matrixEventThreadIdStart(raw: string): number {
-  const id = raw.toLowerCase().includes(":thread:$") ? matrixDmThreadEventId(raw) : undefined;
-  return id ? raw.length - id.length : -1;
-}
-
 export function requiresFoldedSessionKeyAliasProof(sessionKey: string | undefined | null): boolean {
   const raw = normalizeOptionalString(sessionKey);
   if (!raw) {
     return false;
   }
-  if (matrixEventThreadIdStart(raw) >= 0) {
+  if (matrixDmThreadEventId(raw)) {
     return true;
   }
   const parts = raw.split(":");
@@ -100,11 +95,6 @@ function writeNormalizedSessionKeyCache(raw: string, normalized: string): void {
 // Collect spans before folding so a Signal-shaped substring cannot lowercase a Matrix tail.
 function collectCasePreservedSpans(raw: string): PreservedSpan[] {
   const spans: PreservedSpan[] = [];
-  // Matrix DMs can thread the shared main session, with no Matrix channel prefix.
-  const eventStart = matrixEventThreadIdStart(raw);
-  if (eventStart >= 0) {
-    spans.push({ start: eventStart, end: raw.length, trim: false });
-  }
   // matchAll clones the global matcher, so separate keys never share a cursor.
   for (const match of raw.matchAll(SIGNAL_GROUP_ID_PATTERN)) {
     const matched = match[0];
@@ -147,9 +137,15 @@ export function normalizeSessionKeyPreservingOpaquePeerIds(
     return cached;
   }
   const folded = raw.toLowerCase();
+  if (folded.includes(":thread:$")) {
+    const eventId = matrixDmThreadEventId(raw);
+    if (eventId) {
+      return raw.slice(0, -eventId.length).toLowerCase() + eventId;
+    }
+  }
   // Ordinary inventory keys are cheap to fold and would churn the bounded
   // opaque-key cache, repeatedly scanning deleted Map entries during eviction.
-  if (!folded.includes("signal:") && !folded.includes("matrix:") && !folded.includes(":thread:$")) {
+  if (!folded.includes("signal:") && !folded.includes("matrix:")) {
     return folded;
   }
   const spans = collectCasePreservedSpans(raw)

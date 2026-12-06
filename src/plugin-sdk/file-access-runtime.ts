@@ -25,8 +25,10 @@ export {
 export {
   assertNoSymlinkParents,
   assertNoSymlinkParentsSync,
+  probePathSuffixAliasesSync,
   readFileHandleBounded,
   resolvePathPrefixSync,
+  sameFileIdentity,
   tempFile,
 } from "@openclaw/fs-safe/advanced";
 export { readFileWindowFully } from "@openclaw/fs-safe/advanced";
@@ -35,8 +37,6 @@ export { writeFileWindowFully } from "../infra/file-descriptor.js";
 export { openRootFile } from "../infra/boundary-file-read.js";
 export {
   ensureDurableDirectory,
-  isHardlinkFallbackError,
-  publishFileExclusive,
   sha256File,
   syncDirectory,
   type DirectorySyncOutcome,

@@ -1,8 +1,5 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import {
-  composeSessionSourceAssertion,
-  type SessionSourceAssertion,
-} from "../config/sessions/session-source-authority.js";
+import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { CommandOwnerReference } from "../state/user-channel-authorization-reference.js";
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 
@@ -11,8 +8,8 @@ type CommandOwnerAuthority = Readonly<{
   isCurrent: () => boolean;
   /** Exact native identity accepted by the host ingress, never a delivery projection. */
   channelPrincipal?: Readonly<UserChannelIdentity>;
-  /** Prepared source invoked by the full `isCurrent` check, not a replacement for it. */
-  sourceAssertion?: SessionSourceAssertion;
+  /** Bound from the configured-owner admission, not from linked-admin scope. */
+  configuredChannelOwner?: true;
   recoveryReference?: CommandOwnerReference;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** The requester's own live check for work that outlives this source occurrence. */
@@ -21,8 +18,6 @@ type CommandOwnerAuthority = Readonly<{
 export type CommandOwnerAssertion = SessionSourceAssertion & {
   readonly recoveryReference?: CommandOwnerReference | null;
 };
-
-export class CommandOwnerRevokedError extends Error {}
 
 const capabilities = new WeakMap<object, CommandOwnerAuthority>();
 
@@ -37,9 +32,9 @@ export function bindCommandOwnerAuthority(context: object, authority: CommandOwn
     channelPrincipal:
       authority.channelPrincipal && Object.freeze({ ...authority.channelPrincipal }),
     operatorAuthority,
+    configuredChannelOwner: authority.configuredChannelOwner,
     successor: authority.successor,
     isCurrent: checkCurrent,
-    sourceAssertion: authority.sourceAssertion,
   };
   Object.setPrototypeOf(capability, null);
   Object.freeze(capability);
@@ -69,27 +64,4 @@ export function transferCommandOwnerAuthorityToSuccessor(
   }
   bindCommandOwnerAuthority(context, authority.successor);
   return "transferred";
-}
-
-/** Fence a turn that admitted owner tools against later identity or role revocation. */
-export function captureCommandOwnerAssertion(context: object): CommandOwnerAssertion | undefined {
-  const authority = getCommandOwnerAuthority(context);
-  if (!authority) {
-    return undefined;
-  }
-  const assertCurrent = () => {
-    if (!authority.isCurrent()) {
-      throw new CommandOwnerRevokedError("Channel operator authority changed; send a new request.");
-    }
-  };
-  return Object.assign(assertCurrent, {
-    recoveryReference: authority.recoveryReference ?? null,
-    prepareSessionSourceEffect: composeSessionSourceAssertion(
-      [authority.sourceAssertion],
-      (assertSource) => {
-        assertSource();
-        assertCurrent();
-      },
-    ).prepareSessionSourceEffect,
-  });
 }

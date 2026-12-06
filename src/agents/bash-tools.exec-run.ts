@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { resolveStateDir } from "../config/paths.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
 import {
   loadExecApprovalsReadOnlyAsync,
   maxAsk,
@@ -25,7 +26,6 @@ import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.j
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
-import { captureAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import { markBackgrounded } from "./bash-process-registry.js";
@@ -126,8 +126,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     10,
     MAX_EXEC_YIELD_MS,
   );
-  const backgroundAvailable =
-    defaults?.processToolAvailabilityRef?.value ?? defaults?.allowBackground ?? true;
+  // An owner that has no later turn to collect a handle turns continuation off for good.
+  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
+  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -168,7 +169,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
-      const assertSourceActive = captureAgentToolSourceExecutionGuard(signal);
       assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
         resolveExecSafeBinRuntimePolicy({
@@ -191,7 +191,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           }
           return policy;
         }));
-      assertSourceActive();
+      signal?.throwIfAborted();
       // Capture settings and cancellation per execution; unused reviewers must not load model runtime.
       let autoReviewer: ExecAutoReviewer | undefined = defaults?.autoReviewer;
       if (!autoReviewer) {
@@ -212,9 +212,16 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         return reviewCommand(transcript ? { ...input, transcript } : input);
       };
       let params = requestPreparation.normalizeParams(args);
+      const host = resolveExecHost(params, defaults);
       // A required command remains an owned tool call until its terminal result is collected.
-      // Explicit detached services retain their existing independent process lifetime.
+      // Continuation (yield, approval and timeout guidance) follows this owner: one with no
+      // later turn gets none. An explicit background: true still launches a detached process
+      // on gateway and sandbox that survives that owner's abort, when the process tool can
+      // poll or stop it. host=node stays synchronous.
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
+      const explicitDetachedBackground =
+        params.background === true && host !== "node" && processToolAvailable;
+      const launchesBackground = allowBackground || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -231,7 +238,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = allowBackground
+      const yieldWindow = launchesBackground
         ? params.background === true
           ? 0
           : clampWithDefault(
@@ -273,7 +280,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             .join("\n"),
         );
       }
-      const host = resolveExecHost(params, defaults);
       // Remote system.run has no process session: a service started with background:true
       // would hold the call until the exec timeout (30 min by default) and then be killed.
       // yieldMs stays a warning because ordinary commands still finish synchronously.
@@ -284,11 +290,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       }
       assertDurableExecAvailable(params, host, allowBackground);
       // host=node ignores background and runs synchronously: it keeps ordinary timeouts.
-      const startsService = allowBackground && params.background === true && host !== "node";
+      const startsService = launchesBackground && params.background === true && host !== "node";
       // Hold a service slot through approval and startup; a running session then counts itself.
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || !backgroundAvailable) &&
+        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."
@@ -414,7 +420,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         const resolvedExecEnvState = requestPreparation.getResolvedExecEnvPreparedState(params);
         const storeEnv = await resolveStoreEnv();
         const subagentExecution = await resolveSubagentExecution();
-        assertSourceActive();
+        signal?.throwIfAborted();
         const storeBindings = storeEnv.secretEgressBindings ?? [];
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !params.durable;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
@@ -500,6 +506,20 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             ? preparedRunEnvironment.localIdentityEnv.GH_CONFIG_DIR
             : undefined;
 
+        const subagentSession =
+          notifyOnExit && allowBackground ? await resolveSubagentSession() : false;
+        const timeoutSec =
+          params.timeoutSeconds ??
+          (startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec);
+        const deadlineSource = params.timeoutSeconds === undefined ? "default" : "explicit";
+        captureDiagnosticToolExecutionAwaiting()(() => [
+          {
+            kind: "exec",
+            phase: "preparing",
+            deadlineSource: timeoutSec === null || timeoutSec <= 0 ? "none" : deadlineSource,
+          },
+        ]);
+
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
@@ -545,9 +565,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           );
         }
 
-        const subagentSession =
-          notifyOnExit && allowBackground ? await resolveSubagentSession() : false;
-        assertSourceActive();
+        signal?.throwIfAborted();
         run = await runExecProcess({
           command: params.command,
           execCommand: execCommandOverride,
@@ -559,6 +577,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           githubProfileDir,
           pathPrepend: defaultPathPrepend,
           sandbox,
+          workerMemoryBoundary: defaults?.workerMemoryBoundary,
           containerWorkdir,
           usePty,
           warnings,
@@ -576,9 +595,8 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
-          timeoutSec:
-            params.timeoutSeconds ??
-            (startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec),
+          timeoutSec,
+          deadlineSource,
           processContinuationAvailable: allowBackground,
           startupSignal: signal,
           onUpdate,
@@ -669,7 +687,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       };
 
       try {
-        if (!toolAborted && allowBackground && yieldWindow !== null) {
+        if (!toolAborted && launchesBackground && yieldWindow !== null) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {

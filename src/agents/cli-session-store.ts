@@ -205,7 +205,7 @@ function getResumedCliSessionBinding(
   return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
 }
 
-/** Publish a native compaction checkpoint without replacing the resumed binding. */
+/** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
 export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
@@ -213,22 +213,22 @@ export async function persistCliCompactionCheckpoint(
     assertCommitAllowed?: SessionSourceAssertion;
   },
 ): Promise<void> {
-  const checkpoint = params.binding.resumeCheckpointId;
-  if (!checkpoint) {
-    return;
-  }
   await patchCliSessionBindingInStore({
     ...params,
     preserveActivity: true,
     skipMaintenance: true,
     update: (entry) => {
       const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
-      if (!current || current.forkNextResume || current.resumeCheckpointId === checkpoint) {
+      if (
+        !current ||
+        current.forkNextResume ||
+        current.resumeCheckpointId === params.binding.resumeCheckpointId
+      ) {
         return false;
       }
       setCliSessionBinding(entry, params.provider, {
         ...current,
-        resumeCheckpointId: checkpoint,
+        resumeCheckpointId: params.binding.resumeCheckpointId,
       });
       return true;
     },

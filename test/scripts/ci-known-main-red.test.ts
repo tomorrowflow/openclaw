@@ -518,24 +518,6 @@ describe("known hourly main failures", () => {
     expect(parseNodeFailureReport(log, true)).toHaveLength(count);
   });
 
-  it("preserves exact named-error signatures with nested project labels", () => {
-    const message = "GatewayClientRequestTimeoutError: gateway request timeout for config.apply";
-    const log = report()
-      .replace("FAIL   gateway  ", "FAIL   gateway (gateway-server-parallel)  ")
-      .replaceAll("AssertionError: expected true to be false", message);
-    expect(parseNodeFailureReport(log, true)).toEqual([
-      { kind: "vitest", file, test: `${title} :: ${message}` },
-    ]);
-    expect(
-      parseNodeFailureReport(
-        log + "\n[shard:gateway] GatewayClientRequestTimeoutError: cleanup failed",
-        true,
-      ),
-    ).toEqual([]);
-    expect(
-      parseNodeFailureReport(log.replaceAll(message, "UnknownFailure: timeout"), true),
-    ).toEqual([]);
-  });
   it.each([
     ["complete mixed invocations", "", 2, 1],
     ["failed-only terminal count", "", 1, 0],
@@ -571,6 +553,26 @@ describe("known hourly main failures", () => {
       `[shard:gateway] ${telemetry}\n[shard:gateway] begin`,
     );
     expect(parseNodeFailureReport(log, true)).toHaveLength(count);
+  });
+
+  it.each([
+    ["GatewayClientRequestTimeoutError: gateway request timed out", "", 1],
+    [
+      "GatewayClientRequestTimeoutError: gateway request timed out",
+      "GatewayClientRequestTimeoutError: cleanup failed",
+      0,
+    ],
+    ["UnknownFailure: gateway request timed out", "", 0],
+  ])("requires a named error to belong to a test: %s %s", (message, extra, count) => {
+    const log = report().replaceAll("AssertionError: expected true to be false", message);
+    expect(
+      parseNodeFailureReport(extra ? `${log}\n[shard:gateway] ${extra}` : log, true),
+    ).toHaveLength(count);
+  });
+
+  it("accepts the project display label emitted for nested Gateway projects", () => {
+    const log = report().replace("FAIL   gateway  ", "FAIL   gateway (gateway-server-parallel)  ");
+    expect(parseNodeFailureReport(log, true)).toEqual(parseNodeFailureReport(report(), true));
   });
 
   it.each(["", ":42", ":42:3"])(
@@ -793,7 +795,7 @@ describe("loose CI failure discovery", () => {
     const log = [
       `2026-10-12T08:00:00Z [shard:gateway] \u001b[31m FAIL \u001b[0m gateway-server (gateway-server-parallel) ${file} > native session > denies`,
       `2026-10-12T08:00:01Z [shard:other] FAIL ${file} > native session > denies`,
-      `2026-10-12T08:00:02Z [shard:other] FAIL test/second.test.ts > fails too`,
+      `\uFEFF2026-10-12T08:00:02Z [shard:other] FAIL test/second.test.ts > fails too`,
     ].join("\n");
     expect(extractNodeFailedTests(log)).toEqual([
       { file, tests: ["native session > denies"] },

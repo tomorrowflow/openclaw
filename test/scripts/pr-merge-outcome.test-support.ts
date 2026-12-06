@@ -81,14 +81,10 @@ export function createMergeOutcomeFixtureHarness() {
   const supportsNoLazyFetch =
     spawnSync("git", ["--no-lazy-fetch", "--version"], { env: gitEnv }).status === 0;
 
-  function reuseCompletedSetup<
-    Args extends unknown[],
-    Setup extends { f: { root: string; checkpointExecutionEnvironment: () => () => void } },
-  >(create: (...args: Args) => Setup): (...args: Args) => Setup {
-    const completed = new Map<
-      string,
-      { setup: Setup; snapshot: string; restoreEnvironment: () => void }
-    >();
+  function reuseCompletedSetup<Args extends unknown[], Setup extends { f: { root: string } }>(
+    create: (...args: Args) => Setup,
+  ): (...args: Args) => Setup {
+    const completed = new Map<string, { setup: Setup; snapshot: string }>();
     return (...args) => {
       const key = JSON.stringify(args);
       const cached = completed.get(key);
@@ -96,7 +92,6 @@ export function createMergeOutcomeFixtureHarness() {
         // Keep absolute Git worktree links and retained evidence paths intact.
         rmSync(cached.setup.f.root, { recursive: true, force: true });
         copyTreeCloseOnExec(cached.snapshot, cached.setup.f.root);
-        cached.restoreEnvironment();
         restoredRoots.add(cached.setup.f.root);
         return cached.setup;
       }
@@ -104,11 +99,7 @@ export function createMergeOutcomeFixtureHarness() {
       const snapshot = templateDirs.make("pr-recovery-setup-");
       // Builders settle every command and recover failed dispatch locks before returning.
       copyTreeCloseOnExec(setup.f.root, snapshot);
-      completed.set(key, {
-        setup,
-        snapshot,
-        restoreEnvironment: setup.f.checkpointExecutionEnvironment(),
-      });
+      completed.set(key, { setup, snapshot });
       return setup;
     };
   }
@@ -636,7 +627,7 @@ else if(args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123")) {
     merge_commit_sha:s.pr.mergeCommit?.oid??null,draft:s.pr.isDraft,stack:s.stack,
     auto_merge:s.pr.autoMergeRequest?{merge_method:s.pr.autoMergeRequest.mergeMethod.toLowerCase()}:null,
     head:{sha:s.pr.headRefOid,ref:s.pr.headRefName,repo:s.priorCi.enabled?{...s.repoAuthority,...s.priorCi.sourceRepository}:s.repoAuthority},base:{ref:s.pr.baseRefName,sha:main(),repo:s.repoAuthority},
-    user:{id:1001,login:s.pr.author.login,type:s.pr.author.__typename},created_at:"2026-09-20T00:00:00Z",
+    user:{id:1001,login:s.pr.author.login,type:s.pr.author.__typename},created_at:"2026-09-20T00:00:00Z",changed_files:securityFiles().length,
     mergeable:pendingDispatchProjection?null:s.pr.mergeable==="UNKNOWN"?null:s.pr.mergeable==="MERGEABLE",
     mergeable_state:pendingDispatchProjection?"unknown":s.pooledMergeBlocked&&!args.includes("--include")?"blocked":s.pr.mergeStateStatus.toLowerCase()};
   if(s.restMergeCommit==="missing") delete record.merge_commit_sha;
@@ -1066,7 +1057,7 @@ fi
     );
     template.program("bin/gh", '#!/bin/sh\nexec node "$FIXTURE_GH" direct "$@"\n', true);
     const tracePath = join(root, "git.trace.jsonl");
-    let env = {
+    const env = {
       ...gitEnv,
       PATH: `${bin}:${gitEnv.PATH}`,
       TMPDIR: root,
@@ -1238,14 +1229,6 @@ fi
       state,
       save,
       run,
-      checkpointExecutionEnvironment: () => {
-        // Cached files and their execution controls form one completed setup.
-        // Restoring only files leaves hooks pointing into a removed test root.
-        const checkpoint = { ...env };
-        return () => {
-          env = { ...checkpoint };
-        };
-      },
       dispatchAsync: (bodyPath: string) => {
         env.FIXTURE_DISPATCH_BODY = bodyPath;
         try {

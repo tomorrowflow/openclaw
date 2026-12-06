@@ -36,14 +36,6 @@ Invoking attests review of exact C/Q/coverage. `--trusted-workflow-ref main` and
 protected-tooling routes supply diagnostic/main-qualification/postpublish-confidence
 evidence only, never fresh publication evidence.
 
-Before creating a fresh validation request, the helper scans mock factories and
-the baseline from the committed candidate SHA using the installed tooling. It
-does not check out the candidate or execute its code. A failure stops dispatch.
-Use `--skip-local-mock-preflight` only to defer the local check to the hosted
-workflow (for example, when diagnosing older tooling). The override logs the
-candidate SHA and does not change the hosted guard or admission. Build-only
-preparation and retained requests do not run this local scan.
-
 ```bash
 PUBLISHER_SHA="<recorded-full-trusted-main-ancestor-sha>"
 PUBLICATION_SELECTION='{"route":"normal","npmDistTag":"latest","publishOpenclawNpm":true,"pluginPublishScope":"all-publishable","plugins":[]}'
@@ -91,32 +83,11 @@ recovery without source admission. Registry-admitted parents supply authenticate
 planning summaries instead of two local registry sweeps. Preparation/publication
 compare actual operands: changing the command cannot turn normal admission into prepared.
 
-## Check the hosted npm source and package build
-
-For all-group Full Release Validation (FRV), follow the admitted **Prepare npm
-artifacts** child when it exists. Verify its exact run and attempt, the selected
-Code SHA (C), and the reviewed Tooling SHA (Q) from the parent dispatch evidence.
-
-Before FRV, use a standalone npm preflight only as a diagnostic. In
-.github/workflows/openclaw-npm-release.yml, use the full C as the tag input,
-select preflight_only, and use the protected tooling tag for Q. Record the run
-ID and reconcile an uncertain dispatch before retrying. The run title marks
-a standalone preflight as parent=manual/1; it is not the admitted FRV child.
-
-For either caller, confirm the reusable npm preflight workflow ran at Q. Match
-the exact attempt and record **Check npm release source** and **Prepare publishable
-npm package** only when both jobs complete successfully. If the source check is
-split, inspect the aggregate result. Keep failed or unfinished work unverified.
-
-These jobs are not the full npm qualification: **Qualify prepared npm package**
-owns that result. Standalone diagnostics can inform a fix handoff but do not
-replace FRV admission or its evidence reuse requirements.
-
 ## Recover qualification tooling without changing the candidate
 
 Use executable tooling recovery only for diagnosed qualification/orchestration
 defects—not product failures or unexplained red jobs. Local controller updates
-cannot retrofit frozen workflows. For an explicitly authorized waiver,
+cannot retrofit frozen workflows. For an explicitly authorized failed-job grant,
 use the [Q-only ledger procedure](/reference/full-release-validation/evidence#release-tooling-waivers):
 commit directly to Q without a grant PR to `main` or a C change, then use a fresh
 request/admission with that exact Q. Its ledger-only delta permits eligible raw
@@ -155,33 +126,6 @@ pnpm ci:full-release \
   -f rerun_group=all \
   -f fail_fast=false
 ```
-
-For an explicitly selected historical qualification, add both inputs before the
-new request is admitted:
-
-- `-f qualification_baselines_json='<original-baseline-object>'` selects exact
-  published stable predecessors, validated against C and the release context.
-  Without this input, a fresh request resolves the current baseline policy.
-- `-f publication_artifact_source_json='{"runId":"<original-parent>","runAttempt":1}'`
-  selects original publication artifacts independently of the parent verdict.
-  It requires candidate admission, `rerun_group=all`, and `reuse_evidence=true`.
-  The original source admission, sealed candidate, producer receipts, and exact
-  package digest must agree. Missing or changed evidence fails closed instead
-  of rebuilding different bytes. Cross-Q selection still requires the shared
-  workload compatibility proof; changing actual workloads is not permitted.
-
-Both selections are frozen in P admission and the execution plan. Resume keeps
-them unchanged even when npm advances. The new parent must pass its own gates;
-selecting a failed historical parent never adopts its aggregate verdict.
-
-Ordinary `reuse_evidence=true` is not an explicit selection of a publication
-artifact source. For a candidate publish request with `rerun_group=all`, the
-helper warns in the preview and at dispatch if no
-`publication_artifact_source_json` was selected. The request can
-still qualify normally, but it will not be eligible for the
-[pinned recovery procedure](/reference/full-release-validation/continuation#pinned-aggregate-recovery).
-If that procedure is needed, select and verify the exact publication source
-before admission; it cannot be added to an existing run.
 
 The helper obtains P admission through `openclaw-release-prepare.yml`, then
 creates immutable `release-ci/*` at Q. Never create it or assemble admission
@@ -351,36 +295,7 @@ source manifest, trusted tooling, and child tuple must match.
 Final verification independently chooses newest available Decision/Drain artifacts;
 both bind the same plan/child tuple, retaining possibly different source attempts.
 
-### Historical artifact workload compatibility
-
-Historical artifact selection preserves the producer's original Q; it does not relabel
-artifacts as built by the new qualification workflow. Unlike child receipt reuse,
-artifact selection still checks workload compatibility. It recognizes the reviewed
-beta.2 bookkeeping transition from
-f95261af52cdf1f6abcbd77a459dd5a630e0f3c7. This is an exact source-blob transition,
-not an exemption for the scripts directory or arbitrary future edits.
-
-The transition changes admission/selection (full-release-validation-at-sha,
-publication contract/inputs), receipt reconstruction (full-release-artifacts
-and its shared publication-artifacts helper), aggregation/sealing (validation
-policy/state and manifest), and consumer authentication (evidence identity,
-summary, npm preflight identity, and publication evidence validation). These
-owners select or verify operands and evidence; they do not build the package,
-image, plugins, or execute the child test workload. Their declarations and
-focused tests are included in the reviewed transition. The frozen C still owns
-the product and tests, and none of these test files is materialized as a Q-owned
-child harness. Current admitted input equality, required gates, live producer
-attempts, receipt authentication, and exact payload digests remain mandatory.
-
-The shared reconstruction helper is extracted from the existing receipt
-recovery owner so the historical qualification branch does not need to import
-the newer recovery dispatcher. A backport must retain that owner boundary and
-the reviewed source blobs; a different same-file edit, actual child workflow,
-build helper, workload planner, upgrade scenario/baseline resolver, or product
-change still requires fresh work. The ordinary conservative workload-tree
-comparison remains the fallback for every unrecognized transition.
-
-The release-Q backport preserves the historical rejection of receipt-backed
-recovery and does not introduce the publication-manifest acquisition CLI. Its
-shared discovery helper reconstructs original child artifact receipts only;
-neither an absent recovery workflow nor an absent recovery module is revived.
+When child evidence reuse is enabled and the admitted waiver policy covers the
+child role, a reuse miss or lookup error fails that child instead of dispatching
+fresh work. The waiver carries prior evidence forward; it does not authorize a
+new execution.

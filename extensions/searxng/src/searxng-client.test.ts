@@ -80,7 +80,11 @@ it.each([
 
 it("builds the configured request and normalizes, filters, and caps its results", async () => {
   const fetch = mockFetch([
-    row("cat", { content: "Meow", img_src: "https://img.test/cat.jpg" }),
+    row("cat", {
+      content: "Meow",
+      img_src: "https://img.test/cat.jpg",
+      publishedDate: "2026-11-27T09:15:00",
+    }),
     row("bad-title", { title: { text: "bad" } }),
     row("bad-url", { url: 3 }),
     row("text", { content: { text: "bad" } }),
@@ -96,6 +100,7 @@ it("builds the configured request and normalizes, filters, and caps its results"
         title: expect.stringContaining("cat"),
         snippet: expect.stringContaining("Meow"),
         img_src: "https://img.test/cat.jpg",
+        published: "2026-11-27T09:15:00",
         siteName: "example.com",
       },
       { url: "https://example.com/text" },
@@ -137,21 +142,19 @@ it("rejects invalid, incomplete, and failed-engine responses", async () => {
   await expect(search()).rejects.toThrow("engine (timeout)");
 });
 
-it.each(["example.com", "internal"])("gates private redirects from search.%s", async (host) => {
-  const redirect = "https://127.0.0.1/search";
+it.each([
+  ["example.com", "127.0.0.1", false],
+  ["internal", "127.0.0.1", false],
+  ["internal", "search.internal", true],
+] as const)("gates redirects from search.%s to %s", async (host, redirectHost, allowed) => {
+  const redirect = `https://${redirectHost}/search`;
   const fetch = mockFetch(Response.redirect(redirect), [row("local")]);
   const endpoint = `https://search.${host}/searxng`;
   const pending = search({ config: searchConfig(endpoint) });
-  await expect(pending).rejects.toMatchObject({ name: "SsrFBlockedError" });
-  expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-it("allows self-hosted redirects within the configured hostname", async () => {
-  const fetch = mockFetch(Response.redirect("https://search.internal/redirected-search"), [
-    row("local"),
-  ]);
-  await expect(
-    search({ config: searchConfig("https://search.internal/searxng") }),
-  ).resolves.toMatchObject({ count: 1 });
-  expect(fetch).toHaveBeenCalledTimes(2);
+  if (allowed) {
+    await expect(pending).resolves.toMatchObject({ count: 1 });
+  } else {
+    await expect(pending).rejects.toMatchObject({ name: "SsrFBlockedError" });
+  }
+  expect(fetch).toHaveBeenCalledTimes(allowed ? 2 : 1);
 });

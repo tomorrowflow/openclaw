@@ -225,8 +225,8 @@ export async function withCommandPlugin(
         defaultAgentId: "main",
         log: createNoopLogger(),
         enqueueSystemEvent: vi.fn(),
-        admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
         runSchedulerOwned,
+        admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
         // Present, as in the Gateway, so a misrouted command schedule would be observed here.
         runSessionEvent: async ({ text }) => {
           sessionEventPrompts.push(text);

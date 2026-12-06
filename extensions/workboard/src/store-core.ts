@@ -41,7 +41,6 @@ import {
   withWorkboardRouteTarget,
   withStartRequest,
 } from "./store-constants.js";
-import { normalizeWithoutEvidence, withStoredEvidence } from "./store-evidence.js";
 import {
   splitOwnedCardPatch,
   type WorkboardCardPatch,
@@ -72,6 +71,7 @@ import { readCards } from "./store-read.js";
 import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./store-status-write.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeBoundedString, normalizeRunId } from "./store-value-normalizers.js";
+import { normalizeWithoutVerifications, withStoredVerifications } from "./store-verification.js";
 
 export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
   private lastNotificationSequence = 0;
@@ -304,7 +304,7 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
           templateId: normalizeTemplateId(input.templateId),
           ...(childAutomation ? { automation: childAutomation } : {}),
         },
-        { allowMetadataDependencyLinks: false, allowArchivedAt: false },
+        { allowDependencyLinks: false, allowArchivedAt: false },
       ),
       input,
       sessionKey,
@@ -465,7 +465,7 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
           ? existing.execution
           : syncExecutionSessionKey(existing.execution, sessionKey)
         : normalizeExecution(effectivePatch.execution);
-    let metadata = normalizeWithoutEvidence(effectivePatch.metadata, existing, options);
+    let metadata = normalizeWithoutVerifications(effectivePatch.metadata, existing, options);
     if (status !== existing.status && !hasFreshLifecycleStatusSource) {
       ({ execution, metadata } = settleManualStatusTransition({
         existing,
@@ -518,7 +518,7 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
       ...(startedAt ? { startedAt } : {}),
       ...(completedAt ? { completedAt } : {}),
     });
-    next.metadata = withStoredEvidence(
+    next.metadata = withStoredVerifications(
       syncExecutionAttemptMetadata(next.metadata ?? {}, execution, now),
       existing,
       options,

@@ -3,6 +3,7 @@ import {
   capturePreparedTranscriptModelPromptProjection,
   rewritePreparedTranscriptMessageAtAnchor,
 } from "../config/sessions/session-message-rewrite.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import {
   isUserMessage,
   prepareModelPromptProjection,
@@ -11,51 +12,49 @@ import {
 import { normalizePersistedSteerTargetRunId } from "./user-turn-transcript.metadata.js";
 import type {
   NativeSteerInputIdentity,
-  PersistedUserTurnMessage,
   PreparedModelPromptProjection,
   UserTurnTranscriptAdmissionReceipt,
 } from "./user-turn-transcript.types.js";
 
-export async function confirmPersistedSteerTargetRunId(params: {
-  admission: UserTurnTranscriptAdmissionReceipt;
-  targetRunId: string;
-  nativeInputIdentity?: NativeSteerInputIdentity;
-}): Promise<
+export async function confirmPersistedSteerTargetRunId(
+  receipt: UserTurnTranscriptAdmissionReceipt,
+  targetRunId: string,
+  nativeInputIdentity?: NativeSteerInputIdentity,
+): Promise<
   | {
       admission: UserTurnTranscriptAdmissionReceipt;
       message: PersistedUserTurnMessage;
     }
   | undefined
 > {
-  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(params.admission, (message) => {
+  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(receipt, (message) => {
     if (!isUserMessage(message)) {
       return undefined;
     }
-    const metadata = message["__openclaw"];
-    const currentTarget = normalizePersistedSteerTargetRunId(metadata?.steerTargetRunId);
-    const identity = params.nativeInputIdentity;
-    let changed = currentTarget !== params.targetRunId;
-    if (identity) {
-      for (const key of ["importedFrom", "cliSessionId", "externalId"] as const) {
-        const existing = metadata?.[key];
-        if (existing !== undefined && existing !== identity[key]) {
-          throw new Error("Accepted native identity conflicts with the committed user turn");
-        }
-        changed ||= existing === undefined;
+    const existing = message["__openclaw"];
+    let changed = normalizePersistedSteerTargetRunId(existing?.steerTargetRunId) !== targetRunId;
+    for (const [key, value] of Object.entries(nativeInputIdentity ?? {})) {
+      if (existing?.[key] === value) {
+        continue;
       }
+      if (existing?.[key] !== undefined) {
+        throw new Error(
+          "Accepted native input identity conflicts with the committed transcript row.",
+        );
+      }
+      changed = true;
     }
-    if (!changed) {
-      return undefined;
-    }
-    return {
-      ...message,
-      __openclaw: { ...metadata, steerTargetRunId: params.targetRunId, ...identity },
-    };
+    return changed
+      ? {
+          ...message,
+          __openclaw: { ...existing, steerTargetRunId: targetRunId, ...nativeInputIdentity },
+        }
+      : undefined;
   });
   if (!rewritten) {
     return undefined;
   }
-  const admission = { ...params.admission, generation: rewritten.generation };
+  const admission = { ...receipt, generation: rewritten.generation };
   await publishTranscriptUpdate(admission, {
     message: rewritten.message,
     messageId: admission.entryId,
@@ -70,8 +69,11 @@ type ModelPromptProjectionParams = {
   text: string;
   assertCurrent: () => void;
   assertWritable: () => void;
-  /** The turn already reached a provider: with no projection, its transcript text is frozen. */
-  dispatched: boolean;
+  /**
+   * An `external` harness (its runtime builds the prompt) already dispatched the turn without
+   * a projection: its transcript text stays frozen. A `captures` dispatch never reaches here.
+   */
+  externalDispatch: boolean;
   onCommitted: (
     admission: UserTurnTranscriptAdmissionReceipt,
     message: PersistedUserTurnMessage,
@@ -85,7 +87,7 @@ export function preparePersistedModelPromptProjection(
     prepareModelPromptProjection(params.message, params.text);
     return undefined;
   }
-  if (params.dispatched) {
+  if (params.externalDispatch) {
     return undefined;
   }
   params.assertWritable();

@@ -3,10 +3,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
 import { createOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
-import {
-  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  AUTH_ROUTE_ACCOUNT_MISMATCH_CODE,
-} from "../failover/error.js";
+import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
 import { resolveAgentHarnessPreparedAuthSupport } from "../harness/support.js";
 import { providerConfig } from "../model-auth.fixtures.test-support.js";
 import { getApiKeyForModelCore } from "../model-auth.js";
@@ -307,7 +304,7 @@ it.each([
         ? "Explicit auth order for openai has no usable profiles."
         : "No route-compatible authentication source is configured for openai."
     } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
-    // The stable reply renderer uses the typed code, not the diagnostic text.
+    // The release reply renderer maps the structured code to fixed public copy.
     expectAuthError({
       ...codexHarness,
       harnessAuthBootstrap: "harness",
@@ -325,7 +322,59 @@ it.each([
             observedRoutes: [{}, { api: "openai-responses", baseUrl: "https://api.openai.com/v1" }],
           }),
     }).toThrow(
-      expect.objectContaining({ message, reason: "auth", code: AUTH_ROUTE_ACCOUNT_MISMATCH_CODE }),
+      expect.objectContaining({ message, reason: "auth", code: "auth_route_incompatible" }),
+    );
+  },
+);
+
+it.each([
+  [
+    "chat-latest",
+    oauth(),
+    "This model route requires an API key, but this run requires a subscription account. Choose a compatible model route or change the account for this run.",
+  ],
+  [
+    "chat-latest",
+    oauth({ authFlow: "chatgpt-identity" }),
+    "This account can't run models. Choose another account.",
+  ],
+  [
+    "gpt-5.3-codex-spark",
+    oauth({ authFlow: "chatgpt-identity" }),
+    "This account can't run models. Choose another account.",
+  ],
+] as const)(
+  "keeps the required account private in route mismatch guidance for %s",
+  (modelId, credential, userMessage) => {
+    const profileId = "openai:private-account";
+    expectAuthError({
+      modelId,
+      requiredAuthProfileId: profileId,
+      profiles: oneProfile(profileId, credential),
+    }).toThrow(
+      expect.objectContaining({
+        message: expect.stringContaining(profileId),
+        reason: "auth",
+        status: 401,
+        userMessage,
+      }),
+    );
+  },
+);
+
+it.each(["chat-latest", "gpt-5.3-codex-spark"])(
+  "explains a saved identity-only account on %s without requiring that account",
+  (modelId) => {
+    const profileId = "openai:identity";
+    expectAuthError({
+      modelId,
+      ...userPin(profileId),
+      profiles: oneProfile(profileId, oauth({ authFlow: "chatgpt-identity" })),
+    }).toThrow(
+      expect.objectContaining({
+        reason: "auth",
+        userMessage: "This account can't run models. Choose another account.",
+      }),
     );
   },
 );
@@ -542,6 +591,12 @@ it.each(["profile", "secret-ref"] as const)(
       vi.stubEnv("OPENAI_API_KEY", "");
       vi.stubEnv("OPENAI_PLATFORM_KEY", "secret-ref-platform-key");
     }
+    const readAmbientKey = vi.fn(() => undefined);
+    const env = Object.defineProperty(
+      { OPENAI_PLATFORM_KEY: "secret-ref-platform-key" },
+      "OPENAI_API_KEY",
+      { get: readAmbientKey },
+    );
     const config = openAIConfig({
       apiKey: profile
         ? "configured-platform-key"
@@ -555,13 +610,14 @@ it.each(["profile", "secret-ref"] as const)(
       ...subscription,
       config,
       authProfileStore: store,
-      env: profile ? {} : process.env,
+      env,
     });
     expect(plan).toMatchObject({
       selectedAuthMode: profile ? "api_key" : "api-key",
       modelRoute: apiRoute,
     });
     if (profile) {
+      expect(readAmbientKey).toHaveBeenCalled();
       expect(plan).toMatchObject({
         forwardedAuthProfileId: id,
         forwardedAuthProfileCandidateIds: [id],
@@ -589,6 +645,7 @@ it.each(["profile", "secret-ref"] as const)(
         { kind: "direct", evidence: "provider-config", authorization: "declared" },
       ]);
     } else {
+      expect(readAmbientKey).not.toHaveBeenCalled();
       expect(attempts).toEqual([
         {
           kind: "direct",

@@ -80,7 +80,9 @@ export function createChatSendReplyDispatch(params: {
   accountId: string | undefined;
   requesterContext?: WebchatReplyMediaRequesterContext;
   isAgentRunStarted: () => boolean;
+  /** Publishes pre-run block text: every block of a command turn, otherwise compaction notices. */
   onCommandBlock?: (text: string) => void;
+  commandTurn?: boolean;
   isRunCurrent?: () => boolean;
   abortSignal?: AbortSignal;
   assertWorkCurrent?: () => void;
@@ -305,14 +307,13 @@ export function createChatSendReplyDispatch(params: {
     if (ownedIdempotencyKey) {
       return `owned:${ownedIdempotencyKey}`;
     }
-    if (metadata?.assistantMessageIndex !== undefined) {
-      return `index:${metadata.assistantMessageIndex}`;
-    }
+    const index = metadata?.assistantMessageIndex;
     const messageId = metadata?.assistantTranscriptSource?.committedMessageId;
     if (messageId) {
-      return `message:${messageId}`;
+      // Fresh attempts reuse indices. Within one committed reply, keep distinct streamed blocks.
+      return index === undefined ? `message:${messageId}` : `message-index:${messageId}:${index}`;
     }
-    return "unkeyed";
+    return index === undefined ? "unkeyed" : `index:${index}`;
   };
   const appendWebchatAgentMediaTranscriptIfNeeded = async (input: ReplyDispatchOperation) => {
     const payload = readChatSendReplyPayload(input);
@@ -587,7 +588,12 @@ export function createChatSendReplyDispatch(params: {
         ) {
           const parts = deliveredReplies.map(({ input: replyInput, kind }) => {
             const reply = readChatSendReplyPayload(replyInput);
-            if (kind !== "block" || reply.isReasoning === true || isBtwReplyPayload(reply)) {
+            if (
+              kind !== "block" ||
+              reply.isReasoning === true ||
+              isBtwReplyPayload(reply) ||
+              (!params.commandTurn && reply.isCompactionNotice !== true)
+            ) {
               return "";
             }
             const displayText =
