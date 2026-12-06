@@ -4,16 +4,20 @@ import {
   WORKBOARD_VERIFICATION_OUTCOMES,
   type WorkboardCard,
 } from "@openclaw/workboard-contract";
-import { jsonResult, readStringArrayParam, readStringParam } from "openclaw/plugin-sdk/core";
+import {
+  jsonResult,
+  readNumberParam,
+  readStringArrayParam,
+  readStringParam,
+} from "openclaw/plugin-sdk/core";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { redactCard } from "./card-redaction.js";
-import { workboardCardStage } from "./card-stage.js";
 import { answersOperatorInThread } from "./feed-answer.js";
 import type { WorkboardHealthReader } from "./health.js";
 import { relatedCardIds } from "./node-ticket-artifacts.js";
+import { readNodeTicketChangeDiff } from "./node-ticket-changes.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeCommentSource } from "./store-value-normalizers.js";
 import type { WorkboardStore } from "./store.js";
@@ -24,103 +28,11 @@ import {
   strictObject,
   workspaceField,
 } from "./tools-card-mutations.js";
+import { agentReadPayload, operatorCommentUnanswered, summarizeCard } from "./tools-card-views.js";
 import { createWorkboardOrchestrationTools } from "./tools-orchestration.js";
 
 function contextOwner(ctx: OpenClawPluginToolContext | undefined): string {
   return ctx?.agentId || ctx?.sessionKey || ctx?.sessionId || "agent";
-}
-
-function summarizeCard(card: WorkboardCard) {
-  return {
-    id: card.id,
-    title: card.title,
-    status: card.status,
-    priority: card.priority,
-    labels: card.labels,
-    kind: card.kind ?? "task",
-    agentId: card.agentId,
-    tenant: card.metadata?.automation?.tenant,
-    boardId: card.metadata?.automation?.boardId ?? "default",
-    parents: card.metadata?.links
-      ?.filter((link) => link.type === "parent" && link.targetCardId)
-      .map((link) => link.targetCardId),
-    children: card.metadata?.links
-      ?.filter((link) => link.type === "child" && link.targetCardId)
-      .map((link) => link.targetCardId),
-    claim: card.metadata?.claim
-      ? {
-          ownerId: card.metadata.claim.ownerId,
-          claimedAt: card.metadata.claim.claimedAt,
-          lastHeartbeatAt: card.metadata.claim.lastHeartbeatAt,
-          expiresAt: card.metadata.claim.expiresAt,
-        }
-      : undefined,
-    diagnostics: card.metadata?.diagnostics,
-    archivedAt: card.metadata?.archivedAt,
-    stage: workboardCardStage(card),
-    // Any comment after the operator's answers it: an agent's, a verdict, a research result.
-    operatorCommentUnanswered: card.metadata?.comments?.at(-1)?.source === "operator" || undefined,
-    updatedAt: card.updatedAt,
-  };
-}
-
-/**
- * Full comment bodies a `workboard_read` returns, newest first. Agent tool
- * results are cut at 16k-64k characters by model context, and a long-lived
- * card's comments alone reach 40k, which hid the handoff behind them. The
- * budget keeps the latest questions round whole; older comments go out as
- * stubs with their first line, which `commentIds` reads in full.
- */
-const READ_COMMENT_BODY_BUDGET_CHARS = 12_000;
-const OMITTED_COMMENT_FIRST_LINE_CHARS = 160;
-
-function commentFirstLine(body: string): string {
-  const line = body.split("\n", 1)[0] ?? "";
-  return line.length <= OMITTED_COMMENT_FIRST_LINE_CHARS
-    ? line
-    : `${truncateUtf16Safe(line, OMITTED_COMMENT_FIRST_LINE_CHARS - 1)}…`;
-}
-
-/**
- * The card as an agent reads it: derived `stage` first, the automation record
- * ahead of the comments, comments bounded to the newest that fit the budget,
- * and the worker context, which repeats the notes, last. A truncated result
- * then loses the redundant tail, not the state the agent decides on.
- */
-function agentReadPayload(card: WorkboardCard, workerContext: string) {
-  const redacted = redactCard(card);
-  const comments = redacted.metadata?.comments ?? [];
-  let kept = 0;
-  let chars = 0;
-  for (const comment of comments.toReversed()) {
-    chars += comment.body.length;
-    if (kept > 0 && chars > READ_COMMENT_BODY_BUDGET_CHARS) {
-      break;
-    }
-    kept += 1;
-  }
-  const omitted = comments.slice(0, comments.length - kept);
-  const { automation, comments: _comments, ...rest } = redacted.metadata ?? {};
-  const metadata = redacted.metadata && {
-    ...(automation ? { automation } : {}),
-    ...rest,
-    ...(redacted.metadata.comments ? { comments: comments.slice(omitted.length) } : {}),
-  };
-  return {
-    stage: workboardCardStage(card),
-    ...(omitted.length
-      ? {
-          omittedComments: omitted.map((comment) => ({
-            id: comment.id,
-            createdAt: comment.createdAt,
-            firstLine: commentFirstLine(comment.body),
-            chars: comment.body.length,
-          })),
-        }
-      : {}),
-    card: { ...redacted, ...(metadata ? { metadata } : {}) },
-    workerContext,
-  };
 }
 
 function redactedProofResult(card: WorkboardCard) {
@@ -157,6 +69,11 @@ const toolSchemas = {
     ),
     includeArchived: Type.Optional(
       Type.Boolean({ description: "Include archived cards. Default false." }),
+    ),
+    operatorCommentUnanswered: Type.Optional(
+      Type.Boolean({
+        description: "true: only cards whose newest comment is the operator's.",
+      }),
     ),
   }),
   create: strictObject({
@@ -358,6 +275,18 @@ const toolSchemas = {
           "Return only these comments in full, by id from omittedComments, instead of the card.",
       }),
     ),
+    diffPath: Type.Optional(
+      Type.String({
+        description:
+          "Return only this file's diff in a node ticket round instead of the card. The path must be in the round's recorded changes. Reads the Gateway's clone, so it works before the round reaches GitHub.",
+      }),
+    ),
+    round: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        description: "Round for diffPath. Default: the newest round with recorded changes.",
+      }),
+    ),
   }),
   escalate: strictObject({
     id: cardIdField(),
@@ -393,7 +322,7 @@ export function createWorkboardTools(params: {
       name: "workboard_list",
       label: "Workboard List",
       description:
-        "List Workboard cards with compact claim and diagnostic state. operatorCommentUnanswered marks a card whose newest comment is the operator's. Use before choosing or routing board work.",
+        "List Workboard cards with compact claim and diagnostic state (kind and severity; workboard_read has the detail). operatorCommentUnanswered marks a card whose newest comment is the operator's, and as a filter returns only those. Use before choosing or routing board work.",
       parameters: toolSchemas.list,
       execute: async (_toolCallId, rawParams) => {
         const record = rawParams as Record<string, unknown>;
@@ -412,6 +341,9 @@ export function createWorkboardTools(params: {
           .filter((card) => !agentId || card.agentId === agentId)
           .filter((card) => !tenant || card.metadata?.automation?.tenant === tenant)
           .filter((card) => card.updatedAt >= updatedSince)
+          .filter(
+            (card) => record.operatorCommentUnanswered !== true || operatorCommentUnanswered(card),
+          )
           .slice(0, limit)
           .map(summarizeCard);
         return jsonResult({ cards });
@@ -477,12 +409,24 @@ export function createWorkboardTools(params: {
       name: "workboard_read",
       label: "Workboard Read",
       description:
-        "Read one Workboard card: its derived stage, the card with the newest comments in full (older ones listed in omittedComments), and bounded worker context.",
+        "Read one Workboard card: its derived stage, the card with the newest comments in full (older ones listed in omittedComments), and bounded worker context. With diffPath, read one changed file's diff in a node ticket round instead.",
       parameters: toolSchemas.read,
       execute: async (_toolCallId, rawParams) => {
         const record = rawParams as Record<string, unknown>;
         const id = readStringParam(record, "id", { required: true });
         const commentIds = readStringArrayParam(record, "commentIds");
+        const diffPath = readStringParam(record, "diffPath");
+        if (diffPath) {
+          const card = await store.get(id);
+          if (!card) {
+            throw new Error(`card not found: ${id}`);
+          }
+          const round = readNumberParam(record, "round", { nonNegativeInteger: true });
+          return jsonResult({
+            path: diffPath,
+            ...(await readNodeTicketChangeDiff(card, round, diffPath)),
+          });
+        }
         if (commentIds?.length) {
           const wanted = new Set(commentIds);
           const card = await store.get(id);

@@ -126,3 +126,18 @@ it("keeps a long diff's head and reads a glob-like file name literally", async (
   expect(star).toContain("+star");
   expect(star).not.toContain("src/a.ts");
 });
+
+it("reads the newest round with recorded changes when no round is named", async () => {
+  const base = commit({ "src/a.ts": "one\n" });
+  const first = commit({ "src/a.ts": "two\n" });
+  const rework = commit({ "src/a.ts": "three\n" });
+  const card = nodeCard([
+    importedRound(0, base, first),
+    importedRound(1, first, rework),
+    { round: 2 },
+  ]);
+
+  const newest = await readNodeTicketChangeDiff(card, undefined, "src/a.ts");
+  expect(newest.round).toBe(1);
+  expect(newest.diff).toContain("-two\n+three");
+});
