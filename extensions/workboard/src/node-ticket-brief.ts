@@ -161,6 +161,14 @@ export function buildNodeTicketMessage(params: {
     rework || answering
       ? nodeTicketMidRoundComments(params.card).slice(-REWORK_FEEDBACK_MAX_ENTRIES)
       : [];
+  // A first round has no feedback round, so the operator's and agents' notes
+  // written before it started would reach it only through the shortened list.
+  const beforeStart =
+    !round && !handoffPhase
+      ? (params.card.metadata?.comments ?? [])
+          .filter((comment) => comment.source !== undefined)
+          .slice(-REWORK_FEEDBACK_MAX_ENTRIES)
+      : [];
   // Every code round reviews itself, whatever its rung; the import requires the
   // review only where an agent decides (rung b or c), so a rung a round
   // launched with an older brief is not blocked.
@@ -203,6 +211,15 @@ export function buildNodeTicketMessage(params: {
               ]
             : []),
           ...reworkVerdictSection(params.card),
+        ]
+      : []),
+    ...(beforeStart.length > 0
+      ? [
+          "### Comments on this ticket",
+          "Written before this round started. The Recent comments list further down shortens long comments; this is the full text. Take every ask in them into account.",
+          "",
+          beforeStart.map((comment) => comment.body.trim()).join("\n\n---\n\n"),
+          "",
         ]
       : []),
     ...(midRound.length > 0

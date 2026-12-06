@@ -1155,7 +1155,10 @@ model on its own, so a verdict always comes from a model the board names
    found as `reusedFrom` on the worktree (HEAD, commits since the base, up to 50
    uncommitted paths), and the brief's **Previous attempt** section names how
    the last run ended, with its error cut to 300 characters, and tells the
-   session to inspect that work and continue instead of starting over.
+   session to inspect that work and continue instead of starting over. The
+   first round's brief lists the last five comments an operator or agent wrote
+   before it started in full under **Comments on this ticket**; the recent
+   comments list shortens each comment to 400 characters.
 2. **Report:** the session ends with a `workboard-report` block whose text
    fields are Markdown. A retry turn the Gateway runs in the same session
    after a stuck-session abort reports for the same round. A `done` report

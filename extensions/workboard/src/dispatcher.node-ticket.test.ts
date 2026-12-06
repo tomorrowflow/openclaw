@@ -314,6 +314,31 @@ describe("dispatchAndStartWorkboardCards node-claude target", () => {
     expect(brief).not.toContain("CODING_STANDARDS.md");
   });
 
+  it("briefs a first round with the comments written before it started, in full", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const nodeTickets = createNodeGateway();
+    const card = await createNodeCard(store);
+    // Longer than the 400 chars the Recent comments list keeps, with its last ask at the end.
+    const note = `Carry over the runbook wording. ${"Say what each check proves. ".repeat(20)}Rewrite the intro sentence.`;
+    await store.addComment(card.id, { body: note }, undefined, "operator");
+    await store.addComment(card.id, { body: "Use the v2 API." }, undefined, "agent:chef");
+    await store.addComment(card.id, { body: "Workboard notice without a source." });
+
+    await dispatchAndStartWorkboardCards({
+      store,
+      subagent: { run: vi.fn() },
+      nodeTickets,
+      options: { now: Date.now(), maxStarts: 1 },
+    });
+    const brief = nodeTickets.respond.mock.calls.flatMap(([method, params]) =>
+      method === "sessions.create" ? [String(params?.message)] : [],
+    )[0];
+    const section = brief?.split("### Comments on this ticket")[1]?.split("## ")[0];
+    expect(section).toContain(note);
+    expect(section).toContain("Use the v2 API.");
+    expect(section).not.toContain("Workboard notice");
+  });
+
   it("runs node tickets up to the pool size regardless of owner, and review frees a slot", async () => {
     const store = createWorkboardSqliteTestStore();
     store.nodeTicketConcurrency = 2;
