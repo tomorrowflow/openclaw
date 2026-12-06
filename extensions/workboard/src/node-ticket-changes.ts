@@ -34,7 +34,10 @@ export async function readNodeTicketChangeDiff(
 ): Promise<WorkboardChangeDiffResult & { round: number }> {
   const target = nodeTicketTarget(card);
   const rounds = target?.worktree?.rounds;
-  const round = requestedRound ?? rounds?.findLast((entry) => entry.changes)?.round ?? 0;
+  const round = requestedRound ?? rounds?.findLast((entry) => entry.changes)?.round;
+  if (round === undefined) {
+    throw new Error(`card ${card.id} has no node ticket round with recorded changes`);
+  }
   const changes = rounds?.find((entry) => entry.round === round)?.changes;
   const file = changes?.files.find((entry) => entry.path === path);
   if (!target || !changes || !file) {

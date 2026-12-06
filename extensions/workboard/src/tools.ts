@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/core";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { redactCard } from "./card-redaction.js";
 import { answersOperatorInThread } from "./feed-answer.js";
@@ -30,6 +31,8 @@ import {
 } from "./tools-card-mutations.js";
 import { agentReadPayload, operatorCommentUnanswered, summarizeCard } from "./tools-card-views.js";
 import { createWorkboardOrchestrationTools } from "./tools-orchestration.js";
+
+const AGENT_DIFF_CHARS = 30_000;
 
 function contextOwner(ctx: OpenClawPluginToolContext | undefined): string {
   return ctx?.agentId || ctx?.sessionKey || ctx?.sessionId || "agent";
@@ -422,9 +425,14 @@ export function createWorkboardTools(params: {
             throw new Error(`card not found: ${id}`);
           }
           const round = readNumberParam(record, "round", { nonNegativeInteger: true });
+          const read = await readNodeTicketChangeDiff(card, round, diffPath);
+          // Agent tool results are cut far below the drawer's cap; keep the head and say so.
+          const truncated = read.truncated || read.diff.length > AGENT_DIFF_CHARS;
           return jsonResult({
             path: diffPath,
-            ...(await readNodeTicketChangeDiff(card, round, diffPath)),
+            round: read.round,
+            diff: truncated ? truncateUtf16Safe(read.diff, AGENT_DIFF_CHARS) : read.diff,
+            truncated,
           });
         }
         if (commentIds?.length) {

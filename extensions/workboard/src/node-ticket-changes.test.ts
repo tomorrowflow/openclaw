@@ -140,4 +140,7 @@ it("reads the newest round with recorded changes when no round is named", async 
   const newest = await readNodeTicketChangeDiff(card, undefined, "src/a.ts");
   expect(newest.round).toBe(1);
   expect(newest.diff).toContain("-two\n+three");
+  await expect(readNodeTicketChangeDiff(nodeCard([]), undefined, "src/a.ts")).rejects.toThrow(
+    "has no node ticket round with recorded changes",
+  );
 });
