@@ -75,6 +75,7 @@ function normalizeNodeHandoff(value: unknown): WorkboardNodeHandoff | undefined 
   }
   if (value.phase === "imported") {
     const decidedBy = normalizeCommentSource(value.decidedBy);
+    const delegatedTo = normalizeCommentSource(value.delegatedTo);
     const verdictSessionKey = normalizeSessionKey(value.verdictSessionKey);
     return {
       phase: "imported",
@@ -84,6 +85,7 @@ function normalizeNodeHandoff(value: unknown): WorkboardNodeHandoff | undefined 
       ...(value.crossVerify === true ? { crossVerify: true as const } : {}),
       ...(decidedBy && decidedBy !== "operator" ? { decidedBy } : {}),
       ...(typeof value.sampled === "boolean" ? { sampled: value.sampled } : {}),
+      ...(delegatedTo && delegatedTo !== "operator" ? { delegatedTo } : {}),
       ...(verdictSessionKey ? { verdictSessionKey } : {}),
     };
   }

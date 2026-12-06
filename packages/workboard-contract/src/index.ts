@@ -417,6 +417,8 @@ export type WorkboardNodeHandoff =
        */
       decidedBy?: `agent:${string}`;
       sampled?: boolean;
+      /** The board's operator delegate made the operator's decision on this round. */
+      delegatedTo?: `agent:${string}`;
       /**
        * The session that posted the round's newest `Verdict:` comment. Operator
        * reads leave it out until the operator decides the round.
@@ -746,7 +748,23 @@ export type WorkboardOrchestrationSettings = {
   env?: Record<string, string>;
   /** Projects the board's cards into a chat channel. Absent or null = no feed. Operator-set only. */
   feed?: WorkboardBoardFeed;
+  /**
+   * The agent that decides rounds for the operator on this board: a round the
+   * operator decides (its class at rung a, or it ran before its class reached
+   * b) treats this agent's move as the operator's. Absent or null = only the
+   * operator decides them. Operator-set only.
+   */
+  operatorDelegate?: WorkboardOperatorDelegate;
 } & WorkboardBoardInfo;
+
+/**
+ * A board's operator delegate. `automationJobId` is the delegate's job, run
+ * when a round it may decide gets its verdict.
+ */
+export type WorkboardOperatorDelegate = {
+  agentId: string;
+  automationJobId?: string;
+};
 
 /**
  * The trust ladder: at rung a the operator decides every round; at b a

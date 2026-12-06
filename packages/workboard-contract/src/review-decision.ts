@@ -36,6 +36,8 @@ type ReviewDecisionBase = {
  * - `operator_decision`: the move that decided the imported round, to done
  *   (`accept`) or back to todo (`rework`). The operator makes it, or the agent
  *   named in `actor` at rung b or c, whose `rework` is its own rework verdict.
+ *   The board's operator delegate decides for the operator, named in `delegate`;
+ *   `commentId` is then the Workboard notice that says so.
  *   `published` turns true once the round's draft PR was pushed, at
  *   `publishedAt`; a decision whose publish failed stays unpublished.
  *   `sampled` is set on an agent's accept, and `readAt` is when the operator
@@ -59,6 +61,8 @@ export type WorkboardReviewDecision =
       sampled?: boolean;
       readAt?: number;
       rung?: WorkboardAgentRung;
+      /** The board's operator delegate that made this operator decision; `actor` stays `operator`. */
+      delegate?: `agent:${string}`;
     });
 
 export type WorkboardReviewDecisionKind = WorkboardReviewDecision["kind"];

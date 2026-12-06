@@ -8,9 +8,11 @@ import type {
   WorkboardExecutionTarget,
   WorkboardMetadata,
   WorkboardOrchestrationSettings,
+  WorkboardRung,
   WorkboardStartRequest,
   WorkboardTargetRoute,
 } from "@openclaw/workboard-contract";
+import { workboardAgentDecides } from "@openclaw/workboard-contract";
 import {
   isFutureDateTimestampMs,
   MAX_DATE_TIMESTAMP_MS,
@@ -131,6 +133,21 @@ export function workboardClassRung(
   return taskClass && classRungs && Object.hasOwn(classRungs, taskClass)
     ? classRungs[taskClass]
     : undefined;
+}
+
+/**
+ * Whether the operator decides a node ticket's imported round: its class is
+ * at rung a on the board, or the round ran before its class reached b.
+ */
+export function workboardOperatorDecides(
+  orchestration: Pick<WorkboardOrchestrationSettings, "classRungs"> | undefined,
+  labels: readonly string[],
+  roundRung: WorkboardRung | undefined,
+): boolean {
+  return (
+    !workboardAgentDecides(workboardClassRung(orchestration, labels)?.rung) ||
+    !workboardAgentDecides(roundRung)
+  );
 }
 
 /**

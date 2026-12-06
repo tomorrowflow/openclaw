@@ -3,6 +3,7 @@ import {
   type WorkboardBoardFeed,
   type WorkboardBoardMetadata,
   type WorkboardClassRung,
+  type WorkboardOperatorDelegate,
   type WorkboardOrchestrationSettings,
   type WorkboardPreviewSecretRef,
   type WorkboardPreviewSettings,
@@ -22,7 +23,7 @@ import type { WorkboardBoardInput } from "./store-inputs.js";
 import { normalizeBoardId, normalizeWorkspace } from "./store-normalizers.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeExecutionTarget, normalizePreviewArgv } from "./store-target-normalizers.js";
-import { normalizeBoundedString } from "./store-value-normalizers.js";
+import { normalizeBoundedString, normalizeCommentSource } from "./store-value-normalizers.js";
 
 export function normalizeBoardMetadata(
   input: WorkboardBoardInput,
@@ -166,6 +167,9 @@ function normalizeOrchestration(
     : fallback?.preview;
   const env = Object.hasOwn(record, "env") ? normalizeProjectEnv(record.env) : fallback?.env;
   const feed = Object.hasOwn(record, "feed") ? normalizeBoardFeed(record.feed) : fallback?.feed;
+  const operatorDelegate = Object.hasOwn(record, "operatorDelegate")
+    ? normalizeOperatorDelegate(record.operatorDelegate)
+    : fallback?.operatorDelegate;
   const links = Object.hasOwn(record, "links")
     ? normalizeBoardLinks(record.links)
     : fallback?.links;
@@ -193,6 +197,7 @@ function normalizeOrchestration(
     ...(preview ? { preview } : {}),
     ...(env ? { env } : {}),
     ...(feed ? { feed } : {}),
+    ...(operatorDelegate ? { operatorDelegate } : {}),
     ...(links ? { links } : {}),
     ...(secrets ? { secrets } : {}),
   };
@@ -222,6 +227,30 @@ function normalizeBoardFeed(value: unknown): WorkboardBoardFeed | undefined {
     ...(operatorId ? { operatorId } : {}),
     ...(agentId ? { agentId } : {}),
   };
+}
+
+// `operatorDelegate: null` takes the delegation back.
+function normalizeOperatorDelegate(value: unknown): WorkboardOperatorDelegate | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new Error("operatorDelegate must be { agentId, automationJobId? } or null.");
+  }
+  const agentId = normalizeOptionalString(value.agentId);
+  // The delegate's moves and comments carry `agent:<agentId>`.
+  if (!agentId || !normalizeCommentSource(`agent:${agentId}`)) {
+    throw new Error(
+      "operatorDelegate needs an agentId of up to 64 letters, digits, _, . or - characters.",
+    );
+  }
+  const automationJobId = normalizeBoundedString(
+    value.automationJobId,
+    undefined,
+    128,
+    "operatorDelegate automationJobId",
+  );
+  return { agentId, ...(automationJobId ? { automationJobId } : {}) };
 }
 
 const MAX_PROJECT_ENV_VALUE_CHARS = 1000;

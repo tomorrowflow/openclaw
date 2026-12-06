@@ -585,9 +585,9 @@ export const questionsReport = reportMessages({
   questions: ["Should empty input return [] or raise? Default: return []."],
 });
 
-/** A rung a node ticket whose imported round waits in review for the board automation's verdict. */
-export async function importNodeRound(store: WorkboardStore) {
-  const { card } = await startNodeCard(store);
+/** A node ticket (rung a unless `labels` name a promoted class) whose imported round waits in review for the board automation's verdict. */
+export async function importNodeRound(store: WorkboardStore, labels?: string[]) {
+  const { card } = await startNodeCard(store, undefined, undefined, labels);
   const running = expectDefined(await store.get(card.id), "running card");
   const claim = expectDefined(running.metadata?.claim, "claim");
   const worktree = expectDefined(nodeTicketTarget(running)?.worktree, "worktree");

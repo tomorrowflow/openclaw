@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { workboardAgentDecides } from "@openclaw/workboard-contract";
 import type {
   WorkboardCard,
@@ -23,7 +24,12 @@ import {
   reviewVerdictOf,
   type VerificationSlot,
 } from "./review-readiness.js";
-import { workboardClassRung, workboardTaskClass } from "./store-constants.js";
+import {
+  MAX_CARD_COMMENTS,
+  workboardClassRung,
+  workboardOperatorDecides,
+  workboardTaskClass,
+} from "./store-constants.js";
 import type { WorkboardAgentActor } from "./store-inputs.js";
 
 // Not in node-ticket.ts: who decides an imported round is a concern of its own.
@@ -49,7 +55,12 @@ export function nodeTicketAcceptance(params: {
   board?: Pick<WorkboardOrchestrationSettings, "classRungs" | "verifier" | "crossVerifier">;
 }): ImportedHandoff {
   const { card, worktree, actor, board } = params;
-  const { decidedBy: _decidedBy, sampled: _sampled, ...imported } = params.handoff;
+  const {
+    decidedBy: _decidedBy,
+    sampled: _sampled,
+    delegatedTo: _delegatedTo,
+    ...imported
+  } = params.handoff;
   if (!actor) {
     return imported;
   }
@@ -165,8 +176,9 @@ async function pullRequestFlowReports(
  * move to todo or ready (rework), which the handoff publishes first because
  * the rework session starts from the PR branch. Agents rework via done. An
  * agent's accept of a pull request that changes a flow report is refused: the
- * operator decides those at every rung. A deciding move records its review
- * decision.
+ * operator decides those at every rung. The board's operator delegate moves a
+ * round the operator decides as the operator, and the decision says so in a
+ * notice. A deciding move records its review decision.
  */
 export async function withImportedNodeTicketMove(params: {
   existing: WorkboardCard;
@@ -174,10 +186,14 @@ export async function withImportedNodeTicketMove(params: {
   actor?: WorkboardAgentActor;
   now: number;
   board: () => Promise<
-    Pick<WorkboardOrchestrationSettings, "classRungs" | "verifier" | "crossVerifier"> | undefined
+    | Pick<
+        WorkboardOrchestrationSettings,
+        "classRungs" | "verifier" | "crossVerifier" | "operatorDelegate"
+      >
+    | undefined
   >;
 }): Promise<WorkboardCard> {
-  const { existing, next, actor } = params;
+  const { existing, next } = params;
   const target = nodeTicketTarget(next);
   const worktree = target?.worktree;
   if (
@@ -189,12 +205,21 @@ export async function withImportedNodeTicketMove(params: {
     return next;
   }
   const rework = next.status === "todo" || next.status === "ready";
+  if (!rework && next.status !== "done") {
+    return next;
+  }
+  const board = params.actor ? await params.board() : undefined;
+  const delegate = board?.operatorDelegate;
+  const delegatedTo =
+    delegate &&
+    params.actor === `agent:${delegate.agentId}` &&
+    workboardOperatorDecides(board, next.labels, worktree.rung)
+      ? params.actor
+      : undefined;
+  const actor = delegatedTo ? undefined : params.actor;
   const refusal = rework ? importedReworkRefusal(existing, next, actor !== undefined) : undefined;
   if (refusal) {
     throw new Error(refusal);
-  }
-  if (!rework && next.status !== "done") {
-    return next;
   }
   // An agent's move passes nodeTicketAcceptance, which already demands both.
   // A probe is never reviewed, so it has no verdict to wait for.
@@ -218,13 +243,14 @@ export async function withImportedNodeTicketMove(params: {
       "This round's verification did not run: no verifier model could do its work. Re-run it with workboard.cards.verify once a verifier model is available, then decide.",
     );
   }
-  const handoff = nodeTicketAcceptance({
+  const accepted = nodeTicketAcceptance({
     card: next,
     worktree,
     handoff: worktree.handoff,
     actor,
-    board: actor ? await params.board() : undefined,
+    board,
   });
+  const handoff = delegatedTo ? { ...accepted, delegatedTo } : accepted;
   // `sampled` marks an agent's accept; its rework verdict moves on to publish the draft PR.
   if (actor && handoff.sampled !== undefined) {
     const flowReports = await pullRequestFlowReports(
@@ -257,7 +283,23 @@ export async function withImportedNodeTicketMove(params: {
     },
   };
   // A write that leaves the status alone decides nothing, as on a card that waits for its publish.
-  return next.status === existing.status
-    ? decided
-    : { ...decided, reviewDecisions: withMoveDecision(decided, params.now) };
+  if (next.status === existing.status) {
+    return decided;
+  }
+  if (!delegatedTo) {
+    return { ...decided, reviewDecisions: withMoveDecision(decided, params.now) };
+  }
+  const notice = {
+    id: randomUUID(),
+    body: `${rework ? "Sent back for rework" : "Accepted"} by ${delegatedTo.slice("agent:".length)} for the operator (board delegation).`,
+    createdAt: params.now,
+  };
+  const withNotice = {
+    ...decided,
+    metadata: {
+      ...decided.metadata,
+      comments: [...(decided.metadata.comments ?? []), notice].slice(-MAX_CARD_COMMENTS),
+    },
+  };
+  return { ...withNotice, reviewDecisions: withMoveDecision(withNotice, params.now, notice.id) };
 }

@@ -53,7 +53,9 @@ type PublishedVerification = {
  * round before the decision, or `missed` when none came first; `verdictAt` is
  * when the first one arrived. Advisory (shadow acceptance) when the operator
  * decided; `decidedBy: "agent"` when an agent decided at rung b or c, with
- * `sampled` set for its accept. The operator reworked the round when the
+ * `sampled` set for its accept. `delegated` marks an operator decision the
+ * board's operator delegate made, after reading the verdict and verification
+ * an operator decides blind. The operator reworked the round when the
  * ticket later reached rework round `round + 1`. `importedAt` and
  * `publishedAt` bound the round's wait for the decision; rounds recorded
  * before they existed lack them. `rung` is the rung the round ran at, so its
@@ -66,6 +68,7 @@ export type PublishedReviewRound = {
   publishedAt?: number;
   decidedBy?: "agent";
   sampled?: boolean;
+  delegated?: true;
   readAt?: number;
   verdictAt?: number;
   verdictSessionKey?: string;
@@ -122,6 +125,7 @@ export function publishedReviewRounds(card: CardDecisions | undefined): Publishe
         publishedAt: row.publishedAt,
         decidedBy: row.actor === "operator" ? undefined : "agent",
         sampled: row.sampled,
+        delegated: row.delegate === undefined ? undefined : true,
         readAt: row.readAt,
         verdictAt: verdicts[0]?.decidedAt,
         verdictSessionKey: verdicts.at(-1)?.sessionKey,
@@ -340,6 +344,7 @@ function moveDecision(
   handoff: ImportedHandoff,
   rework: boolean,
   decidedAt: number,
+  commentId?: string,
 ): NewDecision<MoveDecision> {
   return {
     kind: "operator_decision",
@@ -350,11 +355,13 @@ function moveDecision(
         ? "rework"
         : "accept",
     actor: handoff.decidedBy ?? "operator",
+    commentId,
     decidedAt,
     published: false,
     importedAt: handoff.importedAt,
     sampled: handoff.sampled,
     rung: worktree.rung,
+    delegate: handoff.delegatedTo,
   };
 }
 
@@ -366,14 +373,25 @@ function reworkDecided(card: WorkboardCard): boolean {
  * The card's rows with the decision its move made on its imported round,
  * `card` being the card as moved. A repeat of the round's pending decision,
  * such as the retry after a failed publish, replaces it at the end, so a
- * verdict posted in between counts for the round.
+ * verdict posted in between counts for the round. `commentId` is the notice
+ * of a delegated decision.
  */
-export function withMoveDecision(card: WorkboardCard, now: number): WorkboardReviewDecision[] {
+export function withMoveDecision(
+  card: WorkboardCard,
+  now: number,
+  commentId?: string,
+): WorkboardReviewDecision[] {
   const imported = importedRound(card);
   if (!imported) {
     return card.reviewDecisions ?? [];
   }
-  const decision = moveDecision(imported.worktree, imported.handoff, reworkDecided(card), now);
+  const decision = moveDecision(
+    imported.worktree,
+    imported.handoff,
+    reworkDecided(card),
+    now,
+    commentId,
+  );
   const rows = (card.reviewDecisions ?? []).filter(
     (row) =>
       row.kind !== "operator_decision" ||
