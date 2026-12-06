@@ -11,6 +11,9 @@ export class WorkboardVerdictModelStore extends WorkboardNodeTicketSampleStore {
    */
   private readonly verdictSessions = new Map<string, Set<string>>();
 
+  /** Runs after an agent's verdict on an imported round, which can make the round ready for its decision. */
+  onVerdict?: (card: WorkboardCard, verdictBy: WorkboardCommentSource) => Promise<void>;
+
   override async addComment(
     id: string,
     input: WorkboardCommentInput,
@@ -25,6 +28,9 @@ export class WorkboardVerdictModelStore extends WorkboardNodeTicketSampleStore {
         sessionKey,
         (this.verdictSessions.get(sessionKey) ?? new Set()).add(id),
       );
+    }
+    if (verdict?.kind === "verdict" && verdict.commentId === card.metadata?.comments?.at(-1)?.id) {
+      await this.onVerdict?.(card, verdict.actor);
     }
     return card;
   }

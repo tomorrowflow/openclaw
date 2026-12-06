@@ -89,7 +89,8 @@ export function isVerificationComment(comment: WorkboardComment): boolean {
  * answers to a ticket's questions: card comments newer than the publish or
  * the questions and Workboard's own notices since. The slot wait notice is
  * written after a review comment and is not feedback either, nor is a late
- * shadow verdict or a block reason (written with its failed notification).
+ * shadow verdict, a block reason (written with its failed notification), or
+ * the notice of a delegated decision.
  */
 export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[] {
   const handoff = nodeTicketTarget(card)?.worktree?.handoff;
@@ -98,10 +99,16 @@ export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[
   }
   const from =
     handoff.reviewFrom ?? (handoff.phase === "published" ? handoff.publishedAt : handoff.askedAt);
+  const notices = new Set(
+    (card.reviewDecisions ?? []).flatMap((row) =>
+      row.kind === "operator_decision" && row.delegate && row.commentId ? [row.commentId] : [],
+    ),
+  );
   return (card.metadata?.comments ?? []).filter(
     (comment) =>
       comment.createdAt > from &&
       comment.createdAt !== handoff.slotWaitNotedAt &&
+      !notices.has(comment.id) &&
       !isBlockReason(card, comment) &&
       !reviewVerdictOf(comment),
   );

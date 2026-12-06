@@ -1006,6 +1006,42 @@ b or c while its class is at b or c. A rung b or c round's brief asks the sessio
 subagent against the repository's `CODING_STANDARDS.md` before its `done`
 report, address the findings, and report them (see **Report** below).
 
+A board's `orchestration.operatorDelegate`, operator-set the same way, names
+the agent that decides rounds for you on this board:
+
+```json5
+{
+  id: "lindra",
+  orchestration: {
+    operatorDelegate: { agentId: "chef", automationJobId: "<chef job id>" },
+  },
+}
+```
+
+The delegate decides only the rounds you decide: a round whose class is at
+rung a, or one that ran before its class reached b. Its move of such a round
+counts as yours. It waits for the same verification and verdict you wait for,
+records no `sampled`, and opens the draft PR the way your accept does. Its own
+`Verdict:` comment does not end that wait, so if you make the board's reviewer
+agent the delegate, its rounds become decidable only at the readiness
+deadline. Like any agent, it cannot accept a pull request that changes a flow
+report; you decide those. It can
+also move the round to `todo` from review to rework it, after a comment that
+says what should change (a comment that starts with `Verdict:` is not
+feedback). Each decision adds a Workboard comment such as "Accepted by chef
+for the operator (board delegation).", which the [board feed](#board-feed)
+posts too. At rung b or c the delegate is one more agent under the agent
+rules, and any other agent is still refused at rung a. The delegate reads the
+verdict and verification before it decides, so its rounds leave the blind
+agreement counts (see [Trust KPIs](#trust-kpis)). With `automationJobId` set,
+a `Verdict:` comment from another agent that makes such a round ready to
+decide runs that job right away, once per verdict. A verdict posted before
+its round's verification ended runs nothing, and the job's own schedule picks
+the round up. Saving refuses an `agentId` that is not a canonical agent id:
+up to 64 lower-case letters, digits, `_`, or `-`, starting with a letter or
+digit. `operatorDelegate: null` takes the delegation back,
+from the next move on.
+
 A board's `orchestration.verifier`, operator-set the same way, runs an
 independent verification of every imported round (see **Verification**
 below): `{ agentId: "verifier", model: "openai/gpt-6-sol" }` names the agent
@@ -1877,7 +1913,8 @@ tickets whose every round had a verdict and every verdict agreed, and
 `verdictMissed` rounds, which count in neither rate, with `verdictMissedRecent`
 for those among the newest 10 rounds by publish time. A round accepted and then
 reopened later counts as reworked once its rework round starts. These counts
-cover only rounds the operator moved to `done`. A board automation job can fall back to
+cover only rounds the operator decided, and leave out rounds the board's
+operator delegate decided for them: it reads the verdict before it decides. A board automation job can fall back to
 other models, so its verdicts are not one reviewer's: `verdictModels` splits
 the board's `verdictRounds` and `verdictAgreedRounds` by the `provider/model`
 that ran each round's newest verdict, which the verdict's review decision
@@ -1898,7 +1935,7 @@ GitHub state that the projection does not have. On a one-board projection
 `rung: "b"` or `rung: "c"` when it ran there. The counts report `verifiedRounds` and
 `verifierFailed` (verdict `fail`), then score the verifier against the person
 who decided without seeing it: `verifierScoredRounds` are verified rounds an
-operator decided at rung a (a rung b round shows the operator its
+operator decided at rung a, other than the operator delegate's (a rung b round shows the operator its
 verification, so their decision is not independent of it) plus sampled agent
 accepts (an agent's rework after a `fail` agrees with itself and is not
 scored), `verifierAgreedRounds` those where `pass` met no rework or a
@@ -2050,7 +2087,10 @@ Every row has the `round`, `decidedAt`, and where recorded the actor's
 `sessionKey` and the `commentId` of the comment that carries the decision. A
 verification row adds `model`, `startedAt` and, once the operator recorded a
 visual check, `visual`. A decision row adds `importedAt`, `rung`, `sampled`
-for an agent's accept, and `readAt`; its `published` turns true with
+for an agent's accept, and `readAt`. A decision the board's
+[operator delegate](#node-tickets) made keeps `actor: "operator"` and adds
+`delegate: "agent:<id>"`, with the `commentId` of the notice that names it; a
+published round then reads `delegated: true`. Its `published` turns true with
 `publishedAt` when the round's draft PR is pushed. A decision whose publish failed stays unpublished, and a retry with the same outcome replaces it. A re-run (`workboard.cards.verify`) removes the round's verification rows. Only Workboard writes these rows; card updates, agent tools, and creates
 cannot. Operator reads leave out the verdict and verification rows of a round
 that waits for the operator's decision, as they hide its verdict comment. A

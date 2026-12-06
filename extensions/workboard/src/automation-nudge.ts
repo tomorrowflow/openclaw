@@ -1,11 +1,15 @@
-import type { WorkboardCard } from "@openclaw/workboard-contract";
+import type {
+  WorkboardBoardSummary,
+  WorkboardCard,
+  WorkboardCommentSource,
+} from "@openclaw/workboard-contract";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isCronSessionKey } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginService } from "../api.js";
 import { workboardCardStage } from "./card-stage.js";
 import { nodeTicketTarget } from "./node-ticket.js";
 import { cardBoardId } from "./store-card-helpers.js";
-import { MAX_CARDS } from "./store-constants.js";
+import { MAX_CARDS, workboardOperatorDecides } from "./store-constants.js";
 import type { WorkboardStore } from "./store.js";
 
 const WORKBOARD_AUTOMATION_NUDGE_DEBOUNCE_MS = 60_000;
@@ -25,7 +29,18 @@ type WorkboardAutomationNudgeInput = {
    * except on a node ticket that holds it (see `commentLeftToNodeTicket`).
    */
   operatorComment?: boolean;
+  /**
+   * An agent's `Verdict:` comment, which can make a round the operator decides
+   * ready: it runs the board's operator delegate job instead, unless the
+   * delegate posted it.
+   */
+  verdictBy?: WorkboardCommentSource;
 };
+
+/** Which of a board's jobs a nudge runs: its automation, or its operator delegate's. */
+type NudgeRole = "automation" | "delegate";
+
+type NudgeBoard = Pick<WorkboardBoardSummary, "id" | "automationJobId" | "orchestration">;
 
 type WorkboardAutomationNudgeService = OpenClawPluginService & {
   stop: () => void;
@@ -98,6 +113,23 @@ function nodeTicketNeedsAutomation(card: WorkboardCard): boolean {
   }
 }
 
+/** Whether a node ticket's round waits for the operator's decision, which the board's delegate may make. */
+function roundWaitsOnDelegate(board: NudgeBoard, card: WorkboardCard): boolean {
+  const stage = workboardCardStage(card)?.kind;
+  const worktree = nodeTicketTarget(card)?.worktree;
+  return (
+    (stage === "awaiting_review" || stage === "review_incomplete") &&
+    worktree !== undefined &&
+    workboardOperatorDecides(board.orchestration, card.labels, worktree.rung)
+  );
+}
+
+function roleJob(board: NudgeBoard, role: NudgeRole): string | undefined {
+  return role === "delegate"
+    ? board.orchestration?.operatorDelegate?.automationJobId
+    : board.automationJobId;
+}
+
 /**
  * Whether an operator comment on a node ticket is left to the ticket rather
  * than to the board automation: the next round's brief carries it, whether
@@ -124,6 +156,7 @@ export function createWorkboardAutomationNudgeService(params: {
 
   const nudgeBoard = async (
     boardId: string,
+    role: NudgeRole,
     jobId: string,
     owner: NudgeOwner,
     rerunCount: number,
@@ -133,7 +166,9 @@ export function createWorkboardAutomationNudgeService(params: {
     if (state.owner !== owner) {
       return;
     }
-    const existing = state.pendingByBoard.get(boardId);
+    // The delegate's job keeps a debounce of its own beside the board's job.
+    const key = role === "delegate" ? `${boardId}\u0000delegate` : boardId;
+    const existing = state.pendingByBoard.get(key);
     if (existing) {
       // A node ticket's done report nudges at agent_end, and its import reaches
       // review moments later; the automation must still see the review.
@@ -151,7 +186,7 @@ export function createWorkboardAutomationNudgeService(params: {
     const expiresAt = performance.now() + WORKBOARD_AUTOMATION_NUDGE_DEBOUNCE_MS;
     // The board entry owns both the in-flight request and its cooldown, so a
     // second lifecycle event can never overlap the first automation run request.
-    state.pendingByBoard.set(boardId, pending);
+    state.pendingByBoard.set(key, pending);
     try {
       const enqueueRun = owner.getCron?.()?.enqueueRun;
       if (!enqueueRun) {
@@ -188,17 +223,18 @@ export function createWorkboardAutomationNudgeService(params: {
       // lifecycle synchronization or card state.
       owner.logger.warn(`workboard automation nudge failed for board ${boardId}: ${String(error)}`);
     } finally {
-      if (state.owner === owner && state.pendingByBoard.get(boardId) === pending) {
+      if (state.owner === owner && state.pendingByBoard.get(key) === pending) {
         pending.timer = setTimeout(
           () => {
-            if (state.pendingByBoard.get(boardId) === pending) {
-              state.pendingByBoard.delete(boardId);
+            if (state.pendingByBoard.get(key) === pending) {
+              state.pendingByBoard.delete(key);
               if (pending.rerun) {
                 // Reread the board: its automation may have changed or gone meanwhile.
                 void nudgeBoards(
                   new Map([[boardId, pending.rerunGated !== false]]),
                   owner,
                   pending.rerunCount + 1,
+                  role,
                 );
               }
             }
@@ -215,21 +251,49 @@ export function createWorkboardAutomationNudgeService(params: {
     gatedByBoard: ReadonlyMap<string, boolean>,
     owner: NudgeOwner,
     rerunCount: number,
+    role: NudgeRole = "automation",
   ) => {
     try {
-      const automationByBoard = new Map(
-        (await params.store.listBoards()).boards.flatMap((board) =>
-          board.automationJobId ? [[board.id, board.automationJobId] as const] : [],
-        ),
-      );
+      const boards = new Map((await params.store.listBoards()).boards.map((b) => [b.id, b]));
       await Promise.all(
         [...gatedByBoard].flatMap(([boardId, gated]) => {
-          const jobId = automationByBoard.get(boardId);
-          return jobId ? [nudgeBoard(boardId, jobId, owner, rerunCount, gated)] : [];
+          const board = boards.get(boardId);
+          const jobId = board && roleJob(board, role);
+          return jobId ? [nudgeBoard(boardId, role, jobId, owner, rerunCount, gated)] : [];
         }),
       );
     } catch (error) {
       owner.logger.warn(`workboard automation nudge failed: ${String(error)}`);
+    }
+  };
+
+  /**
+   * Runs the delegate job of each card's board whose round the verdict made
+   * ready for a decision the delegate may make. Accepted edge case: a verdict
+   * posted before its round's verification ended nudges nothing, and the
+   * delegate job's own schedule picks the round up.
+   */
+  const nudgeDelegates = async (
+    cards: readonly WorkboardCard[],
+    verdictBy: WorkboardCommentSource,
+    owner: NudgeOwner,
+  ) => {
+    try {
+      const boards = new Map((await params.store.listBoards()).boards.map((b) => [b.id, b]));
+      await Promise.all(
+        cards.flatMap((card) => {
+          const board = boards.get(cardBoardId(card));
+          const delegate = board?.orchestration?.operatorDelegate;
+          return board &&
+            delegate?.automationJobId &&
+            verdictBy !== `agent:${delegate.agentId}` &&
+            roundWaitsOnDelegate(board, card)
+            ? [nudgeBoard(board.id, "delegate", delegate.automationJobId, owner, 0, false)]
+            : [];
+        }),
+      );
+    } catch (error) {
+      owner.logger.warn(`workboard delegate nudge failed: ${String(error)}`);
     }
   };
 
@@ -248,6 +312,7 @@ export function createWorkboardAutomationNudgeService(params: {
             ? [
                 nudgeBoard(
                   board.id,
+                  "automation",
                   board.automationJobId,
                   owner,
                   WORKBOARD_AUTOMATION_NUDGE_MAX_RERUNS,
@@ -295,6 +360,10 @@ export function createWorkboardAutomationNudgeService(params: {
           workboardCardStage(card)?.kind !== "grilling" && !card.metadata?.automation?.probe,
       );
       if (!owner || isCronOriginSession(input.sessionKey) || cards.length === 0) {
+        return;
+      }
+      if (input.verdictBy) {
+        await nudgeDelegates(cards, input.verdictBy, owner);
         return;
       }
       // Only node ticket turn ends and comments a node ticket holds are gated: any other card's

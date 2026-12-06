@@ -3,6 +3,7 @@ import {
   type WorkboardBoardFeed,
   type WorkboardBoardMetadata,
   type WorkboardClassRung,
+  type WorkboardOperatorDelegate,
   type WorkboardOrchestrationSettings,
   type WorkboardPreviewSecretRef,
   type WorkboardPreviewSettings,
@@ -10,6 +11,7 @@ import {
   type WorkboardVerifierSettings,
 } from "@openclaw/workboard-contract";
 import { resolveOptionalIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import { isSecretRef, isValidSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeHeldPaths } from "./held-paths.js";
@@ -166,6 +168,9 @@ function normalizeOrchestration(
     : fallback?.preview;
   const env = Object.hasOwn(record, "env") ? normalizeProjectEnv(record.env) : fallback?.env;
   const feed = Object.hasOwn(record, "feed") ? normalizeBoardFeed(record.feed) : fallback?.feed;
+  const operatorDelegate = Object.hasOwn(record, "operatorDelegate")
+    ? normalizeOperatorDelegate(record.operatorDelegate)
+    : fallback?.operatorDelegate;
   const links = Object.hasOwn(record, "links")
     ? normalizeBoardLinks(record.links)
     : fallback?.links;
@@ -193,6 +198,7 @@ function normalizeOrchestration(
     ...(preview ? { preview } : {}),
     ...(env ? { env } : {}),
     ...(feed ? { feed } : {}),
+    ...(operatorDelegate ? { operatorDelegate } : {}),
     ...(links ? { links } : {}),
     ...(secrets ? { secrets } : {}),
   };
@@ -222,6 +228,31 @@ function normalizeBoardFeed(value: unknown): WorkboardBoardFeed | undefined {
     ...(operatorId ? { operatorId } : {}),
     ...(agentId ? { agentId } : {}),
   };
+}
+
+// `operatorDelegate: null` takes the delegation back.
+function normalizeOperatorDelegate(value: unknown): WorkboardOperatorDelegate | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new Error("operatorDelegate must be { agentId, automationJobId? } or null.");
+  }
+  const agentId = normalizeOptionalString(value.agentId);
+  const canonical = agentId ? normalizeAgentIdStrict(agentId) : undefined;
+  // The delegate's moves carry `agent:<canonical id>`, so any other spelling would never match.
+  if (!agentId || !canonical?.ok || canonical.value !== agentId) {
+    throw new Error(
+      "operatorDelegate needs a canonical agentId: up to 64 lower-case letters, digits, _ or -, starting with a letter or digit.",
+    );
+  }
+  const automationJobId = normalizeBoundedString(
+    value.automationJobId,
+    undefined,
+    128,
+    "operatorDelegate automationJobId",
+  );
+  return { agentId, ...(automationJobId ? { automationJobId } : {}) };
 }
 
 const MAX_PROJECT_ENV_VALUE_CHARS = 1000;

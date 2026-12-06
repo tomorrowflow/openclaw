@@ -195,11 +195,17 @@ function isAgentAccept(review: PublishedReviewRound): boolean {
   return review.decidedBy === "agent" && review.verdict === "accept";
 }
 
+// The operator decided the round without its verdict in view: their operator
+// delegate read the verdict and verification before deciding.
+function decidedByOperatorBlind(review: PublishedReviewRound): boolean {
+  return review.decidedBy === undefined && review.delegated !== true;
+}
+
 // A person decided the round without the verification in view: the operator on
 // a rung a round (a rung b round shows it), or the reader of a sampled agent accept.
 function decidedBlindToVerification(review: PublishedReviewRound): boolean {
   return (
-    (review.decidedBy === undefined && !workboardAgentDecides(review.rung)) ||
+    (decidedByOperatorBlind(review) && !workboardAgentDecides(review.rung)) ||
     (isAgentAccept(review) && review.sampled === true)
   );
 }
@@ -269,8 +275,8 @@ function countTickets(tickets: readonly TicketFacts[]): WorkboardTrustCounts {
     counts.verifierCatches += scored.filter(
       (review) => review.verification?.verdict !== "pass" && verificationAgrees(ticket, review),
     ).length;
-    // Shadow agreement scores the operator's decisions only; an agent's own accept agrees with itself.
-    const shadow = ticket.reviews.filter((review) => review.decidedBy === undefined);
+    // Shadow agreement scores the operator's blind decisions only; an agent's own accept agrees with itself.
+    const shadow = ticket.reviews.filter(decidedByOperatorBlind);
     const rounds = shadow.filter((review) => review.verdict !== "missed");
     const agreed = rounds.filter((review) => verdictAgrees(ticket, review)).length;
     const missed = shadow.length - rounds.length;
@@ -306,7 +312,7 @@ function countTickets(tickets: readonly TicketFacts[]): WorkboardTrustCounts {
   }
   // Rounds from before publish times were recorded sort as the oldest.
   counts.verdictMissedRecent = tickets
-    .flatMap((ticket) => ticket.reviews.filter((review) => review.decidedBy === undefined))
+    .flatMap((ticket) => ticket.reviews.filter(decidedByOperatorBlind))
     .toSorted((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
     .slice(0, RECENT_VERDICTS)
     .filter((review) => review.verdict === "missed").length;
@@ -352,8 +358,8 @@ function countVerdictModels(
   const byModel = new Map<string | undefined, { rounds: number; agreed: number }>();
   for (const ticket of tickets) {
     for (const review of ticket.reviews) {
-      // The same rounds as verdictRounds: operator-decided, with a verdict.
-      if (review.decidedBy !== undefined || review.verdict === "missed") {
+      // The same rounds as verdictRounds: decided blind by the operator, with a verdict.
+      if (!decidedByOperatorBlind(review) || review.verdict === "missed") {
         continue;
       }
       const entry = byModel.get(review.verdictModel) ?? { rounds: 0, agreed: 0 };

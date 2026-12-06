@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 // Workboard tests cover the trust KPI projection's weekly buckets and class grouping.
 import type { WorkboardCard, WorkboardNodeWorktree } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
@@ -389,6 +390,36 @@ describe("projectWorkboardTrust", () => {
       { taskClass: "server", rung: "a", agentAccepts: 0 },
     ]);
     expect(projectWorkboardTrust(cards, "all", MONDAY).classes[0]).not.toHaveProperty("rung");
+  });
+
+  it("leaves a round the operator delegate decided out of the shadow and verifier agreement", () => {
+    const at = MONDAY + HOUR;
+    const verification = { verdict: "pass" as const };
+    const cards = [
+      ticket("blind", {
+        createdAt: MONDAY,
+        worktree: { ...published(at), reviews: [{ round: 0, verdict: "accept", verification }] },
+      }),
+      ticket("delegated", {
+        createdAt: MONDAY,
+        worktree: { ...published(at), reviews: [{ round: 0, verdict: "rework", verification }] },
+      }),
+    ];
+    const delegated = expectDefined(cards[1], "delegated ticket");
+    delegated.reviewDecisions = delegated.reviewDecisions?.map((row) =>
+      row.kind === "operator_decision" ? { ...row, delegate: "agent:chef" } : row,
+    );
+
+    expect(projectWorkboardTrust(cards, "app", MONDAY).total).toMatchObject({
+      tickets: 2,
+      accepted: 2,
+      verdictRounds: 1,
+      verdictAgreedRounds: 1,
+      verdictMissed: 0,
+      verifiedRounds: 2,
+      verifierScoredRounds: 1,
+      agentAccepts: 0,
+    });
   });
 
   it("scores verifications against the person who decided, leaving an agent's own rework out", () => {

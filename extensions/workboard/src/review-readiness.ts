@@ -84,16 +84,18 @@ export function isBlockReason(card: WorkboardCard, comment: WorkboardComment): b
   );
 }
 
-/** When the first verdict comment between `from` and `to` arrived. */
+/** When the first verdict comment between `from` and `to` arrived, other than one by `excludedSource`. */
 export function firstVerdictAt(
   card: WorkboardCard,
   from: number,
   to = Number.POSITIVE_INFINITY,
+  excludedSource?: WorkboardComment["source"],
 ): number | undefined {
   return card.metadata?.comments?.find(
     (comment) =>
       comment.createdAt >= from &&
       comment.createdAt <= to &&
+      (excludedSource === undefined || comment.source !== excludedSource) &&
       reviewVerdictOf(comment) !== undefined,
   )?.createdAt;
 }
@@ -208,17 +210,20 @@ function nodeVerifiedAt(
  * Whether an imported round has what its decision needs: its verifications
  * (see `nodeVerifiedAt`) and the board automation's verdict comment. Past the
  * deadline a round still missing either is `incomplete`, and the operator may
- * decide it anyway. Reads comments only for whether a verdict exists.
+ * decide it anyway. Reads comments only for whether a verdict exists. A
+ * verdict by `excludedSource`, the operator delegate deciding the round, does
+ * not count: the delegate cannot clear its own wait.
  */
 export function nodeReviewReadiness(
   card: WorkboardCard,
   worktree: WorkboardNodeWorktree,
   handoff: ImportedHandoff,
   now: number,
+  excludedSource?: WorkboardComment["source"],
 ): NodeReviewReadiness {
   const verifiedAt = nodeVerifiedAt(worktree, handoff);
   const noVerification = verifiedAt === undefined;
-  const verdictAt = firstVerdictAt(card, handoff.importedAt);
+  const verdictAt = firstVerdictAt(card, handoff.importedAt, undefined, excludedSource);
   const noVerdict = verdictAt === undefined;
   if (!noVerification && !noVerdict) {
     return { kind: "ready", since: Math.max(verifiedAt, verdictAt) };
