@@ -265,8 +265,13 @@ export function createWorkboardHealthService(params: {
   const readAccount = async (
     cfg: OpenClawConfig,
     agentId: string,
-  ): Promise<WorkboardHealthAccountFacts> => {
-    const { provider, model } = runtime.modelConfig.resolveDefaultModelForAgent({ cfg, agentId });
+  ): Promise<WorkboardHealthAccountFacts | undefined> => {
+    const defaultModel = runtime.modelConfig.resolveDefaultModelForAgent({ cfg, agentId });
+    // An agent with no configured model has no inference account to report.
+    if (!defaultModel) {
+      return undefined;
+    }
+    const { provider, model } = defaultModel;
     const profiles = await readFact(async () => {
       const authStore = await runtime.modelAuth.ensureAuthProfileStoreAsync(
         resolveAgentDir(cfg, agentId),
@@ -304,7 +309,11 @@ export function createWorkboardHealthService(params: {
       const [jobs, nodes, accounts] = await Promise.all([
         readFact(readJobs),
         readFact(async () => (await runtime.nodes.list()).nodes),
-        readFact(() => Promise.all(scope.agentIds.map((agentId) => readAccount(cfg, agentId)))),
+        readFact(async () =>
+          (await Promise.all(scope.agentIds.map((agentId) => readAccount(cfg, agentId)))).filter(
+            (account) => account !== undefined,
+          ),
+        ),
       ]);
       const feed = params.feed?.health();
       return {

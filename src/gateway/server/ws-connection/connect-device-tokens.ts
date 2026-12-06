@@ -29,6 +29,7 @@ type DeviceTokenInputs = Pick<
   | "sessionUsesSharedGatewayAuth"
   | "sessionSharedGatewaySessionGeneration"
   | "deviceTokenSharedGatewaySessionGeneration"
+  | "tailscaleBrowserDeviceTokenGeneration"
   | "handoffBootstrapProfile"
   | "authResult"
   | "remoteIngressPrincipal"

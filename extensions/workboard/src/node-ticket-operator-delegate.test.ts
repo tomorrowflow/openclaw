@@ -131,7 +131,9 @@ describe("Workboard operator delegate", () => {
     expect(warn).not.toHaveBeenCalled();
     const reworking = await store.get(card.id);
     expect(reworking?.status).toBe("running");
-    expect(nodeTicketTarget(reworking)?.worktree?.rework).toMatchObject({ round: 1 });
+    expect(nodeTicketTarget(expectDefined(reworking, "card"))?.worktree?.rework).toMatchObject({
+      round: 1,
+    });
     expect(lastBrief(gateway)).toContain("Rename the flag to --strict.");
     expect(lastBrief(gateway)).not.toContain("board delegation");
   });
@@ -185,7 +187,8 @@ describe("Workboard operator delegate", () => {
     await postVerdict(store, card.id, "Verdict: accept");
     await move(store, "chef", card.id, "done");
 
-    const handoff = nodeTicketTarget(await store.get(card.id))?.worktree?.handoff;
+    const handoff = nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree
+      ?.handoff;
     expect(handoff).toMatchObject({ decidedBy: "agent:chef", sampled: expect.any(Boolean) });
     expect(handoff).not.toHaveProperty("delegatedTo");
   });

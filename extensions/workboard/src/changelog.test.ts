@@ -152,19 +152,20 @@ describe("changelog merge windows", () => {
 });
 
 describe("changelog view", () => {
-  const entry = (confirmedHealth?: WorkboardChangelogView["entries"][number]["confirmedHealth"]) =>
-    ({
-      id: "entry-1",
-      boardId: "app",
-      kind: "period",
-      windowStart: NOW - 8 * DAY,
-      windowEnd: NOW - 7 * DAY,
-      createdAt: NOW - 7 * DAY,
-      narrative: "n",
-      proposedHealth: { level: "on_track", reason: "Steady." },
-      facts: { cards: [], reworks: [], rungChanges: [] },
-      ...(confirmedHealth ? { confirmedHealth } : {}),
-    }) as const;
+  const entry = (
+    confirmedHealth?: WorkboardChangelogView["entries"][number]["confirmedHealth"],
+  ): WorkboardChangelogView["entries"][number] => ({
+    id: "entry-1",
+    boardId: "app",
+    kind: "period",
+    windowStart: NOW - 8 * DAY,
+    windowEnd: NOW - 7 * DAY,
+    createdAt: NOW - 7 * DAY,
+    narrative: "n",
+    proposedHealth: { level: "on_track", reason: "Steady." },
+    facts: { cards: [], reworks: [], rungChanges: [] },
+    ...(confirmedHealth ? { confirmedHealth } : {}),
+  });
   const confirmed = { level: "on_track", confirmedAt: NOW - 8 * DAY } as const;
 
   it("keeps an unconfirmed newest entry confirmable at the confirmed level", () => {
@@ -180,7 +181,10 @@ describe("changelog view", () => {
   });
 
   it("flags a proposal that differs and offers none once the newest entry is confirmed", () => {
-    const differing = { ...entry(), proposedHealth: { level: "blocked", reason: "CI down." } };
+    const differing = {
+      ...entry(),
+      proposedHealth: { level: "blocked" as const, reason: "CI down." },
+    };
 
     expect(
       projectChangelogView([differing], confirmed, undefined, NOW).health.proposal,
