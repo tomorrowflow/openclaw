@@ -24,15 +24,21 @@ function isOutputCapError(error: unknown): error is { stdout: string } {
 /**
  * One file's diff in one node ticket round, read from the host clone, which
  * holds every imported round. Only files the round's import recorded can be
- * read; a rename diffs from its recorded previous path.
+ * read; a rename diffs from its recorded previous path. Without a round it
+ * reads the newest round that recorded changes.
  */
 export async function readNodeTicketChangeDiff(
   card: WorkboardCard,
-  round: number,
+  requestedRound: number | undefined,
   path: string,
-): Promise<WorkboardChangeDiffResult> {
+): Promise<WorkboardChangeDiffResult & { round: number }> {
   const target = nodeTicketTarget(card);
-  const changes = target?.worktree?.rounds?.find((entry) => entry.round === round)?.changes;
+  const rounds = target?.worktree?.rounds;
+  const round = requestedRound ?? rounds?.findLast((entry) => entry.changes)?.round;
+  if (round === undefined) {
+    throw new Error(`card ${card.id} has no node ticket round with recorded changes`);
+  }
+  const changes = rounds?.find((entry) => entry.round === round)?.changes;
   const file = changes?.files.find((entry) => entry.path === path);
   if (!target || !changes || !file) {
     throw new Error(`changed file not found: round ${round} ${path}`);
@@ -76,6 +82,6 @@ export async function readNodeTicketChangeDiff(
     capped = true;
   }
   return diff.length <= MAX_DIFF_CHARS && !capped
-    ? { diff, truncated: false }
-    : { diff: truncateUtf16Safe(diff, MAX_DIFF_CHARS), truncated: true };
+    ? { round, diff, truncated: false }
+    : { round, diff: truncateUtf16Safe(diff, MAX_DIFF_CHARS), truncated: true };
 }

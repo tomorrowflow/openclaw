@@ -301,6 +301,8 @@ describe("workboard tools", () => {
       const all = await list({});
       expect(all.find((entry) => entry.id === card.id)?.operatorCommentUnanswered).toBe(true);
       expect(all.find((entry) => entry.id === older.id)?.operatorCommentUnanswered).toBeUndefined();
+      const waiting = await list({ operatorCommentUnanswered: true, limit: 1 });
+      expect(waiting.map((entry) => entry.id)).toEqual([card.id]);
 
       await runTool(tools, "comment", { id: card.id, body: "**Research results** (Fróði)" });
       const changed = await list({ updatedSince: 1_500 });
