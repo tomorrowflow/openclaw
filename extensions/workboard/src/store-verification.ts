@@ -110,11 +110,11 @@ export function normalizeWithoutVerifications(
   existing: WorkboardCard,
   options: WorkboardUpdateCardOptions,
 ): WorkboardMetadata {
+  // The fork's update options carry owned writes (target, start request, review
+  // decisions) that normalizeMetadata reads, so all of them pass through.
   return normalizeMetadata(patch, splitVerifications(existing).metadata, {
-    automationLaunch: options.automationLaunch,
+    ...options,
     allowDependencyLinks: options.allowMetadataDependencyLinks !== false,
-    preserveProofId: options.preserveProofId,
-    preserveNotificationId: options.preserveNotificationId,
   });
 }
 

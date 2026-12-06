@@ -158,7 +158,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const replaced = await createSandboxBackend(params);
       expect(replaced.configLabel).toBe("fixture:replacement");
       expect(calls("create")).toHaveLength(2);
-      expect(calls("inspect")).toHaveLength(inspections + 2);
+      // Fork: a hash mismatch also reads the configHashParts label to log what changed.
+      expect(calls("inspect")).toHaveLength(inspections + 3);
 
       // An override of a built-in ID still relies on the generic publisher.
       using overrides = new DisposableStack();
