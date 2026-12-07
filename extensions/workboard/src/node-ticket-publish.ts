@@ -10,6 +10,7 @@ import {
   HandoffSupersededError,
   isVerificationComment,
   nodeTicketTarget,
+  hostGit,
   requireHostGit,
   STANDARDS_REVIEW_LABEL,
 } from "./node-ticket.js";
@@ -219,8 +220,11 @@ function htmlUrl(value: unknown): string | undefined {
  */
 type DraftPullRequest = {
   url: string;
-  /** The branch's PR already merged this exact commit, so none was opened. */
-  merged?: true;
+  /**
+   * The head the branch's merged PR merged: this round's commit, or another
+   * one when the round only merged the base branch. Nothing was pushed or opened.
+   */
+  mergedHead?: string;
   reused?: {
     repo: string;
     token: string;
@@ -305,24 +309,38 @@ async function pushAndOpenDraft(
   const existing = htmlUrl(first);
   // A rework round without new commits leaves the head where a merged PR left
   // it. GitHub refuses a PR with no commits, so the merged one stands, and the
-  // push is skipped so it never revives a merged branch GitHub deleted.
+  // push is skipped so it never revives a merged branch GitHub deleted. A round
+  // whose own commits are only merges, such as one that cleared a base
+  // conflict, delivers nothing its merged PR lacks, even when someone resolved
+  // the conflict by hand and merged that PR at another head.
   const closed = existing
     ? undefined
     : await githubApi(access, token, "GET", `/repos/${repo}/pulls?state=closed&head=${head}`);
-  const merged = htmlUrl(
-    Array.isArray(closed)
-      ? closed.find(
-          (pull) =>
-            isRecord(pull) &&
-            typeof pull.merged_at === "string" &&
-            isRecord(pull.head) &&
-            pull.head.sha === headCommit,
-        )
-      : undefined,
-  );
+  const rework = item.rework;
+  const ownCommits =
+    Array.isArray(closed) && rework?.startCommit
+      ? await hostGit(hostRepoPath, [
+          "rev-list",
+          "--count",
+          "--first-parent",
+          "--no-merges",
+          `${rework.startCommit}..${headCommit}`,
+        ])
+      : undefined;
+  const mergeOnly = ownCommits?.code === 0 && ownCommits.stdout.trim() === "0";
+  const merged = Array.isArray(closed)
+    ? closed.find(
+        (pull) =>
+          isRecord(pull) &&
+          typeof pull.merged_at === "string" &&
+          isRecord(pull.head) &&
+          (pull.head.sha === headCommit || (mergeOnly && htmlUrl(pull) === rework?.pullRequestUrl)),
+      )
+    : undefined;
+  const mergedUrl = htmlUrl(merged);
   await assertCurrent();
-  if (merged) {
-    return { url: merged, merged: true };
+  if (mergedUrl && isRecord(merged) && isRecord(merged.head)) {
+    return { url: mergedUrl, mergedHead: String(merged.head.sha) };
   }
   // The token travels as an environment-only header, never in argv or the clone's config.
   const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -556,7 +574,7 @@ export async function publishNodeTicket(params: {
         reviewFrom: reviewedAt(item),
         pullRequestUrl,
         pullRequest: {
-          state: pullRequest.merged ? "merged" : draft ? "draft" : "open",
+          state: pullRequest.mergedHead !== undefined ? "merged" : draft ? "draft" : "open",
           checkedAt: publishedAt,
         },
       },
@@ -620,12 +638,16 @@ export async function publishNodeTicket(params: {
       );
     }
   }
-  if (pullRequest.merged) {
+  const { mergedHead } = pullRequest;
+  if (mergedHead !== undefined) {
     await store.addNodeTicketNotice(
       card.id,
       {
         worktreePath: item.worktreePath,
-        body: `${pullRequestUrl} already merged ${item.headCommit.slice(0, 12)}, so no new PR was opened.`,
+        body:
+          mergedHead === item.headCommit
+            ? `${pullRequestUrl} already merged ${item.headCommit.slice(0, 12)}, so no new PR was opened.`
+            : `${pullRequestUrl} was already merged at ${mergedHead.slice(0, 12)}. This round only merged the base branch, so ${item.headCommit.slice(0, 12)} was not pushed and no new PR was opened.`,
         applies: () => true,
       },
       scope,

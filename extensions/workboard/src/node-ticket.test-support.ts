@@ -743,3 +743,18 @@ export async function finishNodeTicket(params: {
     sweepingNodes,
   };
 }
+
+/** Imports the ticket, points the host clone at a GitHub origin, and accepts the card. */
+export async function acceptImportedTicket(
+  params: { sourceUrl?: string; verdict?: string; messages?: unknown[] } = {},
+) {
+  const ticket = await finishNodeTicket({ messages: params.messages });
+  await ticket.handoffs.resume(ticket.warn);
+  if (params.sourceUrl) {
+    await ticket.store.update(ticket.card.id, { sourceUrl: params.sourceUrl });
+  }
+  await postVerdict(ticket.store, ticket.card.id, params.verdict);
+  git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+  await ticket.store.move(ticket.card.id, "done", undefined);
+  return ticket;
+}
