@@ -19,6 +19,7 @@ import {
   strictObject,
   workspaceField,
 } from "./tools-card-mutations.js";
+import { summarizeCard } from "./tools-card-views.js";
 
 const CardIdSchema = strictObject({
   id: cardIdField(),
@@ -237,6 +238,7 @@ const toolSchemas = {
   dispatch: strictObject({
     boardId: Type.Optional(Type.String({ description: "Optional board id filter." })),
   }),
+  start: strictObject({ id: cardIdField() }),
   worker_log: strictObject({
     id: cardIdField(),
     level: Type.Optional(Type.String({ description: "info, warning, or error." })),
@@ -500,6 +502,21 @@ export function createWorkboardOrchestrationTools(params: {
         const record = asNonArrayRecord(rawParams);
         const result = await store.dispatch({ boardId: record.boardId });
         return jsonResult(redactDispatchResult(result));
+      },
+    },
+    {
+      name: "workboard_start",
+      label: "Workboard Start",
+      description:
+        "Start a node ticket's first round through the start queue, as the operator's Start does. Only on a board whose orchestration.agentStarts names you, for a class at one of its rungs, and within its starts per 24 hours; a refusal names which limit it hit. The ticket starts when its parents' PRs are merged and a node-ticket slot is free.",
+      parameters: toolSchemas.start,
+      execute: async (_toolCallId, rawParams) => {
+        const id = readStringParam(asNonArrayRecord(rawParams), "id", { required: true });
+        if (!params.agentId) {
+          throw new Error("workboard_start needs an agent session.");
+        }
+        const card = await store.requestAgentNodeTicketStart(id, params.agentId);
+        return jsonResult({ card: summarizeCard(card) });
       },
     },
     {

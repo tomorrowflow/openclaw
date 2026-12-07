@@ -614,6 +614,8 @@ export type WorkboardAutomation = {
   maxRetries?: number;
   scheduledAt?: number;
   probe?: WorkboardProbe;
+  /** Set by an agent's start (`workboard_start`); host-owned, raw metadata cannot set it. */
+  agentStart?: WorkboardAgentStart;
   summary?: string;
   /** Written only by workboard_verify; raw metadata patches cannot add entries. */
   verifications?: WorkboardVerification[];
@@ -723,7 +725,30 @@ export type WorkboardOrchestrationSettings = {
    * operator decides them. Operator-set only.
    */
   operatorDelegate?: WorkboardOperatorDelegate;
+  /**
+   * The agent that may start this board's node tickets, through the start
+   * queue, within a daily ceiling. Absent or null = only the operator starts
+   * them. Operator-set only.
+   */
+  agentStarts?: WorkboardAgentStarts;
 } & WorkboardBoardInfo;
+
+/**
+ * A board's agent start ceiling (FAC-34): `agentId` may start up to `perDay`
+ * node tickets in any rolling 24 hours, each of a class at one of `rungs`
+ * (a class without a rung is at a).
+ */
+export type WorkboardAgentStarts = {
+  agentId: string;
+  perDay: number;
+  rungs: WorkboardRung[];
+};
+
+/** The agent whose start request first started a node ticket, and when it asked. */
+export type WorkboardAgentStart = {
+  agentId: string;
+  requestedAt: number;
+};
 
 /**
  * A board's operator delegate. `automationJobId` is the delegate's job, run

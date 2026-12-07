@@ -111,6 +111,12 @@ export type WorkboardTrustResult = {
   smartZoneTokens: number;
   total: WorkboardTrustCounts;
   /**
+   * The tickets an agent started (FAC-34), counted alone; the operator's
+   * share is `total` minus these. Absent while no agent started a ticket.
+   */
+  agentStarted?: WorkboardTrustCounts;
+  /**
+   * `agentStarted` as for `total`.
    * `rung` is the board's rung for the class; only a one-board projection has it.
    * `blind` counts only rounds published since the blind verdict went live,
    * split by the rung each round was decided at; see {@link WorkboardTrustBlind}.
@@ -124,6 +130,7 @@ export type WorkboardTrustResult = {
       rung?: WorkboardRung;
       rungSince?: number;
       sinceRung?: WorkboardTrustCounts;
+      agentStarted?: WorkboardTrustCounts;
       blind: WorkboardTrustBlind;
     }
   >;

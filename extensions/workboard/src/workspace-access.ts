@@ -64,6 +64,7 @@ export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_reassign",
   "workboard_reclaim",
   "workboard_dispatch",
+  "workboard_start",
   "workboard_release",
   "workboard_comment",
   "workboard_escalate",

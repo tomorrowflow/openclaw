@@ -620,6 +620,7 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_move`                                                                                                                                 | Move a card to another status, set its `priority`, add or remove labels (`class:` labels stay operator-only), or any mix; claimed cards require the caller's agent claim scope.                                                                                                                                                                                                                                   |
 | `workboard_grill_done`                                                                                                                           | Hand a node ticket grilling's result back from its grill session; only that session may.                                                                                                                                                                                                                                                                                                                          |
 | `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                                                                                                                                                                                                                                                |
+| `workboard_start`                                                                                                                                | Start a node ticket's first round through the start queue, on a board whose `agentStarts` names the agent and within its ceiling.                                                                                                                                                                                                                                                                                 |
 
 Creating linked cards, linking existing cards, and decomposition save one card at a
 time. If a later step fails, completed steps remain visible; Workboard reports the
@@ -1028,6 +1029,37 @@ the round up. Saving refuses an `agentId` that is not a canonical agent id:
 up to 64 lower-case letters, digits, `_`, or `-`, starting with a letter or
 digit. `operatorDelegate: null` takes the delegation back,
 from the next move on.
+
+A board's `orchestration.agentStarts`, operator-set the same way, lets one
+agent start the board's node tickets with `workboard_start`:
+
+```json5
+{
+  id: "lindra",
+  orchestration: {
+    agentStarts: { agentId: "chef", perDay: 2, rungs: ["b", "c"] },
+  },
+}
+```
+
+The agent starts only a node ticket's first round, only of a class at one of
+`rungs` (a class without a rung is at a), and at most `perDay` (1 to 50)
+times in any 24 hours on the board. Its start joins the
+[start queue](#queued-starts) the way your **Start** does: the card waits for
+its parents' PRs and a free slot, and starts oldest request first. The start
+adds a Workboard comment such as "Started by chef (agent start 1 of 2 in 24
+hours)", and the card keeps `agentStart` (the agent and when it asked), which
+a raw metadata patch cannot set. A refusal names the limit: another agent, a
+class at another rung, a ticket that already ran (its next round starts from
+the review decision), or the ceiling, with the time the next start is
+possible. A start request that was cancelled, for example by moving the card
+to backlog, still counts toward the ceiling. Saving refuses an `agentId` that
+is not a canonical agent id. `agentStarts: null` takes the grant back.
+`rungs` reads the board's class rungs and the card's `class:` label, so it
+binds only an agent that cannot change them: leave `workboard_class_rung` out
+of that agent's tool policy, since it can set any class to any rung.
+The [trust KPIs](#trust-kpis) count agent-started tickets apart in
+`agentStarted`.
 
 A board's `orchestration.verifier`, operator-set the same way, runs an
 independent verification of every imported round (see **Verification**
@@ -1863,6 +1895,10 @@ never published (a probe, a duplicate, a dropped ticket) or whose PR never
 merged (accepted, then dropped) removes it from every count. The
 [PR state sync](#pr-state-sync) stops at the archive, so a merge it had not
 recorded by then leaves the ticket out as well.
+Tickets an agent started with `workboard_start` (see `agentStarts` above) are
+also counted alone, as `agentStarted` on the totals and on each class that has
+one (API only); the operator's share is the rest. The split shows whether
+agent-started work holds the accept and clean rates before agents start more.
 A rework round whose import adds no commit of its own besides merges (only a
 merge of the base branch to clear a PR conflict, or nothing), or that the PR
 state sync opened for a conflict (see **Conflicts** above), is recorded in

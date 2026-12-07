@@ -68,7 +68,7 @@ import type {
   WorkboardProofInput,
   WorkboardWorkerLogInput,
 } from "./store-inputs.js";
-import { normalizeProbe, normalizeSecurityFinding } from "./store-launch-normalizers.js";
+import { normalizeHostRunState, normalizeSecurityFinding } from "./store-launch-normalizers.js";
 import { capAttachments, isDependencyLink, trimMetadataToBudget } from "./store-metadata-budget.js";
 import { normalizeExecutionTarget } from "./store-target-normalizers.js";
 import {
@@ -320,10 +320,8 @@ export function normalizeAutomation(
       ? normalizePositiveInteger(record.maxRetries, "max retries")
       : fallback.maxRetries,
     scheduledAt: timestamp("scheduledAt") || undefined,
-    // Host-owned dispatch state: only trusted store writes may set it from raw metadata.
-    probe: normalizeProbe(
-      options.allowLaunchState && Object.hasOwn(record, "probe") ? record.probe : fallback.probe,
-    ),
+    // Host-owned run state: only trusted store writes may set it from raw metadata.
+    ...normalizeHostRunState(record, fallback, options.allowLaunchState),
     summary: normalizeBoundedString(record.summary, fallback.summary, 2000, "summary"),
     createdCardIds: strings("createdCardIds", "created card ids", 120),
     dispatchCount: timestamp("dispatchCount") || undefined,
