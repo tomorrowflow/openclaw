@@ -1055,6 +1055,9 @@ the review decision), or the ceiling, with the time the next start is
 possible. A start request that was cancelled, for example by moving the card
 to backlog, still counts toward the ceiling. Saving refuses an `agentId` that
 is not a canonical agent id. `agentStarts: null` takes the grant back.
+`rungs` reads the board's class rungs and the card's `class:` label, so it
+binds only an agent that cannot change them: leave `workboard_class_rung` out
+of that agent's tool policy, since it can set any class to any rung.
 The [trust KPIs](#trust-kpis) count agent-started tickets apart in
 `agentStarted`.
 
