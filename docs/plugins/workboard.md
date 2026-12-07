@@ -1479,7 +1479,12 @@ model on its own, so a verdict always comes from a model the board names
    reuses an open one for the branch. When the branch has no open PR but a
    merged one whose head is the accepted commit, as after a rework round that
    made no commits, nothing is pushed and no PR is opened: the card records the merged PR and gets
-   a comment saying so. The PR URL is recorded as proof. When
+   a comment saying so. A round that only merged the base branch (see
+   `rework.unchangedRounds` under [Trust KPIs](#trust-kpis)) finishes the
+   same way on any merged PR of its branch, for example one someone merged
+   after resolving the conflict by hand while the round waited in review,
+   since pushing its own merge over that branch would be refused. The PR
+   URL is recorded as proof. When
    the card's `sourceUrl` is a GitHub issue URL, the PR body says
    `Closes <owner>/<repo>#<n>`, so merging the PR closes the issue. A
    failure, such as a missing [token](#configuration), blocks the card with

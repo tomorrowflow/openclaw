@@ -17,6 +17,7 @@ import {
   questionsReport,
   removeTempRoots,
   reportMessages,
+  acceptImportedTicket,
   startNodeCard,
   endedSession,
 } from "./node-ticket.test-support.js";
@@ -35,22 +36,6 @@ afterEach(() => {
   vi.mocked(hostGit).mockImplementation(actualHostGit);
   removeTempRoots();
 });
-
-/** GitHub as the publish step sees it: a local remote for the push and a recorded REST API. */
-/** Imports the ticket, points the host clone at a GitHub origin, and accepts the card. */
-async function acceptImportedTicket(
-  params: { sourceUrl?: string; verdict?: string; messages?: unknown[] } = {},
-) {
-  const ticket = await finishNodeTicket({ messages: params.messages });
-  await ticket.handoffs.resume(ticket.warn);
-  if (params.sourceUrl) {
-    await ticket.store.update(ticket.card.id, { sourceUrl: params.sourceUrl });
-  }
-  await postVerdict(ticket.store, ticket.card.id, params.verdict);
-  git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
-  await ticket.store.move(ticket.card.id, "done", undefined);
-  return ticket;
-}
 
 describe("node ticket handoff", () => {
   it("imports the ticket branch into the host clone, cleans the node, and moves to review", async () => {
