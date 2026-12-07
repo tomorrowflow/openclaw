@@ -10,6 +10,7 @@ import {
   HandoffSupersededError,
   isVerificationComment,
   nodeTicketTarget,
+  hostGit,
   requireHostGit,
   STANDARDS_REVIEW_LABEL,
 } from "./node-ticket.js";
@@ -309,20 +310,31 @@ async function pushAndOpenDraft(
   // A rework round without new commits leaves the head where a merged PR left
   // it. GitHub refuses a PR with no commits, so the merged one stands, and the
   // push is skipped so it never revives a merged branch GitHub deleted. A round
-  // that only merged the base branch delivers nothing a merged PR lacks, even
-  // when someone resolved the conflict and merged it at another head.
+  // whose own commits are only merges, such as one that cleared a base
+  // conflict, delivers nothing its merged PR lacks, even when someone resolved
+  // the conflict by hand and merged that PR at another head.
   const closed = existing
     ? undefined
     : await githubApi(access, token, "GET", `/repos/${repo}/pulls?state=closed&head=${head}`);
   const rework = item.rework;
-  const mergeOnly = rework?.unchangedRounds?.includes(rework.round) === true;
+  const ownCommits =
+    Array.isArray(closed) && rework?.startCommit
+      ? await hostGit(hostRepoPath, [
+          "rev-list",
+          "--count",
+          "--first-parent",
+          "--no-merges",
+          `${rework.startCommit}..${headCommit}`,
+        ])
+      : undefined;
+  const mergeOnly = ownCommits?.code === 0 && ownCommits.stdout.trim() === "0";
   const merged = Array.isArray(closed)
     ? closed.find(
         (pull) =>
           isRecord(pull) &&
           typeof pull.merged_at === "string" &&
           isRecord(pull.head) &&
-          (mergeOnly || pull.head.sha === headCommit),
+          (pull.head.sha === headCommit || (mergeOnly && htmlUrl(pull) === rework?.pullRequestUrl)),
       )
     : undefined;
   const mergedUrl = htmlUrl(merged);
