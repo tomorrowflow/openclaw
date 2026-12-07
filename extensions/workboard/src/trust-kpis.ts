@@ -39,6 +39,8 @@ type TicketFacts = {
   reviews: readonly PublishedReviewRound[];
   /** The merged PR regressed (not dismissed); it carries the ticket's last published round. */
   regressed: boolean;
+  /** An agent's start request started it (FAC-34). */
+  agentStarted: boolean;
 };
 
 function weekStart(at: number): number {
@@ -98,7 +100,16 @@ function ticketFacts(card: WorkboardCard): TicketFacts | undefined {
       handoff?.phase === "published" &&
       handoff.pullRequest?.regression !== undefined &&
       handoff.pullRequest.regression.dismissedAt === undefined,
+    agentStarted: card.metadata?.automation?.agentStart !== undefined,
   };
+}
+
+// The agent-started share of `tickets`, absent while there is none.
+function countAgentStarted(
+  tickets: readonly TicketFacts[],
+): { agentStarted: WorkboardTrustCounts } | Record<string, never> {
+  const started = tickets.filter((ticket) => ticket.agentStarted);
+  return started.length > 0 ? { agentStarted: countTickets(started) } : {};
 }
 
 /** How one node ticket fared by the trust KPIs' facts; undefined where they leave it out. */
@@ -414,6 +425,7 @@ export function projectWorkboardTrust(
     generatedAt: now,
     smartZoneTokens: SMART_ZONE_TOKENS,
     total: countTickets(tickets),
+    ...countAgentStarted(tickets),
     classes: [...byClass]
       .map(([taskClass, entries]) => {
         const classRung = board && workboardClassRung(board, [`class:${taskClass}`]);
@@ -422,6 +434,7 @@ export function projectWorkboardTrust(
           { taskClass },
           board ? { rung: classRung?.rung ?? "a" } : {},
           countTickets(entries),
+          countAgentStarted(entries),
           { blind: countBlind(entries) },
           since === undefined
             ? {}

@@ -1,7 +1,11 @@
 import type { WorkboardCard, WorkboardStartRequestSource } from "@openclaw/workboard-contract";
-import { nodeTicketStartRequestPatch } from "./node-ticket-start-queue.js";
-import { nodeTicketReopen } from "./node-ticket.js";
+import { formatUsageLimitReset, nodeTicketStartRequestPatch } from "./node-ticket-start-queue.js";
+import { nodeTicketReopen, nodeTicketTarget } from "./node-ticket.js";
+import { cardBoardId } from "./store-card-helpers.js";
+import { workboardClassRung } from "./store-constants.js";
 import { WorkboardWorkflowStore } from "./store-workflow.js";
+
+const AGENT_START_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   /**
@@ -38,6 +42,90 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
         card: result.card,
         queued: Boolean(result.card.startRequest),
       };
+    });
+  }
+
+  /**
+   * Queues an agent's start of a node ticket's first round within its board's
+   * `agentStarts` grant: the agent it names, a class at one of its rungs, and
+   * at most `perDay` starts in any 24 hours. The queue starts it like the
+   * operator's queued Start; `agentStart` stays on the card so the trust KPIs
+   * can tell who started it. An agent start of a queued card changes nothing.
+   */
+  async requestAgentNodeTicketStart(id: string, agentId: string): Promise<WorkboardCard> {
+    return await this.enqueueMutation(async () => {
+      const now = Date.now();
+      const card = await this.requireCard(id);
+      const boardId = cardBoardId(card);
+      const orchestration = await this.boardOrchestration(boardId);
+      const grant = orchestration?.agentStarts;
+      if (grant?.agentId !== agentId) {
+        throw new Error(
+          `Board ${boardId} does not let ${agentId} start node tickets; the operator grants that with the board's orchestration.agentStarts.`,
+        );
+      }
+      if (card.startRequest) {
+        return card;
+      }
+      const target = nodeTicketTarget(card);
+      if (!target) {
+        throw new Error("Only node tickets start through the start queue.");
+      }
+      if (target.worktree) {
+        throw new Error(
+          "This ticket already ran; its next round starts from the review decision, not a start.",
+        );
+      }
+      const rung = workboardClassRung(orchestration, card.labels)?.rung ?? "a";
+      if (!grant.rungs.includes(rung)) {
+        throw new Error(
+          `Board ${boardId} lets ${agentId} start classes at rung ${grant.rungs.join(" or ")}; this card's class is at rung ${rung}.`,
+        );
+      }
+      const since = now - AGENT_START_WINDOW_MS;
+      const recent = (await this.list({ boardId }))
+        .flatMap((entry) => {
+          const start = entry.metadata?.automation?.agentStart;
+          return start?.agentId === agentId && start.requestedAt > since ? [start.requestedAt] : [];
+        })
+        .toSorted((a, b) => a - b);
+      const oldest = recent[0];
+      if (oldest !== undefined && recent.length >= grant.perDay) {
+        throw new Error(
+          `Board ${boardId} allows ${agentId} ${grant.perDay} starts in 24 hours, and all are used; the next one is possible after ${formatUsageLimitReset(oldest + AGENT_START_WINDOW_MS)}.`,
+        );
+      }
+      const result = await this.updateLatestCard(
+        id,
+        (current) => {
+          // The patch carries the card's automation, so the queued card brings agentStart along.
+          const queued: WorkboardCard = {
+            ...current,
+            status: current.status === "backlog" ? "todo" : current.status,
+            metadata: {
+              ...current.metadata,
+              automation: {
+                ...current.metadata?.automation,
+                agentStart: { agentId, requestedAt: now },
+              },
+            },
+          };
+          return nodeTicketStartRequestPatch(
+            queued,
+            { requestedAt: now, source: "agent" },
+            () =>
+              `Started by ${agentId} (agent start ${recent.length + 1} of ${grant.perDay} in 24 hours) through the start queue.`,
+            now,
+          );
+        },
+        { allowAutomationLaunch: true },
+      );
+      if (!result.card.startRequest) {
+        throw new Error(
+          `Card cannot start from ${result.card.status}; it needs to be in backlog, todo or ready, unclaimed.`,
+        );
+      }
+      return result.card;
     });
   }
 

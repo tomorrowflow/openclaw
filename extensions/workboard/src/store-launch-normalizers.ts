@@ -1,5 +1,7 @@
 import {
   isWorkboardSecuritySeverity,
+  type WorkboardAgentStart,
+  type WorkboardAutomation,
   type WorkboardLaunchState,
   type WorkboardProbe,
   type WorkboardSecurityFinding,
@@ -23,7 +25,7 @@ function normalizeLaunchTimestamp(value: unknown): number | undefined {
 /** A probe arm's name, as `probe:<arm>` labels and the probes listing show it. */
 export const PROBE_ARM_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-export function normalizeProbe(value: unknown): WorkboardProbe | undefined {
+function normalizeProbe(value: unknown): WorkboardProbe | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -31,6 +33,32 @@ export function normalizeProbe(value: unknown): WorkboardProbe | undefined {
   const arm = typeof value.arm === "string" && PROBE_ARM_PATTERN.test(value.arm) ? value.arm : "";
   const createdAt = normalizeLaunchTimestamp(value.createdAt);
   return of && arm && createdAt !== undefined ? { of, arm, createdAt } : undefined;
+}
+
+function normalizeAgentStart(value: unknown): WorkboardAgentStart | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const agentId = normalizeBoundedOptionalString(value.agentId, 64);
+  const requestedAt = normalizeLaunchTimestamp(value.requestedAt);
+  return agentId && requestedAt !== undefined ? { agentId, requestedAt } : undefined;
+}
+
+/**
+ * The probe and agent start a write leaves on the automation: a trusted
+ * write's own value for each field it sets, otherwise the stored one.
+ */
+export function normalizeHostRunState(
+  record: Record<string, unknown>,
+  stored: WorkboardAutomation,
+  trusted: boolean | undefined,
+): Pick<WorkboardAutomation, "probe" | "agentStart"> {
+  const value = (key: "probe" | "agentStart") =>
+    trusted && Object.hasOwn(record, key) ? record[key] : stored[key];
+  return definedFields({
+    probe: normalizeProbe(value("probe")),
+    agentStart: normalizeAgentStart(value("agentStart")),
+  });
 }
 
 export function normalizeLaunchState(value: unknown): WorkboardLaunchState | undefined {

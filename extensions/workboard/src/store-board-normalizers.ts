@@ -3,6 +3,7 @@ import {
   type WorkboardBoardFeed,
   type WorkboardBoardMetadata,
   type WorkboardClassRung,
+  type WorkboardAgentStarts,
   type WorkboardOperatorDelegate,
   type WorkboardOrchestrationSettings,
   type WorkboardPreviewSecretRef,
@@ -171,6 +172,9 @@ function normalizeOrchestration(
   const operatorDelegate = Object.hasOwn(record, "operatorDelegate")
     ? normalizeOperatorDelegate(record.operatorDelegate)
     : fallback?.operatorDelegate;
+  const agentStarts = Object.hasOwn(record, "agentStarts")
+    ? normalizeAgentStarts(record.agentStarts)
+    : fallback?.agentStarts;
   const links = Object.hasOwn(record, "links")
     ? normalizeBoardLinks(record.links)
     : fallback?.links;
@@ -199,6 +203,7 @@ function normalizeOrchestration(
     ...(env ? { env } : {}),
     ...(feed ? { feed } : {}),
     ...(operatorDelegate ? { operatorDelegate } : {}),
+    ...(agentStarts ? { agentStarts } : {}),
     ...(links ? { links } : {}),
     ...(secrets ? { secrets } : {}),
   };
@@ -230,6 +235,18 @@ function normalizeBoardFeed(value: unknown): WorkboardBoardFeed | undefined {
   };
 }
 
+// The agent's tool calls carry `agent:<canonical id>`, so any other spelling would never match.
+function canonicalAgentId(value: unknown, field: string): string {
+  const agentId = normalizeOptionalString(value);
+  const canonical = agentId ? normalizeAgentIdStrict(agentId) : undefined;
+  if (!agentId || !canonical?.ok || canonical.value !== agentId) {
+    throw new Error(
+      `${field} needs a canonical agentId: up to 64 lower-case letters, digits, _ or -, starting with a letter or digit.`,
+    );
+  }
+  return agentId;
+}
+
 // `operatorDelegate: null` takes the delegation back.
 function normalizeOperatorDelegate(value: unknown): WorkboardOperatorDelegate | undefined {
   if (value === null || value === undefined) {
@@ -238,14 +255,7 @@ function normalizeOperatorDelegate(value: unknown): WorkboardOperatorDelegate | 
   if (!isRecord(value)) {
     throw new Error("operatorDelegate must be { agentId, automationJobId? } or null.");
   }
-  const agentId = normalizeOptionalString(value.agentId);
-  const canonical = agentId ? normalizeAgentIdStrict(agentId) : undefined;
-  // The delegate's moves carry `agent:<canonical id>`, so any other spelling would never match.
-  if (!agentId || !canonical?.ok || canonical.value !== agentId) {
-    throw new Error(
-      "operatorDelegate needs a canonical agentId: up to 64 lower-case letters, digits, _ or -, starting with a letter or digit.",
-    );
-  }
+  const agentId = canonicalAgentId(value.agentId, "operatorDelegate");
   const automationJobId = normalizeBoundedString(
     value.automationJobId,
     undefined,
@@ -253,6 +263,38 @@ function normalizeOperatorDelegate(value: unknown): WorkboardOperatorDelegate | 
     "operatorDelegate automationJobId",
   );
   return { agentId, ...(automationJobId ? { automationJobId } : {}) };
+}
+
+const MAX_AGENT_STARTS_PER_DAY = 50;
+
+// `agentStarts: null` takes the grant back.
+function normalizeAgentStarts(value: unknown): WorkboardAgentStarts | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new Error("agentStarts must be { agentId, perDay, rungs } or null.");
+  }
+  const agentId = canonicalAgentId(value.agentId, "agentStarts");
+  const { perDay, rungs } = value;
+  if (
+    typeof perDay !== "number" ||
+    !Number.isInteger(perDay) ||
+    perDay < 1 ||
+    perDay > MAX_AGENT_STARTS_PER_DAY
+  ) {
+    throw new Error(
+      `agentStarts perDay must be a whole number from 1 to ${MAX_AGENT_STARTS_PER_DAY}.`,
+    );
+  }
+  if (
+    !Array.isArray(rungs) ||
+    rungs.length === 0 ||
+    !rungs.every((rung) => rung === "a" || rung === "b" || rung === "c")
+  ) {
+    throw new Error('agentStarts rungs must list one or more of "a", "b", "c".');
+  }
+  return { agentId, perDay, rungs: [...new Set(rungs)].toSorted() };
 }
 
 const MAX_PROJECT_ENV_VALUE_CHARS = 1000;
