@@ -622,6 +622,11 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                                                                                                                                                                                                                                                |
 | `workboard_start`                                                                                                                                | Start a node ticket's first round through the start queue, on a board whose `agentStarts` names the agent and within its ceiling.                                                                                                                                                                                                                                                                                 |
 
+A card tool's `id` (and `workboard_link`'s `parentId` and `childId`) also takes the
+card's key from the front of its title, such as `GLB-1.62` or `FAC-35`, in any letter
+case. A key that leads more than one card's title is refused with the cards' ids, so
+pass the id then. Agents copy a short key more reliably than a 36-character id.
+
 Creating linked cards, linking existing cards, and decomposition save one card at a
 time. If a later step fails, completed steps remain visible; Workboard reports the
 original error without rolling them back. Inspect the board before retrying, and

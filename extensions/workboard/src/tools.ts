@@ -24,8 +24,10 @@ import { normalizeCommentSource } from "./store-value-normalizers.js";
 import type { WorkboardStore } from "./store.js";
 import {
   cardIdField,
+  cardIdParams,
   claimTokenField,
   createWorkboardCardMutations,
+  resolveCardIdParams,
   strictObject,
   workspaceField,
 } from "./tools-card-mutations.js";
@@ -140,8 +142,8 @@ const toolSchemas = {
     scheduledAt: Type.Optional(Type.Number({ description: "Unix epoch milliseconds." })),
   }),
   link: strictObject({
-    parentId: Type.String({ description: "Parent card id." }),
-    childId: Type.String({ description: "Child card id." }),
+    parentId: cardIdField(),
+    childId: cardIdField(),
     token: Type.Optional(
       Type.String({ description: "Claim token for claimed parent or child cards." }),
     ),
@@ -656,7 +658,11 @@ export function createWorkboardTools(params: {
   ];
   for (const tool of tools) {
     const execute = tool.execute;
-    tool.execute = (...args) => store.runOperation(() => execute(...args));
+    const cardIds = cardIdParams(tool.parameters);
+    tool.execute = (toolCallId, rawParams, ...rest) =>
+      store.runOperation(async () =>
+        execute(toolCallId, await resolveCardIdParams(store, cardIds, rawParams), ...rest),
+      );
   }
   return tools;
 }

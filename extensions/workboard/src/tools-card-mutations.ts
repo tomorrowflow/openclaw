@@ -49,8 +49,55 @@ export function createWorkboardCardMutations(
   };
 }
 
+const CARD_ID_FIELD = Type.String({
+  description: "Workboard card id, or the card's key from its title, such as GLB-1.62.",
+});
+
 export function cardIdField() {
-  return Type.String({ description: "Workboard card id." });
+  return CARD_ID_FIELD;
+}
+
+/** The top-level parameters a tool takes as card ids. */
+export function cardIdParams(parameters: unknown): string[] {
+  const properties = asRecord(asRecord(parameters).properties);
+  return Object.keys(properties).filter((key) => properties[key] === CARD_ID_FIELD);
+}
+
+const CARD_KEY = /^[a-z][a-z0-9]*-\d+(?:\.\d+)?$/i;
+
+function titleKey(title: string): string | undefined {
+  return /^\[([^\]\n]{1,40})\]/.exec(title)?.[1]?.toUpperCase();
+}
+
+/**
+ * Agents copy a card's key (`GLB-1.62`) exactly but retype a 36-character id
+ * with slips. A key-shaped card id parameter that names no card resolves
+ * to the one card whose title leads with that key; anything else stays as sent.
+ */
+export async function resolveCardIdParams(
+  store: WorkboardStore,
+  keys: readonly string[],
+  rawParams: unknown,
+): Promise<unknown> {
+  const record = asRecord(rawParams);
+  let resolved: Record<string, unknown> | undefined;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value !== "string" || !CARD_KEY.test(value.trim()) || (await store.get(value))) {
+      continue;
+    }
+    const wanted = value.trim().toUpperCase();
+    const matches = (await store.list()).filter((card) => titleKey(card.title) === wanted);
+    if (matches.length > 1) {
+      throw new Error(
+        `card key ${value} names ${matches.length} cards (${matches.map((card) => card.id).join(", ")}); pass the card id.`,
+      );
+    }
+    if (matches[0]) {
+      resolved = { ...(resolved ?? record), [key]: matches[0].id };
+    }
+  }
+  return resolved ?? rawParams;
 }
 
 export function claimTokenField(description = "Claim token returned by workboard_claim.") {
