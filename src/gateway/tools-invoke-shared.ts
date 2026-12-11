@@ -7,7 +7,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
-import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
@@ -76,6 +75,7 @@ import {
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
+import { runWithGatewayInvocationContext } from "./tools-invoke-dispatch-context.js";
 import { resolveToolsWithInvocationMcp } from "./tools-invoke-mcp.js";
 import { isToolUploadRequest } from "./tools-invoke-upload.js";
 import {
@@ -284,7 +284,6 @@ async function invokeGatewayToolWithSignal(
   }
 
   const knownCoreTool = isKnownCoreToolId(toolName);
-  const gatewayRequestedTools = knownCoreTool ? [] : [toolName];
 
   const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
@@ -525,7 +524,6 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent,
         assertInputCommitAllowed,
         disablePluginTools,
-        gatewayRequestedTools,
         ...overrides,
       }),
     mcp: {
@@ -606,8 +604,8 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent();
         assertCapturedInputCommitAllowed();
         createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
-        // MCP requests recheck caller authority at server I/O, after reconnection or catalog waits.
-        return await runWithSessionMcpToolCallAuthority(
+        return await runWithGatewayInvocationContext(
+          { agentId: agentId ?? selectedAgentId, sessionKey },
           getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
           () => tool.execute?.(toolCallId, hookResult.params, params.signal),
         );

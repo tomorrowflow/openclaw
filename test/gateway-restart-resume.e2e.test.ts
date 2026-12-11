@@ -1245,13 +1245,19 @@ it.skipIf(process.platform === "win32")(
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(`${instance.logs()}\n`);
     });
     const sessionKey = key(3, "tool");
     const inputKey = randomUUID();
+    const expectGatewayOwnership = async () => {
+      expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+        pid: instance.child?.pid,
+        port: instance.port,
+      });
+    };
     let client: GatewayClient | undefined;
     const history = () =>
       client!.request<{ messages: unknown[]; sessionInfo: { hasActiveRun: boolean } }>(
@@ -1262,6 +1268,7 @@ it.skipIf(process.platform === "win32")(
       async () => {
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        await expectGatewayOwnership();
         await client.request(
           "chat.send",
           { sessionKey, message: marker(3, "tool"), idempotencyKey: inputKey },
@@ -1279,6 +1286,7 @@ it.skipIf(process.platform === "win32")(
         await instance.stopGateway();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        await expectGatewayOwnership();
         await provider.wait("resume:3:tool");
         await vi.waitFor(
           async () => {
@@ -1323,10 +1331,11 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").for([true, false])(
-  "restart markers survive graceful shutdown (suspend/reopen and blocked store: %s)",
+it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "managed"] as const)(
+  "restart markers survive graceful shutdown (%s)",
   { timeout: 180_000 },
-  async (suspended, { signal }) => {
+  async (mode, { signal }) => {
+    const suspended = mode === "suspend-reopened";
     const provider = await providerFixture(signal);
     const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
     model.config.models[0].params = { responsesCompactEndpoint: false };
@@ -1469,10 +1478,8 @@ it.skipIf(process.platform === "win32").for([true, false])(
         }
         client = await connectRestartClient(instance, {}, signal);
         const { profile } = await client.request<{ profile: { id: string } }>("users.self", {});
-        for (const [cycle, mode] of (suspended
-          ? ["suspend-reopened"]
-          : ["SIGTERM", "managed"]
-        ).entries()) {
+        {
+          const cycle = mode === "managed" ? 1 : 0;
           const cases: readonly Case[] = suspended
             ? ["stream"]
             : CASES.filter((name) => name !== "compact" || cycle === 1);
@@ -1837,6 +1844,9 @@ it.skipIf(process.platform === "win32").for([true, false])(
             );
             expect(summary?.ordinal).toBeLessThan(resume?.ordinal ?? 0);
           }
+        }
+        if (mode !== "managed") {
+          return;
         }
         provider.prepare();
         const crashKey = key(2, "stream");
