@@ -75,6 +75,8 @@ export type WorkboardCardFeed = {
   openFailedAt?: number;
   /** The feed's agent has a session for this card, deleted when the card is archived. */
   answerSession?: true;
+  /** The thread was archived once the card was done or archived; a post reopens it. */
+  closed?: true;
 };
 
 const NEEDS_USER_LABEL = "needs:user";

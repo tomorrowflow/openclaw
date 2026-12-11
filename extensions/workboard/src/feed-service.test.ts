@@ -34,16 +34,17 @@ function fakeChannel() {
     conversationId: `thread-${++threads}`,
     boundAt: 0,
   }));
+  const archiveOwned = vi.fn<Bindings["archiveOwned"]>(async () => ({ archived: true }));
   const channel: Pick<PluginRuntime["channel"], "outbound" | "bindings"> = {
     outbound: {
       loadAdapter: vi.fn<LoadAdapter>(async () => ({ deliveryMode: "direct", sendText })),
       keepTyping,
     },
-    bindings: { bindOwned },
+    bindings: { bindOwned, archiveOwned },
   };
   const posts = () =>
     sendText.mock.calls.map(([ctx]) => `${ctx.threadId} ${ctx.identity?.name}: ${ctx.text}`);
-  return { channel, sendText, bindOwned, keepTyping, posts };
+  return { channel, sendText, bindOwned, archiveOwned, keepTyping, posts };
 }
 
 // The plugin keyed store's entries/register contract over a Map.
@@ -309,6 +310,50 @@ describe("workboard board feed", () => {
       nudge.stop();
       await feed.stop();
     }
+  });
+
+  it("closes a finished card's thread, again after each later post, and not once reopened", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({
+      id: "factory",
+      orchestration: { feed: { channel: "discord", to: "chan-1", operatorId: "op-1" } },
+    });
+    const card = await store.create({ title: "Fix login", status: "todo", boardId: "factory" });
+    const ref = card.id.slice(0, 8);
+    const fake = fakeChannel();
+    const state = fakeState();
+    const feed = createWorkboardFeedService({
+      store,
+      openState: () => state,
+      channel: fake.channel,
+      github: { token: () => undefined },
+      config: () => ({}),
+    });
+    const closed = () => fake.archiveOwned.mock.calls.map(([p]) => p.conversation.conversationId);
+    await feed.sync();
+    await store.update(card.id, { status: "running", agentId: "dev" });
+    await feed.sync();
+    expect(closed()).toEqual([]);
+
+    fake.archiveOwned.mockRejectedValueOnce(new Error("Missing Permissions"));
+    await store.update(card.id, { status: "done" });
+    await feed.sync();
+    await feed.sync();
+    expect(fake.posts().at(-1)).toBe(`thread-1 Workboard: ${ref} is done.`);
+    expect(closed()).toEqual(["thread-1"]);
+    expect(feed.health()).toMatchObject({ failures: 1, lastError: "Missing Permissions" });
+    expect(state.rows.get(card.id)?.closed).toBe(true);
+
+    await store.archive(card.id, true);
+    await feed.sync();
+    expect(fake.posts().at(-1)).toBe(`thread-1 Workboard: ${ref} was archived.`);
+    expect(closed()).toEqual(["thread-1", "thread-1"]);
+
+    await store.archive(card.id, false);
+    await store.update(card.id, { status: "todo" });
+    await feed.sync();
+    expect(state.rows.get(card.id)?.closed).toBeUndefined();
+    expect(closed()).toHaveLength(2);
   });
 
   it("tries a thread that failed to open again after ten minutes, without a card change", async () => {

@@ -403,6 +403,7 @@ export function createRuntimeChannel(options?: {
     // The registry binds these to the calling plugin's identity.
     bindings: {
       bindOwned: unboundPluginBinding,
+      archiveOwned: unboundPluginBinding,
     },
     inbound: inboundRuntime,
     turn: inboundRuntime,

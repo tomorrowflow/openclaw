@@ -668,6 +668,19 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
   },
 };
 
+/** Has the conversation's channel archive it; false when that channel cannot. */
+export async function archiveSessionBindingConversation(
+  binding: SessionBindingRecord,
+): Promise<boolean> {
+  const adapter = resolveAdapterForChannelAccount(binding.conversation);
+  if (!adapter?.archiveConversation) {
+    return false;
+  }
+  assertAdapterSelectionCurrent(binding.conversation, adapter);
+  await adapter.archiveConversation(binding);
+  return true;
+}
+
 export function getSessionBindingService(): SessionBindingServiceV2 {
   return DEFAULT_SESSION_BINDING_SERVICE;
 }

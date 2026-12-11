@@ -7,6 +7,7 @@ import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runti
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { expect, it, vi } from "vitest";
 import { getDiscordRuntime } from "../runtime.js";
+import * as sendChannels from "../send.channels.js";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import {
   bindTestThread,
@@ -15,6 +16,7 @@ import {
   installThreadBindingLifecycleTestHooks,
   useRealAcpSessionEntryRead,
 } from "./thread-bindings.lifecycle.test-support.js";
+import { createThreadBindingSessionAdapter } from "./thread-bindings.session-adapter.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 import type { ThreadBindingRecord } from "./thread-bindings.types.js";
 
@@ -603,3 +605,33 @@ it.each(["before-delete", "after-commit"] as const)(
     }
   },
 );
+
+it("archives a bound thread through the account's channel edit, keeping the binding", async () => {
+  const manager = await createTestThreadBindingManager({ token: "token-1" });
+  const edit = vi.spyOn(sendChannels, "editChannelDiscord").mockResolvedValue({} as never);
+  try {
+    const binding = await service.bind({
+      targetSessionKey: "plugin-binding:workboard:feed",
+      targetKind: "session",
+      conversation: { ...conversation, conversationId: "parent-1" },
+      placement: "child",
+      metadata: { ownerManaged: true },
+    });
+    const adapter = createThreadBindingSessionAdapter({
+      accountId: "default",
+      manager,
+      defaults: { idleTimeoutMs: 0, maxAgeMs: 0 },
+      resolveCurrentCfg: () => EMPTY_DISCORD_TEST_CONFIG,
+      resolveCurrentToken: () => "token-1",
+      assertCurrent: () => {},
+    });
+    await adapter.archiveConversation?.(binding);
+    expect(edit).toHaveBeenCalledWith(
+      { channelId: "thread-created", archived: true },
+      expect.objectContaining({ accountId: "default", token: "token-1" }),
+    );
+    expect(manager.getByThreadId("thread-created")).toBeDefined();
+  } finally {
+    await manager.stop();
+  }
+});

@@ -520,6 +520,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
       },
       bindings: {
         bindOwned: vi.fn<PluginRuntime["channel"]["bindings"]["bindOwned"]>(),
+        archiveOwned: vi.fn<PluginRuntime["channel"]["bindings"]["archiveOwned"]>(),
       },
       inbound: inboundRuntime,
       turn: inboundRuntime,

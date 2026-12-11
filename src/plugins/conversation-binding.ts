@@ -11,6 +11,7 @@ import {
 } from "../infra/outbound/session-binding-native-selection.js";
 import { buildChannelAccountKey } from "../infra/outbound/session-binding-normalization.js";
 import {
+  archiveSessionBindingConversation,
   getSessionBindingService,
   type ConversationRef,
   type SessionBindingScope,
@@ -45,6 +46,7 @@ import type {
   PluginConversationBindingRequestParams,
   PluginConversationBindingRequestResult,
   PluginOwnedConversationBindParams,
+  PluginOwnedConversationRef,
 } from "./conversation-binding.types.js";
 import { getActivePluginRegistry } from "./runtime.js";
 
@@ -593,6 +595,26 @@ export async function bindOwnedPluginConversation(
     });
   }
   return binding;
+}
+
+/**
+ * Has the channel archive a thread `bindOwnedPluginConversation` made for the
+ * calling plugin. The binding stays, so a reply reopens the thread and still
+ * reaches the plugin.
+ */
+export async function archiveOwnedPluginConversation(
+  identity: PluginBindingIdentity,
+  params: { conversation: PluginOwnedConversationRef },
+): Promise<{ archived: boolean }> {
+  const { record, binding } = await resolvePluginConversationBindingState(params.conversation);
+  if (
+    !record ||
+    binding?.pluginRoot !== identity.pluginRoot ||
+    record.metadata?.ownerManaged !== true
+  ) {
+    return { archived: false };
+  }
+  return { archived: await archiveSessionBindingConversation(record) };
 }
 
 export async function resolvePluginConversationBindingApproval(params: {

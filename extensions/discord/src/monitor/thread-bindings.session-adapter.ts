@@ -11,6 +11,7 @@ import {
   type SessionBindingAdapterV2,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+import { editChannelDiscord } from "../send.channels.js";
 import {
   normalizeDiscordBindingChannelId,
   resolveChannelIdForBinding,
@@ -57,7 +58,7 @@ export function createThreadBindingSessionAdapter(params: {
     });
   };
 
-  return createAccountScopedBindingAdapterV2({
+  const adapter = createAccountScopedBindingAdapterV2({
     assertCurrent: params.assertCurrent,
     channel: "discord",
     accountId: params.accountId,
@@ -160,6 +161,20 @@ export function createThreadBindingSessionAdapter(params: {
     unbindBySessionKey: (targetSessionKey, reason) =>
       params.manager.unbindBySessionKey({ targetSessionKey, reason }),
   });
+  return {
+    ...adapter,
+    archiveConversation: async (binding) => {
+      params.assertCurrent();
+      await editChannelDiscord(
+        { channelId: binding.conversation.conversationId, archived: true },
+        {
+          cfg: params.resolveCurrentCfg(),
+          accountId: params.accountId,
+          token: params.resolveCurrentToken(),
+        },
+      );
+    },
+  };
 }
 
 /** Disabled bindings have a live empty owner; retirement still makes that owner unavailable. */

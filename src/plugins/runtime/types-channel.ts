@@ -27,6 +27,7 @@ import type { PublicReplyParams } from "../../plugin-sdk/reply-options.js";
 import type {
   PluginConversationBinding,
   PluginOwnedConversationBindParams,
+  PluginOwnedConversationRef,
 } from "../conversation-binding.types.js";
 
 type DispatchReplyWithBufferedBlockDispatcher =
@@ -167,6 +168,14 @@ export type PluginRuntimeChannel = {
   bindings: {
     /** Has the channel create a new thread under `conversation` and binds it, without an approval. */
     bindOwned: (params: PluginOwnedConversationBindParams) => Promise<PluginConversationBinding>;
+    /**
+     * Has the channel archive a thread `bindOwned` created for this plugin; the
+     * binding stays. `archived` is false for another owner's conversation or a
+     * channel that cannot archive.
+     */
+    archiveOwned: (params: {
+      conversation: PluginOwnedConversationRef;
+    }) => Promise<{ archived: boolean }>;
   };
   inbound: {
     /** Ingress policy and identity handoff bound to this channel's host instance. */

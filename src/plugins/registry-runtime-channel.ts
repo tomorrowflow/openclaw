@@ -196,6 +196,11 @@ export function createScopedPluginChannelRuntime(
         const { bindOwnedPluginConversation } = await loadConversationBinding();
         return await bindOwnedPluginConversation(owner, params);
       },
+      archiveOwned: async (params) => {
+        const owner = bindingOwner();
+        const { archiveOwnedPluginConversation } = await loadConversationBinding();
+        return await archiveOwnedPluginConversation(owner, params);
+      },
     },
     threadBindings: {
       setIdleTimeoutBySessionKey: (...args) =>

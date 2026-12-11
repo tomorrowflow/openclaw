@@ -504,7 +504,7 @@ describe("held PR buttons in the board feed", () => {
           })),
           keepTyping: vi.fn(async () => {}),
         },
-        bindings: { bindOwned: vi.fn() },
+        bindings: { bindOwned: vi.fn(), archiveOwned: vi.fn() },
       },
       github: ticket.github.access,
       config: () => ({}),
