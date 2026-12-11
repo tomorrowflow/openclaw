@@ -1,7 +1,7 @@
 import { AsyncResource } from "node:async_hooks";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
-import type { OpenClawPluginService } from "../api.js";
+import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
 import { turnEndContextTokens } from "./agent-end-context.js";
 import {
   cleanupWorkboardCardWorktree,
