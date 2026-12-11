@@ -31,7 +31,10 @@ import { defineValidatedGatewayHandler } from "../../server-methods/validation.j
 import { resolveOperatorSessionCreation } from "../../session-creation-provenance.js";
 import { getSessionRowProjection } from "../../session-row-projection-access.js";
 import { withPreparedSessionResolve } from "../../sessions-resolve.js";
-import { retainTalkClientRunAuthority } from "../client-run-authority.js";
+import {
+  admitTalkTranscriptionModel,
+  retainTalkClientRunAuthority,
+} from "../client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
 import { createTalkHandoff, getTalkHandoff, revokeTalkHandoff } from "../handoff.js";
 import {
@@ -359,6 +362,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
+            runAuthority.admitProviderModel(
+              { provider: resolution.provider, providerConfig },
+              requested,
+            );
             assertEnsuredTargetCurrent();
             runAuthority.accept();
             return createTalkRealtimeRelaySession({
@@ -462,6 +469,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
+        await admitTalkTranscriptionModel(request, resolution, params);
         assertCurrent();
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;

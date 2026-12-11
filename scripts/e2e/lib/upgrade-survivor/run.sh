@@ -1312,7 +1312,7 @@ const isLegacyAuthWarning = (finding) =>
 const otherFindings = findings.filter((finding) => !isLegacyAuthWarning(finding));
 let exactLegacyWarnings = findings.length === 1 && otherFindings.length === 0;
 const [dreaming] = otherFindings;
-if (["2026.12.1", "2026.12.2"].includes(process.argv[7]) &&
+if (["2026.12.1", "2026.12.2", "2026.12.3", "2026.12.4"].includes(process.argv[7]) &&
     findings.length === 2 && otherFindings.length === 1 &&
     dreaming?.checkId === "core/doctor/cron-inference-accounts" && dreaming?.severity === "warning" &&
     dreaming?.requirement === "cron-inference-account") {
@@ -3074,7 +3074,8 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
 fi
 phase apply-baseline-config-recipe apply_baseline_config_recipe
 if [ "$SCENARIO" = "feishu-channel" ] &&
-  { [ "$baseline_version" = "2026.12.1" ] || [ "$baseline_version" = "2026.12.2" ]; }; then
+  { [ "$baseline_version" = "2026.12.1" ] || [ "$baseline_version" = "2026.12.2" ] ||
+    [ "$baseline_version" = "2026.12.3" ] || [ "$baseline_version" = "2026.12.4" ]; }; then
   # This webhook was authored on a fresh baseline, not inherited from a legacy
   # listener. Let the baseline Doctor record that before the first update adds
   # historical-installation evidence and the launcher starts the candidate.

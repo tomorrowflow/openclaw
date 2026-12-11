@@ -226,6 +226,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         context,
         hasCurrentClientAuthority,
       });
+      runAuthority.admitProviderModel(resolution, requested);
       assertTargetCurrent();
       let voiceSessionSource: ClientVoiceSessionSource | undefined;
       let voiceCreation: Promise<string> | undefined;

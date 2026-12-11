@@ -101,6 +101,7 @@ export function createCliEventHandlers(params: {
     data: Parameters<typeof projectAgentToolActivity>[0] & {
       result?: unknown;
       resultContentSource?: "network";
+      followsAssistantText?: true;
     },
     execution?: { args: unknown; requestedArgs?: unknown },
   ) => {
@@ -149,7 +150,17 @@ export function createCliEventHandlers(params: {
     tools: [...toolSummaryNames],
     failures: Array.from(toolSummaryById.values()).filter((entry) => entry.failed).length,
   });
-  const emitToolUseStart = (event: CliToolUseStartDelta, tracked: boolean) => {
+  const emitToolUseStart = (
+    event: CliToolUseStartDelta,
+    tracked: boolean,
+    deadlineAtMs?: number,
+  ) => {
+    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
+      phase: "start",
+      toolName: event.name,
+      toolCallId: event.toolCallId,
+      deadlineAtMs,
+    });
     observedCliActivity = true;
     // Empty arguments are meaningful: progress-card calls use {} to clear the card.
     toolArgsByCallId.set(event.toolCallId, {
@@ -174,6 +185,7 @@ export function createCliEventHandlers(params: {
         name: event.name,
         toolCallId: event.toolCallId,
         args: event.args,
+        ...(event.followsAssistantText ? { followsAssistantText: true } : {}),
       });
     }
   };
@@ -182,6 +194,11 @@ export function createCliEventHandlers(params: {
       ? context.claudeSkillsPlugin.skillCommands?.get(args.skill.trim())
       : undefined;
   const emitToolResult = (event: CliToolResultDelta, tracked: boolean) => {
+    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
+      phase: "end",
+      toolName: event.name,
+      toolCallId: event.toolCallId,
+    });
     observedCliActivity = true;
     // Claude reports content blocks bare; OpenClaw tool results carry them as `content`.
     const readResult = prepareToolResult(
@@ -337,18 +354,12 @@ export function createCliEventHandlers(params: {
         ? event.args.timeout
         : undefined;
     const deadlineAtMs = timeoutMs === undefined ? undefined : startedAt + timeoutMs;
-    runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
-      phase: "start",
-      toolName: event.name,
-      toolCallId: event.toolCallId,
-      deadlineAtMs,
-    });
     emitTrustedDiagnosticEvent(
       deadlineAtMs === undefined
         ? diagnosticEvent
         : markToolExecutionLivenessDiagnosticEvent(diagnosticEvent, { deadlineAtMs }),
     );
-    emitToolUseStart(event, true);
+    emitToolUseStart(event, true, deadlineAtMs);
   };
   const emitParsedToolTerminal = (event: {
     toolCallId: string;
@@ -360,13 +371,6 @@ export function createCliEventHandlers(params: {
     activeParsedTools.delete(event.toolCallId);
     const trustedOutcome = params.toolTracking.resolveCliLoopbackTerminalOutcome(event.toolCallId);
     const toolName = activeTool?.toolName ?? event.name;
-    if (!event.incomplete) {
-      runParams.diagnosticOwner?.watchdogAttempt?.toolEvent({
-        phase: "end",
-        toolName,
-        toolCallId: event.toolCallId,
-      });
-    }
     const now = Date.now();
     const trustedTerminalReason =
       trustedOutcome &&
