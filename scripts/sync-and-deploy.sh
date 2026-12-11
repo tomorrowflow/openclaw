@@ -461,6 +461,11 @@ $OC_SYSTEMCTL daemon-reload
 # destructive config change would otherwise block here waiting for
 # confirmation). Best-effort: doctor reports some invalid configs without
 # repairing them, so the gate below — not doctor's exit code — is the authority.
+# Doctor stops the gateway when it has repair maintenance to do, so wait for
+# node tickets first: on 2026-12-11 two Glovebox tickets restarted after the
+# launch check and this run's maintenance stop aborted them.
+STAGE="deploy: running node ticket recheck (before doctor)"
+wait_for_idle_node_tickets
 oc_openclaw doctor --fix --non-interactive 2>&1 || true
 
 # Config invariants — settings whose loss is silent.
@@ -701,7 +706,7 @@ docker rm -f \
 
 # Stop, migrate, start — deliberately not `restart`. Agent database schema
 # migrations need exclusive access to the files, so the doctor run above (taken
-# while the gateway was still serving) reports them pending and repairs nothing.
+# while the gateway was serving) reports them pending and repairs nothing.
 # A plain restart then comes up on the old schema and keeps failing silently:
 # that is how the agent databases sat on schema 17 while every outbound delivery
 # failed to mirror into its session transcript. This stopped window is the only
