@@ -281,8 +281,11 @@ export function resolveCronPayloadOutcome(params: {
   const runLevelError = formatCronRunLevelError(params.runLevelError);
   const hasFatalErrorPayload =
     hasFatalStructuredErrorPayload || failureSignal !== undefined || runLevelError !== undefined;
+  // A tool warning before a failed run is a symptom; the run error names the cause.
   const structuredErrorText = hasFatalStructuredErrorPayload
-    ? (lastErrorPayloadText ?? "cron isolated run returned an error payload")
+    ? ((readToolErrorWarningName(lastTextErrorPayload) ? runLevelError : undefined) ??
+      lastErrorPayloadText ??
+      "cron isolated run returned an error payload")
     : undefined;
   const fatalDeliveryText = structuredErrorText ?? failureSignal?.message ?? runLevelError;
   const fatalDeliveryPayload = fatalDeliveryText
