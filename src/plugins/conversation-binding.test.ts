@@ -28,6 +28,7 @@ import {
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
+  archiveOwnedPluginConversation,
   bindOwnedPluginConversation,
   buildPluginBindingApprovalCustomId,
   detachPluginConversationBinding,
@@ -95,9 +96,11 @@ const sessionBindingState = (() => {
       records.delete(entry[0]);
       return [entry[1]];
     }),
+    archiveConversation: vi.fn(async (_record: SessionBindingRecord) => {}),
     reset() {
       records.clear();
       nextId = 1;
+      this.archiveConversation.mockReset();
       for (const mock of [this.bind, this.resolveByConversation, this.unbind]) {
         mock.mockReset();
       }
@@ -142,6 +145,7 @@ function createAdapter(channel: string, accountId: string): SessionBindingAdapte
     resolveByConversation: sessionBindingState.resolveByConversation,
     touch: () => {},
     unbind: sessionBindingState.unbind,
+    archiveConversation: sessionBindingState.archiveConversation,
   };
 }
 
@@ -582,6 +586,19 @@ describe("plugin conversation binding approvals", () => {
       metadata: { threadName: "[A-1] Title", pluginRoot: "/plugins/wb", ownerManaged: true },
     });
     const thread = { ...created, parentConversationId: "feed-channel" };
+    const other = { ...owner, pluginId: "other", pluginRoot: "/plugins/other" };
+    expect(await archiveOwnedPluginConversation(other, { conversation: thread })).toEqual({
+      archived: false,
+    });
+    expect(sessionBindingState.archiveConversation).not.toHaveBeenCalled();
+    expect(await archiveOwnedPluginConversation(owner, { conversation: thread })).toEqual({
+      archived: true,
+    });
+    expect(sessionBindingState.archiveConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversation: expect.objectContaining({ conversationId: created.conversationId }),
+      }),
+    );
     expect(
       await detachPluginConversationBinding({ pluginRoot: "/plugins/other", conversation: thread }),
     ).toEqual({ removed: false });

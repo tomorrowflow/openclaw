@@ -151,6 +151,14 @@ const binding = await api.runtime.channel.bindings.bindOwned({
   `{ handled: true }` for every message in the thread: an unhandled message gets
   the channel's "did not handle" notice instead of normal routing.
 
+`api.runtime.channel.bindings.archiveOwned({ conversation })` closes a thread
+`bindOwned` created for the calling plugin, for example once the work it tracks
+is finished. Pass the thread as `conversation` (`conversationId` is the stored
+thread id). The binding stays: a later post or reply reopens the thread and
+still reaches the plugin. It resolves `{ archived: false }` for a conversation
+another plugin owns or a channel that cannot archive; Discord archives the
+thread.
+
 ## Typing indicator
 
 `api.runtime.channel.outbound.keepTyping(params)` shows a channel's typing

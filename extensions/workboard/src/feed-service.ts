@@ -320,6 +320,22 @@ export function createWorkboardFeedService(params: {
     }
   };
 
+  // One attempt: a failure is in the feed's health and the thread stays open
+  // until the next post there. Accepted, as an open thread is only clutter.
+  const closeThread = async (feed: WorkboardBoardFeed, threadId: string) => {
+    try {
+      await channel.bindings.archiveOwned({
+        conversation: {
+          ...conversation(feed),
+          conversationId: threadId,
+          parentConversationId: feed.to,
+        },
+      });
+    } catch (error) {
+      counted(error);
+    }
+  };
+
   /**
    * One turn of the feed's agent on the card's unanswered operator messages.
    * Workboard records the turn's final reply as the agent's comment, so the
@@ -500,10 +516,16 @@ export function createWorkboardFeedService(params: {
     const hiddenCommentIds = comments.hiddenCommentIds.length
       ? comments.hiddenCommentIds
       : undefined;
+    // A finished card's thread closes; each later post reopens it, so it closes again.
+    const closed = active ? undefined : true;
+    if (closed && (!state.closed || events.length > 0)) {
+      await closeThread(board.feed, state.threadId);
+    }
     if (
       JSON.stringify(state.seen) === JSON.stringify(next) &&
       !state.claimedCommentIds?.length &&
-      JSON.stringify(state.hiddenCommentIds) === JSON.stringify(hiddenCommentIds)
+      JSON.stringify(state.hiddenCommentIds) === JSON.stringify(hiddenCommentIds) &&
+      state.closed === closed
     ) {
       return;
     }
@@ -514,6 +536,7 @@ export function createWorkboardFeedService(params: {
       seen: next,
       ...(hiddenCommentIds ? { hiddenCommentIds } : {}),
       ...(state.answerSession ? { answerSession: true } : {}),
+      ...(closed ? { closed } : {}),
     };
     await record(card.id, recorded);
   };

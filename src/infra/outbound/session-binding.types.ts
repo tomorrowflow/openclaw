@@ -109,6 +109,8 @@ export type SessionBindingAdapter = {
   /** Settles accepted persistence before resolving. */
   touchAsync?: (bindingId: string, at?: number) => Promise<void>;
   unbind?: (input: SessionBindingUnbindInput) => Promise<SessionBindingRecord[]>;
+  /** Archives a conversation the adapter created for a child binding; the binding stays. */
+  archiveConversation?: (binding: SessionBindingRecord) => Promise<void>;
 };
 
 /** A coherent source-owned selection; its assertion also covers absence and replacement. */
