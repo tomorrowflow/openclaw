@@ -19,6 +19,7 @@ import { answersOperatorInThread } from "./feed-answer.js";
 import type { WorkboardHealthReader } from "./health.js";
 import { relatedCardIds } from "./node-ticket-artifacts.js";
 import { readNodeTicketChangeDiff } from "./node-ticket-changes.js";
+import { nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeCommentSource } from "./store-value-normalizers.js";
 import type { WorkboardStore } from "./store.js";
@@ -621,8 +622,20 @@ export function createWorkboardTools(params: {
             "workboard_move needs at least one of status, priority, addLabels, or removeLabels.",
           );
         }
+        const forOperator = await answersOperatorInThread(store, params.context, id);
+        if (
+          !forOperator &&
+          (record.status === "todo" || record.status === "ready") &&
+          (await reworkWithoutReviewComment(store, id))
+        ) {
+          // An agent that moves first leaves the round in backlog and reports it
+          // started (GLB-1.67 on 2026-12-11); the operator can still comment later.
+          throw new Error(
+            "A rework needs its review comment first: post what should change with workboard_comment, then move the card to todo.",
+          );
+        }
         return await store.move(id, record.status, undefined, scope, {
-          actor: (await answersOperatorInThread(store, params.context, id)) ? undefined : actor,
+          actor: forOperator ? undefined : actor,
           priority: record.priority,
           addLabels: record.addLabels,
           removeLabels: record.removeLabels,
@@ -665,4 +678,16 @@ export function createWorkboardTools(params: {
       );
   }
   return tools;
+}
+
+/** A round handed back for review, or published, that a move to todo would rework with no instructions. */
+async function reworkWithoutReviewComment(store: WorkboardStore, id: string): Promise<boolean> {
+  const card = await store.get(id);
+  if (!card || card.status === "todo" || card.status === "ready") {
+    return false;
+  }
+  const phase = nodeTicketTarget(card)?.worktree?.handoff?.phase;
+  return (
+    (phase === "imported" || phase === "published") && nodeTicketReviewComments(card).length === 0
+  );
 }

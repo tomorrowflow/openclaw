@@ -141,6 +141,11 @@ describe("Workboard operator delegate", () => {
   it("sends a rung a round back for rework from review with its feedback, never the notice", async () => {
     const { store, card, handoffs, warn, gateway } = await delegatedRound();
     await postVerdict(store, card.id, "Verdict: rework: the flag name is wrong");
+    // Without it the round went to backlog and chef reported it reworking (GLB-1.67).
+    await expect(move(store, "chef", card.id, "todo")).rejects.toThrow(
+      "A rework needs its review comment first",
+    );
+    expect((await store.get(card.id))?.status).toBe("review");
     await comment(store, "chef", card.id, "Rework as recommended: rename the flag.");
 
     await move(store, "chef", card.id, "todo");

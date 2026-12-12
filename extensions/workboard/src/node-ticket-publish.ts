@@ -8,13 +8,12 @@ import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtim
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   HandoffSupersededError,
-  isVerificationComment,
+  nodeTicketReviewedAt,
   nodeTicketTarget,
   hostGit,
   requireHostGit,
   STANDARDS_REVIEW_LABEL,
 } from "./node-ticket.js";
-import { reviewVerdictOf } from "./review-readiness.js";
 import type { WorkboardStore } from "./store.js";
 
 const GITHUB_API_URL = "https://api.github.com";
@@ -59,16 +58,6 @@ type PublishCard = {
 /** The operator moved an imported round to todo or ready: rework, published first. */
 function reworkDecided(card: WorkboardCard): boolean {
   return card.status === "todo" || card.status === "ready";
-}
-
-/** When the round's last verdict or verification comment arrived; feedback follows it. */
-function reviewedAt(item: PublishCard): number {
-  const review = item.card.metadata?.comments?.findLast(
-    (comment) =>
-      comment.createdAt >= item.importedAt &&
-      (reviewVerdictOf(comment) !== undefined || isVerificationComment(comment)),
-  );
-  return review?.createdAt ?? item.importedAt;
 }
 
 export function publishCandidate(card: WorkboardCard): PublishCard | undefined {
@@ -571,7 +560,7 @@ export async function publishNodeTicket(params: {
         publishedAt,
         // Comments after the round's verdict are the next rework's feedback,
         // also when the round was accepted first and reopened later.
-        reviewFrom: reviewedAt(item),
+        reviewFrom: nodeTicketReviewedAt(item.card, item.importedAt),
         pullRequestUrl,
         pullRequest: {
           state: pullRequest.mergedHead !== undefined ? "merged" : draft ? "draft" : "open",
