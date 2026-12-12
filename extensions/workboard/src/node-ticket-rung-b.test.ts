@@ -332,6 +332,7 @@ describe("Workboard rung b", () => {
     const store = createWorkboardSqliteTestStore();
     const card = await importedDocsTicket(store);
     const refusal = "This ticket's latest round was imported but isn't published yet.";
+    await store.addComment(card.id, { body: "Name the flag." }, undefined, "agent:dev");
 
     await expect(
       agentTools(store)("workboard_move").execute("move", { id: card.id, status: "todo" }),
@@ -355,6 +356,7 @@ describe("Workboard rung b", () => {
       },
     });
     await store.addComment(card.id, { body: "Verdict: rework: no test" }, undefined, "agent:dev");
+    await store.addComment(card.id, { body: "Add the test." }, undefined, "agent:chef");
     const chefTools = (sessionKey: string) =>
       createWorkboardTools({ store, context: { agentId: "chef", sessionKey } });
     const move = (sessionKey: string) =>

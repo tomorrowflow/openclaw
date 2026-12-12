@@ -84,21 +84,41 @@ export function isVerificationComment(comment: WorkboardComment): boolean {
   return comment.source?.startsWith("agent:") === true && VERIFICATION_LINE.test(comment.body);
 }
 
+/** When an imported round's last verdict or verification comment arrived; feedback follows it. */
+export function nodeTicketReviewedAt(card: WorkboardCard, importedAt: number): number {
+  const review = card.metadata?.comments?.findLast(
+    (comment) =>
+      comment.createdAt >= importedAt &&
+      (reviewVerdictOf(comment) !== undefined || isVerificationComment(comment)),
+  );
+  return review?.createdAt ?? importedAt;
+}
+
 /**
- * The review feedback for a published ticket's next rework round, or the
- * answers to a ticket's questions: card comments newer than the publish or
- * the questions and Workboard's own notices since. The slot wait notice is
+ * The review feedback for a ticket's next rework round, or the answers to a
+ * ticket's questions: card comments newer than the round's review, the
+ * publish or the questions and Workboard's own notices since. The slot wait notice is
  * written after a review comment and is not feedback either, nor is a late
  * shadow verdict, a block reason (written with its failed notification), or
  * the notice of a delegated decision.
  */
 export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[] {
   const handoff = nodeTicketTarget(card)?.worktree?.handoff;
-  if (handoff?.phase !== "published" && handoff?.phase !== "questions") {
+  if (
+    handoff?.phase !== "imported" &&
+    handoff?.phase !== "published" &&
+    handoff?.phase !== "questions"
+  ) {
     return [];
   }
-  const from =
-    handoff.reviewFrom ?? (handoff.phase === "published" ? handoff.publishedAt : handoff.askedAt);
+  const [from, slotWaitNotedAt] =
+    handoff.phase === "imported"
+      ? [nodeTicketReviewedAt(card, handoff.importedAt)]
+      : [
+          handoff.reviewFrom ??
+            (handoff.phase === "published" ? handoff.publishedAt : handoff.askedAt),
+          handoff.slotWaitNotedAt,
+        ];
   const notices = new Set(
     (card.reviewDecisions ?? []).flatMap((row) =>
       row.kind === "operator_decision" && row.delegate && row.commentId ? [row.commentId] : [],
@@ -107,7 +127,7 @@ export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[
   return (card.metadata?.comments ?? []).filter(
     (comment) =>
       comment.createdAt > from &&
-      comment.createdAt !== handoff.slotWaitNotedAt &&
+      comment.createdAt !== slotWaitNotedAt &&
       !notices.has(comment.id) &&
       !isBlockReason(card, comment) &&
       !reviewVerdictOf(comment),
