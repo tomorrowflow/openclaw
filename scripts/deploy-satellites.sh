@@ -20,7 +20,12 @@
 # user gets in ~/.claude: `provision` replaces settings.json with
 # claude/settings.<linux|macos>.json, skills/ with claude/skills, and library/
 # with claude/library (removed when the profile has none), then runs
-# the profile's tools.manifest checks as the node user. Settings env values of
+# the profile's tools.manifest checks as the node user. claude/mcp/ holds MCP
+# server launchers: provision installs them with secrets.env (rendered from
+# $OPENCLAW_MCP_SECRETS, default ~/.config/openclaw-deploy/mcp-secrets.env, mode
+# 600) as ~/.claude/mcp/ and registers each one as a user-scope server in
+# ~/.claude.json; it installs the same pair for the openclaw user's agents in
+# $OPENCLAW_GATEWAY_MCP_DIR. Settings env values of
 # the form `workboard-secret:<board>/<NAME>` are resolved from the secrets store
 # at provision time (see render_settings). A failed check installs
 # nothing: the satellite reports a WARNING and the script exits 3 (or 1 if a
@@ -54,6 +59,9 @@ SATELLITES_FILE="${OPENCLAW_SATELLITES_FILE:-$HOME/.config/openclaw-deploy/satel
 LOG_DIR="${OPENCLAW_SATELLITES_LOG_DIR:-$HOME/logs/satellites}"
 PROFILE_DIR="${OPENCLAW_NODE_PROFILE_DIR:-$HOME/.config/openclaw-deploy/node-profile}"
 NODE_RULES_DIR="${OPENCLAW_NODE_RULES_DIR:-/home/openclaw/.openclaw/workspace/factory/node-tool-rules}"
+MCP_SECRETS="${OPENCLAW_MCP_SECRETS:-$HOME/.config/openclaw-deploy/mcp-secrets.env}"
+# Outside ~/.openclaw: Doctor captures copy the state dir, secrets.env included.
+GATEWAY_MCP_DIR="${OPENCLAW_GATEWAY_MCP_DIR:-/home/openclaw/.config/factory-mcp}"
 NODE_USER=factory
 GLOBAL_ROOT="$(npm root -g)/openclaw"
 # activate restarts the node process, which takes the Claude session or verifier
@@ -346,6 +354,34 @@ rm -rf ~/.claude/library.next
 [ -d "$stage/claude/library" ] && cp -R "$stage/claude/library" ~/.claude/library.next
 rm -rf ~/.claude/library
 [ -d ~/.claude/library.next ] && mv ~/.claude/library.next ~/.claude/library
+# MCP launchers replace ~/.claude/mcp as a whole; ~/.claude.json keeps one
+# user-scope server per launcher, and loses the ones the profile dropped.
+if [ -d "$stage/claude/mcp" ]; then
+  rm -rf ~/.claude/mcp.next
+  cp -R "$stage/claude/mcp" ~/.claude/mcp.next
+  chmod 700 ~/.claude/mcp.next
+  chmod 600 ~/.claude/mcp.next/secrets.env
+  rm -rf ~/.claude/mcp
+  mv ~/.claude/mcp.next ~/.claude/mcp
+fi
+python3 - <<'PY'
+import json, os
+home = os.path.expanduser("~")
+launchers = os.path.join(home, ".claude", "mcp")
+path = os.path.join(home, ".claude.json")
+config = json.load(open(path)) if os.path.exists(path) else {}
+servers = {k: v for k, v in config.get("mcpServers", {}).items()
+           if not str(v.get("command", "")).startswith(launchers + os.sep)}
+if os.path.isdir(launchers):
+    for name in sorted(os.listdir(launchers)):
+        if name != "secrets.env":
+            servers[name] = {"type": "stdio", "command": os.path.join(launchers, name), "args": [], "env": {}}
+config["mcpServers"] = servers
+with open(path + ".next", "w") as f:
+    json.dump(config, f, indent=2)
+os.chmod(path + ".next", 0o600)
+os.replace(path + ".next", path)
+PY
 # Rootless Docker listens on the user socket when no docker context names it.
 if [ -z "${DOCKER_HOST:-}" ] && [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/docker.sock" ]; then
   export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
@@ -356,7 +392,7 @@ while IFS='|' read -r tool_os label check; do
   bash -c "$check" </dev/null >/dev/null 2>&1 || missing="$missing, $label"
 done <"$stage/tools.manifest"
 rm -rf "$stage"
-echo "settings.$OS.json, skills: $(ls ~/.claude/skills | tr '\n' ' ')library: $(ls ~/.claude/library 2>/dev/null | tr '\n' ' ')"
+echo "settings.$OS.json, skills: $(ls ~/.claude/skills | tr '\n' ' ')library: $(ls ~/.claude/library 2>/dev/null | tr '\n' ' ')mcp: $(ls ~/.claude/mcp 2>/dev/null | grep -v '^secrets.env$' | tr '\n' ' ')"
 if [ -n "$missing" ]; then
   echo "missing tools: ${missing#, }"
 fi
@@ -367,6 +403,7 @@ provision_one() {
   [[ "$kind" == macos-source ]] && os=macos
   local pack=(tar -cf - -C "$RENDERED_DIR" "claude/settings.$os.json" -C "$PROFILE_DIR" claude/skills tools.manifest)
   [[ -d "$PROFILE_DIR/claude/library" ]] && pack+=(claude/library)
+  [[ -d "$PROFILE_DIR/claude/mcp" ]] && pack+=(-C "$RENDERED_DIR" claude/mcp)
   local land='umask 077 && mkdir -p ~/.cache && cat > ~/.cache/openclaw-node-profile.tar'
   local script="OS=$os
 $PROVISION_SCRIPT"
@@ -432,10 +469,39 @@ render_settings() {
   done
 }
 
+# The launchers go out with the operator's MCP keys beside them. A missing key
+# file sends an empty one: keyless servers still start, the rest name the key.
+render_mcp() {
+  [[ -d "$PROFILE_DIR/claude/mcp" ]] || return 0
+  cp -R "$PROFILE_DIR/claude/mcp" "$RENDERED_DIR/claude/mcp"
+  if [[ -f "$MCP_SECRETS" ]]; then
+    cp "$MCP_SECRETS" "$RENDERED_DIR/claude/mcp/secrets.env"
+  else
+    echo "[satellites] provision: no $MCP_SECRETS; MCP servers start without keys" >&2
+    : >"$RENDERED_DIR/claude/mcp/secrets.env"
+  fi
+  chmod 600 "$RENDERED_DIR/claude/mcp/secrets.env"
+}
+# The Gateway's agents run the same launchers as the openclaw user; mcp.servers
+# names them by path, so this only refreshes what they start.
+publish_gateway_mcp() {
+  [[ -d "$RENDERED_DIR/claude/mcp" ]] || return 0
+  tar -cf - -C "$RENDERED_DIR/claude" mcp | sudo -n -u openclaw sh -c "
+    set -e; umask 077; rm -rf '$GATEWAY_MCP_DIR.next'; mkdir -p '$GATEWAY_MCP_DIR.next'
+    tar -xf - -C '$GATEWAY_MCP_DIR.next' --strip-components=1
+    rm -rf '$GATEWAY_MCP_DIR'; mv '$GATEWAY_MCP_DIR.next' '$GATEWAY_MCP_DIR'"
+}
+
 if [[ "$PHASE" == provision ]]; then
   RENDERED_DIR=$(mktemp -d)
   trap 'rm -rf "$RENDERED_DIR"' EXIT
   render_settings || exit 1
+  render_mcp
+  if publish_gateway_mcp; then
+    echo "[satellites] provision: Gateway MCP launchers installed in $GATEWAY_MCP_DIR"
+  else
+    echo "[satellites] provision: WARNING — could not install Gateway MCP launchers in $GATEWAY_MCP_DIR"
+  fi
   if publish_node_rules; then
     echo "[satellites] provision: node tool rules published to $NODE_RULES_DIR"
   else
