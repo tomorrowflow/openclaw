@@ -354,17 +354,19 @@ rm -rf ~/.claude/library.next
 [ -d "$stage/claude/library" ] && cp -R "$stage/claude/library" ~/.claude/library.next
 rm -rf ~/.claude/library
 [ -d ~/.claude/library.next ] && mv ~/.claude/library.next ~/.claude/library
-# MCP launchers replace ~/.claude/mcp as a whole; ~/.claude.json keeps one
-# user-scope server per launcher, and loses the ones the profile dropped.
+# MCP launchers replace ~/.claude/mcp as a whole (removed when the profile has
+# none); ~/.claude.json keeps one user-scope server per launcher and loses the
+# ones the profile dropped. A Claude session running meanwhile may write back
+# its older copy of ~/.claude.json; the next provision restores the servers.
+rm -rf ~/.claude/mcp.next
 if [ -d "$stage/claude/mcp" ]; then
-  rm -rf ~/.claude/mcp.next
   cp -R "$stage/claude/mcp" ~/.claude/mcp.next
   chmod 700 ~/.claude/mcp.next
   chmod 600 ~/.claude/mcp.next/secrets.env
-  rm -rf ~/.claude/mcp
-  mv ~/.claude/mcp.next ~/.claude/mcp
 fi
-python3 - <<'PY'
+rm -rf ~/.claude/mcp
+[ -d ~/.claude/mcp.next ] && mv ~/.claude/mcp.next ~/.claude/mcp
+python3 - <<'PY' || echo "WARNING: MCP servers not registered in ~/.claude.json"
 import json, os
 home = os.path.expanduser("~")
 launchers = os.path.join(home, ".claude", "mcp")
@@ -377,9 +379,8 @@ if os.path.isdir(launchers):
         if name != "secrets.env":
             servers[name] = {"type": "stdio", "command": os.path.join(launchers, name), "args": [], "env": {}}
 config["mcpServers"] = servers
-with open(path + ".next", "w") as f:
+with os.fdopen(os.open(path + ".next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
     json.dump(config, f, indent=2)
-os.chmod(path + ".next", 0o600)
 os.replace(path + ".next", path)
 PY
 # Rootless Docker listens on the user socket when no docker context names it.
