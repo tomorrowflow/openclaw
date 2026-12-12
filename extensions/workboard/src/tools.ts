@@ -625,7 +625,7 @@ export function createWorkboardTools(params: {
         const forOperator = await answersOperatorInThread(store, params.context, id);
         if (
           !forOperator &&
-          record.status === "todo" &&
+          (record.status === "todo" || record.status === "ready") &&
           (await reworkWithoutReviewComment(store, id))
         ) {
           // An agent that moves first leaves the round in backlog and reports it
@@ -683,7 +683,7 @@ export function createWorkboardTools(params: {
 /** A round handed back for review, or published, that a move to todo would rework with no instructions. */
 async function reworkWithoutReviewComment(store: WorkboardStore, id: string): Promise<boolean> {
   const card = await store.get(id);
-  if (!card || card.status === "todo") {
+  if (!card || card.status === "todo" || card.status === "ready") {
     return false;
   }
   const phase = nodeTicketTarget(card)?.worktree?.handoff?.phase;
