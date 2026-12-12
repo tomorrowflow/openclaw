@@ -320,19 +320,23 @@ export function createWorkboardFeedService(params: {
     }
   };
 
-  // One attempt: a failure is in the feed's health and the thread stays open
-  // until the next post there. Accepted, as an open thread is only clutter.
-  const closeThread = async (feed: WorkboardBoardFeed, threadId: string) => {
+  // Whether the thread counts as archived. A thrown failure counts, so it is
+  // tried once and shows in the feed's health; the thread then stays open until
+  // the next post there. Accepted, as an open thread is only clutter. A channel
+  // or binding that cannot archive is asked again on the next pass.
+  const archiveThread = async (feed: WorkboardBoardFeed, threadId: string) => {
     try {
-      await channel.bindings.archiveOwned({
+      const { archived } = await channel.bindings.archiveOwned({
         conversation: {
           ...conversation(feed),
           conversationId: threadId,
           parentConversationId: feed.to,
         },
       });
+      return archived;
     } catch (error) {
       counted(error);
+      return true;
     }
   };
 
@@ -516,16 +520,18 @@ export function createWorkboardFeedService(params: {
     const hiddenCommentIds = comments.hiddenCommentIds.length
       ? comments.hiddenCommentIds
       : undefined;
-    // A finished card's thread closes; each later post reopens it, so it closes again.
-    const closed = active ? undefined : true;
-    if (closed && (!state.closed || events.length > 0)) {
-      await closeThread(board.feed, state.threadId);
+    // A finished card's thread is archived; each later post reopens it, so it is archived again.
+    let threadArchived: true | undefined;
+    if (!active) {
+      const stillArchived = state.threadArchived && events.length === 0;
+      threadArchived =
+        stillArchived || (await archiveThread(board.feed, state.threadId)) || undefined;
     }
     if (
       JSON.stringify(state.seen) === JSON.stringify(next) &&
       !state.claimedCommentIds?.length &&
       JSON.stringify(state.hiddenCommentIds) === JSON.stringify(hiddenCommentIds) &&
-      state.closed === closed
+      state.threadArchived === threadArchived
     ) {
       return;
     }
@@ -536,7 +542,7 @@ export function createWorkboardFeedService(params: {
       seen: next,
       ...(hiddenCommentIds ? { hiddenCommentIds } : {}),
       ...(state.answerSession ? { answerSession: true } : {}),
-      ...(closed ? { closed } : {}),
+      ...(threadArchived ? { threadArchived } : {}),
     };
     await record(card.id, recorded);
   };
