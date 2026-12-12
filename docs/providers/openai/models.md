@@ -157,11 +157,12 @@ and draft choices are preserved. Saved preferences remain scoped to the
 authenticated user and agent.
 
 An unset session choice follows the configured model/agent Access default. Without
-a configured default, supported OpenAI routes use Standard unless the account
-advertises a single program that excludes Standard. An explicit session choice
-overrides the default; an explicit empty model `accessPrograms: {}` retains
-provider/native inheritance. A stale saved choice can fail before submission.
-Follow the error’s guidance for the selected model.
+a configured default, supported OpenAI routes use Standard, except that a model whose
+advertised programs exclude Standard uses its one Daybreak program: cyber models
+advertise only Daybreak Red, so they default to Red. An explicit session
+choice overrides the default. An explicit empty model setting
+`accessPrograms: {}` retains provider/native inheritance. A stale saved choice
+can fail before submission. Follow the error's guidance for the selected model.
 
 The session choice survives `/new` and session reset, and is inherited by a fork
 unless replaced. Changes affect the next admitted turn, not an already-running
@@ -327,7 +328,6 @@ Responses endpoint. Configure the existing model settings:
           agentRuntime: { id: "openclaw" },
           params: {
             transport: "auto",
-            responsesServerCompaction: false,
           },
         },
       },
@@ -363,9 +363,7 @@ Responses endpoint. Configure the existing model settings:
   contains effort controls, finish that input with a compatible Astra model
   and mode before switching.
 
-The example disables automatic server compaction because OpenAI cannot combine
-it with configuration updates. Cache-preserving effort changes also exclude
-automatic truncation, pro mode, and API multi-agent mode. The original effort
+Cache-preserving effort changes exclude automatic truncation, pro mode, and API multi-agent mode. The original effort
 and admitted controls survive transport expiry and Gateway restarts in saved
 provider replay metadata. Matching history replays the same prefix without
 extending socket or provider cache lifetimes. Rewritten or compacted history,

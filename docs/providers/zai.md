@@ -168,15 +168,17 @@ openclaw models list --all --provider zai
 
 The manifest-backed catalog includes:
 
-| Model ref           | Notes                                                              |
-| ------------------- | ------------------------------------------------------------------ |
-| `zai/glm-5.4`       | Coding Plan default; text and image input; 1,048,576-token context |
-| `zai/glm-5.3`       | Coding Plan model; 1,048,576-token context                         |
-| `zai/glm-5.3-flash` | Multimodal text and image model; 1,048,576 context                 |
-| `zai/glm-5.2`       | General API default; 1M context                                    |
-| `zai/glm-5-turbo`   | OpenClaw-optimized text model; 200K context                        |
-| `zai/glm-5v-turbo`  | Multimodal coding model; 200K context                              |
-| `zai/glm-5.1`       | Deprecated; hidden unless configured; use GLM-5.2                  |
+| Model ref                  | Notes                                                              |
+| -------------------------- | ------------------------------------------------------------------ |
+| `zai/glm-5.4`              | Coding Plan default; text and image input; 1,048,576-token context |
+| `zai/glm-5.3`              | Flagship coding and agent model; 1,048,576-token context           |
+| `zai/glm-5.3-flash`        | Multimodal text and image model; 1,048,576 context                 |
+| `zai/glm-5.3-flashx`       | Fast multimodal model (200 tok/s, Standard API); 1,048,576 context |
+| `zai/glm-5.3-flashx-legal` | Legal-workflow multimodal model (Standard API); 1,048,576 context  |
+| `zai/glm-5.2`              | General API default; 1M context                                    |
+| `zai/glm-5-turbo`          | OpenClaw-optimized text model; 200K context                        |
+| `zai/glm-5v-turbo`         | Multimodal coding model; 200K context                              |
+| `zai/glm-5.1`              | Deprecated; hidden unless configured; use GLM-5.2                  |
 
 Z.AI also accepts video and file input for GLM-5.4. OpenClaw sends text and
 images to this model.
@@ -184,8 +186,8 @@ images to this model.
 Pay-as-you-go catalog rows follow Z.AI's current
 [API pricing](https://docs.z.ai/guides/overview/pricing). GLM-5.3 Flash uses
 its pay-as-you-go list prices even when temporary discounts are available.
-GLM-5.4 and GLM-5.3 are currently Coding Plan models, so their local catalog cost
-is zero. Coding Plan subscriptions use plan quota instead of per-token billing.
+GLM-5.4 is currently a Coding Plan model, so its local catalog cost is zero;
+Coding Plan subscriptions use plan quota instead of per-token billing.
 See the live [subscription page](https://z.ai/subscribe) for plan pricing and availability.
 
 <Tip>
@@ -205,9 +207,10 @@ installed version.
 ## Video generation
 
 The same plugin and `ZAI_API_KEY` (or `Z_AI_API_KEY`) support the
-[video generation tool](/tools/video-generation) with `zai/cogvideox-3`.
-It accepts text prompts or one PNG/JPEG image, including local files sent
-as data URIs (maximum 5 MB). Video references are unsupported.
+[video generation tool](/tools/video-generation) with `zai/cogvideox-3` by default.
+Other Z.AI video model ids go out unchanged; Z.AI's own error reaches you if it
+does not serve one. It accepts text prompts or one PNG/JPEG image, including
+local files sent as data URIs (maximum 5 MB). Video references are unsupported.
 
 Durations normalize to 5 or 10 seconds. Size and aspect-ratio hints map to
 the nearest supported size: `1280x720`, `720x1280`, `1024x1024`,

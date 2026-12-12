@@ -22,10 +22,7 @@ export function createWorkboardCardMutations(
     const record = asRecord(rawParams);
     const id = readStringParam(record, "id", { required: true });
     const token = readStringValue(record.token);
-    const card = await store.get(id);
-    if (!card) {
-      throw new Error(`card not found: ${id}`);
-    }
+    const card = await store.requireCardByIdOrPrefix(id);
     const claim = card.metadata?.claim;
     if (claim && claim.ownerId !== ownerId && !safeEqualSecret(token, claim.token)) {
       throw new Error(`card is claimed by ${claim.ownerId ?? "another agent"}.`);
@@ -33,7 +30,7 @@ export function createWorkboardCardMutations(
     if (requireClaim && !claim) {
       throw new Error("card must be claimed before lifecycle completion.");
     }
-    return { record, id, scope: { ownerId, token, runId } };
+    return { record, id: card.id, scope: { ownerId, token, runId } };
   };
   const cardMutation =
     (mutate: WorkboardCardMutation, requireClaim = false) =>
@@ -50,7 +47,8 @@ export function createWorkboardCardMutations(
 }
 
 const CARD_ID_FIELD = Type.String({
-  description: "Workboard card id, or the card's key from its title, such as GLB-1.62.",
+  description:
+    "Workboard card ID, unique ID prefix, or the card's key from its title, such as GLB-1.62.",
 });
 
 export function cardIdField() {

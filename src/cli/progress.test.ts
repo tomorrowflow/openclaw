@@ -28,24 +28,19 @@ function createOutput(
   return output as NodeJS.WriteStream;
 }
 
-function withStdin<T>(state: { isRaw: boolean; isTTY: boolean }, run: () => T): T {
-  const originals = {
-    isRaw: Object.getOwnPropertyDescriptor(process.stdin, "isRaw"),
-    isTTY: Object.getOwnPropertyDescriptor(process.stdin, "isTTY"),
-  };
-  for (const key of ["isRaw", "isTTY"] as const) {
-    Object.defineProperty(process.stdin, key, { configurable: true, value: state[key] });
-  }
+function withStdinMode<T>(isTTY: boolean, isRaw: boolean, run: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process, "stdin");
+  Object.defineProperty(process, "stdin", {
+    configurable: true,
+    value: { isTTY, isRaw },
+  });
   try {
     return run();
   } finally {
-    for (const key of ["isRaw", "isTTY"] as const) {
-      const original = originals[key];
-      if (original) {
-        Object.defineProperty(process.stdin, key, original);
-      } else {
-        Reflect.deleteProperty(process.stdin, key);
-      }
+    if (original) {
+      Object.defineProperty(process, "stdin", original);
+    } else {
+      Reflect.deleteProperty(process, "stdin");
     }
   }
 }
@@ -79,7 +74,7 @@ describe("cli progress", () => {
     "bounds spinner output at %i columns and removes its resize listener",
     (columns, label, expected) => {
       const stream = createOutput(true, undefined, columns);
-      withStdin({ isRaw: false, isTTY: true }, () => {
+      withStdinMode(true, false, () => {
         const reporter = progress({ label, stream });
         if (expected === undefined) {
           expect(spinnerInstance.start).not.toHaveBeenCalled();
@@ -132,7 +127,7 @@ describe("cli progress", () => {
   it("routes clack spinner output through the progress stream", () => {
     const stream = createOutput(true, vi.fn());
 
-    withStdin({ isRaw: false, isTTY: true }, () => {
+    withStdinMode(true, false, () => {
       const reporter = progress({ label: "Loading", stream, fallback: "spinner" });
       expect(spinner).toHaveBeenCalledWith({ output: stream });
       expect(spinnerInstance.start).toHaveBeenCalledWith(expect.stringContaining("Loading"));
@@ -140,28 +135,24 @@ describe("cli progress", () => {
     });
   });
 
+  it("keeps terminal progress from consuming redirected stdin", () => {
+    const stream = createOutput(true);
+
+    withStdinMode(false, false, () => {
+      progress({ label: "Loading", stream });
+      expect(spinner).not.toHaveBeenCalled();
+    });
+  });
+
   it("does not write terminal controls when raw TUI input suppresses the default spinner", () => {
     const { writes, stream } = captureOutput();
-    withStdin({ isRaw: true, isTTY: true }, () => {
+    withStdinMode(true, true, () => {
       const reporter = progress({ label: "Scanning", total: 2, stream });
       reporter.setLabel("Still scanning");
       reporter.tick();
       reporter.done();
     });
 
-    expect(writes).toStrictEqual([]);
-  });
-
-  it("leaves piped stdin to the command instead of starting the clack spinner", () => {
-    const { writes, stream } = captureOutput();
-    withStdin({ isRaw: false, isTTY: false }, () => {
-      const reporter = progress({ label: "Loading", stream, fallback: "spinner" });
-      reporter.done();
-    });
-
-    // The clack spinner opens a readline on process.stdin and would swallow a
-    // heredoc meant for `approvals set --stdin`.
-    expect(spinner).not.toHaveBeenCalled();
     expect(writes).toStrictEqual([]);
   });
 

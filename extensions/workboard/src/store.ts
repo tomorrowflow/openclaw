@@ -700,11 +700,13 @@ export class WorkboardStore extends WorkboardNodeProbeStore {
     return (await this.readWithWorkerContext(id)).workerContext;
   }
 
-  async readWithWorkerContext(id: string): Promise<{
-    card: WorkboardCard;
-    workerContext: string;
-  }> {
-    const card = await this.requireCard(id);
+  async readWithWorkerContext(
+    id: string,
+    options?: { allowPrefix?: boolean },
+  ): Promise<{ card: WorkboardCard; workerContext: string }> {
+    const card = options?.allowPrefix
+      ? await this.requireCardByIdOrPrefix(id)
+      : await this.requireCard(id);
     const parentIds = cardParentIds(card);
     const relatedCards =
       parentIds.length > 0 || card.agentId

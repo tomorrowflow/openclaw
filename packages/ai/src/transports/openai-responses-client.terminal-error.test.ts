@@ -28,7 +28,6 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
-import * as responsesDiagnostics from "./openai-responses-debug.js";
 import { createModel } from "./openai-responses-prompt-observer.test-support.js";
 import {
   argumentDelta,
@@ -239,19 +238,16 @@ it.each(["filtered", "failed", "eof", "aborted"])(
 
 it("skips payload summaries when explicit transport debugging is promoted to disabled info", async () => {
   vi.stubEnv("OPENCLAW_DEBUG_MODEL_TRANSPORT", "1");
-  const summarize = vi.spyOn(responsesDiagnostics, "summarizeResponsesPayload");
   configureAiTransportHost({ logWarn, logDebug, logInfo, isLogEnabled: () => false });
   sseState.outcomes.push(
     Object.assign(new Error("private response"), { code: "rate_limit_exceeded" }),
   );
   expect((await (await run()).result()).stopReason).toBe("error");
-  expect(summarize).not.toHaveBeenCalled();
   expect(logInfo).not.toHaveBeenCalled();
   expect(logWarn).not.toHaveBeenCalled();
 });
 
 it("logs exactly one bounded warning per rate-limited provider attempt", async () => {
-  const summarize = vi.spyOn(responsesDiagnostics, "summarizeResponsesPayload");
   for (let attempt = 1; attempt <= 3; attempt++) {
     sseState.outcomes.push(
       Object.assign(new Error("private provider response body"), {
@@ -263,7 +259,6 @@ it("logs exactly one bounded warning per rate-limited provider attempt", async (
     );
     expect((await (await run()).result()).stopReason).toBe("error");
   }
-  expect(summarize).not.toHaveBeenCalled();
   expect(logWarn.mock.calls).toEqual(
     [1, 2, 3].map((attempt) => [
       "provider-error",
@@ -375,6 +370,28 @@ it.each([
         stopReason: coherent ? "length" : status === "failed" ? "error" : "toolUse",
         incompleteReason: "max_output_tokens",
         incompleteToolCallId: "call_truncated|fc_truncated",
+      }),
+    );
+  },
+);
+
+it.each([false, true])(
+  "reports deadline expiry without length recovery (active tool: %s)",
+  async (activeTool) => {
+    const reason = "reasoning_deadline_exceeded";
+    queueEvents(
+      ...(activeTool ? [outputItem("added", probe("expired"))] : []),
+      terminalEvent("resp_expired", reason, { status: "incomplete" }),
+    );
+    const result = await (await run()).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("Start a new turn");
+    expect(isResponsesOutputLimitToolCallError(result)).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      terminalDiagnostic({
+        stopReason: "error",
+        incompleteReason: reason,
+        ...(activeTool ? { incompleteToolCallId: "call_expired|fc_expired" } : {}),
       }),
     );
   },

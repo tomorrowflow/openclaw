@@ -31,7 +31,7 @@ function mountDetails(respond: () => Promise<unknown>) {
     createWorkboardCard({ id: "card-2", runId: "run-2", position: 2000 }),
   ];
   state.detailTab = "details";
-  const show = (cardId: string, props: Partial<WorkboardProps> = {}) => {
+  const show = (cardId: string, props: Parameters<typeof renderView>[0] = {}) => {
     state.detailCardId = cardId;
     state.detailTab = "details";
     renderView(props);

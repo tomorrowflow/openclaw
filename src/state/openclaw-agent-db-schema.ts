@@ -92,6 +92,7 @@ import {
   ensureSessionAdditiveColumns,
   ensureSessionEntryValidityProjection,
   migrateConversationDeliveryTargetColumn,
+  migrateSessionAccessVersionSteps,
   migrateSessionCreatorNamespaces,
   migrateSessionTranscriptActiveProjection,
   migrateSessionTranscriptGenerations,
@@ -127,6 +128,7 @@ import {
   withoutTrajectoryPayloadColumns,
 } from "./openclaw-agent-trajectory-storage-migration.js";
 import { migrateAgentWriteLayoutInTransaction } from "./openclaw-agent-write-layout-migration.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { normalizeSqliteText } from "./openclaw-state-db-schema-repair.js";
@@ -167,7 +169,12 @@ function ensureAgentSchema(
       assertExistingAgentSchemaOwner(metadata, agentId, pathname);
       const previousVersion = assertSupportedAgentSchemaVersion(db, pathname);
       const integrity = resolveSchemaMigrationIntegrityCheck(
-        { kind: "agent", foundVersion: previousVersion, supportedVersion: targetVersion },
+        {
+          kind: "agent",
+          foundVersion: previousVersion,
+          supportedVersion: targetVersion,
+          versionMigrationOnly,
+        },
         integrityCheck,
       );
       const isEmptyDatabase = previousVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
@@ -176,7 +183,7 @@ function ensureAgentSchema(
       const identityMigration = targetVersion >= 18 && schemaMigration;
       if (identityMigration && metadata?.schemaVersion !== previousVersion) {
         throw new Error(
-          `Agent schema markers disagree for ${pathname}; repair ownership metadata before migration.`,
+          `Agent schema markers disagree for ${pathname}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`,
         );
       }
       if (previousVersion > targetVersion) {
@@ -214,7 +221,12 @@ function ensureAgentSchema(
         // Canonical creation has no legacy rows or definitions to converge or repair.
         db.exec(schemaSql);
         db.exec(`PRAGMA user_version = ${targetVersion};`);
-        persistAgentSchemaMetadata(db, agentId, targetVersion);
+        persistAgentSchemaMetadata(
+          db,
+          agentId,
+          targetVersion,
+          agentReaderFloor(undefined, targetVersion),
+        );
         created = true;
         return;
       }
@@ -291,6 +303,7 @@ function ensureAgentSchema(
         if (crossesVersion(AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION)) {
           migrateAgentPendingInputEndingsInTransaction(db);
         }
+        migrateSessionAccessVersionSteps(db, crossesVersion);
         // Historical rebuilds also converge indexes. Later version steps own
         // only their declared tables; additive index repair stays at admission.
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
@@ -313,6 +326,7 @@ function ensureAgentSchema(
                   kind: "agent",
                   foundVersion: previousVersion,
                   supportedVersion: targetVersion,
+                  versionMigrationOnly,
                 }),
                 // A schema-only step owns only its declared relations; the next start checks the rest.
                 ...(integrity.schemaOnly
@@ -417,7 +431,10 @@ function ensureAgentSchema(
           db,
           agentId,
           targetVersion,
-          metadata?.minReader ?? previousVersion,
+          agentReaderFloor(
+            { version: previousVersion, minReader: metadata?.minReader },
+            targetVersion,
+          ),
         );
         assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
         maintenanceAuthority.assertAgentDatabaseMaintenanceAuthorityIfPresent();

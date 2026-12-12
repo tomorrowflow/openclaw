@@ -10,6 +10,7 @@ import type {
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
+import type { SessionReferenceEdits } from "./sessions-board-references.js";
 import type {
   WorkboardClaimSlot,
   WorkboardRouteTarget,
@@ -61,7 +62,11 @@ export type WorkboardSessionPlacementWrite = WorkboardSessionPlacement & {
 
 export type WorkboardSessionsBoardStore = {
   get(boardId: string): Promise<WorkboardSessionsBoard>;
-  update(boardId: string, patch: unknown): Promise<WorkboardSessionsBoard>;
+  update(
+    boardId: string,
+    patch: unknown,
+    referenceEdits?: SessionReferenceEdits,
+  ): Promise<WorkboardSessionsBoard>;
   listPlacements(boardId: string): Promise<WorkboardSessionPlacement[]>;
   repairPlacements(): Promise<{ placements: number; boards: number }>;
   writePlacement(
@@ -151,6 +156,7 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
     slot: WorkboardClaimSlot,
     now: number,
   ): Promise<WorkboardSlotClaimResult>;
+  findCardIdsByPrefix(prefix: string): Promise<string[]>;
   listCardStatuses(ids: readonly string[]): Promise<Array<{ id: string; status: string }>>;
   listBoardAggregates(): Promise<WorkboardBoardCardAggregate[]>;
   listStatsAggregates(boardId?: string): Promise<WorkboardCardStatsAggregate[]>;

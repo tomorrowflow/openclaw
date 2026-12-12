@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,16 +15,16 @@ import type * as GatewayTrial from "../update/gateway-trial.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 
 const fixture = vi.hoisted(() => ({ root: "", buildId: "build-before" as string | null }));
-const readiness = vi.hoisted(() => ({
-  announce: vi.fn<typeof GatewayTrial.announceReady>(),
-  plugins: vi.fn(),
-  legacy: vi.fn<typeof GatewayTrial.observeLegacyTrialReadiness>(),
+const trial = vi.hoisted(() => ({
+  residentReady: vi.fn<typeof import("../update/gateway-trial.js").announceReady>(),
+  ready: vi.fn<typeof import("../update/gateway-trial.js").observeLegacyTrialReadiness>(),
+  plugins: vi.fn<typeof GatewayTrial.schedulePluginMaintenance>(),
 }));
-vi.mock("../update/gateway-trial.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof GatewayTrial>()),
-  announceReady: readiness.announce,
-  schedulePluginMaintenance: readiness.plugins,
-  observeLegacyTrialReadiness: readiness.legacy,
+vi.mock("../update/gateway-trial.js", async (original) => ({
+  ...(await original<typeof import("../update/gateway-trial.js")>()),
+  announceReady: trial.residentReady,
+  observeLegacyTrialReadiness: trial.ready,
+  schedulePluginMaintenance: trial.plugins,
 }));
 vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
@@ -80,11 +82,11 @@ async function registerRunHandoff(
 
 beforeEach(async () => {
   resetGatewayWorkAdmission();
-  readiness.announce.mockReset().mockResolvedValue(undefined);
-  readiness.plugins.mockReset();
-  readiness.legacy.mockReset().mockResolvedValue(undefined);
   fixture.root = directories.make("openclaw-replaced-install-");
   fixture.buildId = "build-before";
+  trial.ready.mockReset().mockResolvedValue(undefined);
+  trial.residentReady.mockReset().mockResolvedValue(undefined);
+  trial.plugins.mockReset();
   await fs.mkdir(path.join(fixture.root, "dist"));
   vi.resetModules();
   owner = await import("./stale-install.js");
@@ -99,28 +101,62 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("running installation replacement", () => {
-  it("retries readiness failures without starting maintenance before readiness", async () => {
-    // Resolve this boot's lazy module after resetModules, surfacing import failures.
-    await import("../update/gateway-trial.js");
-    readiness.announce.mockRejectedValueOnce(new Error("readiness preparation failed"));
-    registerReplacement();
-    await owner.announceGatewayInstallationReady(createPreparedReadinessFixture());
-    expect(readiness.plugins).not.toHaveBeenCalled();
-    await owner.checkGatewayInstallationReplacement();
-    await vi.dynamicImportSettled();
-    expect(readiness.announce).toHaveBeenCalledTimes(2);
-    expect(readiness.plugins).toHaveBeenCalledOnce();
-    await owner.checkGatewayInstallationReplacement();
-    await vi.dynamicImportSettled();
-    expect(readiness.announce).toHaveBeenCalledTimes(2);
-  });
+describe("launcher stop before readiness", () => {
+  it("names the open startup phases and failing readiness, then stops", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "--eval",
+        `const stale = await import(${JSON.stringify(new URL("./stale-install.ts", import.meta.url).href)});
+         const { withDiagnosticPhase } = await import(${JSON.stringify(new URL("../logging/diagnostic-phase.ts", import.meta.url).href)});
+         stale.registerGatewayInstallationReplacementHandler(() => {});
+         const read = () => ({ ready: false, coreReady: false, failing: ["startup-sidecars"], uptimeMs: 1 });
+         await stale.captureGatewayInstallationTrial(Object.assign(read, { prepare: async () => ({ publish: read }) }));
+         void withDiagnosticPhase("gateway.request-runtime", () =>
+           withDiagnosticPhase("sessions.materialize", () => new Promise(() => setInterval(() => {}, 1000))),
+         );
+         process.send("waiting");`,
+      ],
+      {
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
+          ),
+          NODE_OPTIONS: "",
+          OPENCLAW_LAUNCHER_IPC: "1",
+        },
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+      },
+    );
+    let stderr = "";
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const exited = once(child, "exit");
+    try {
+      expect((await once(child, "message"))[0]).toBe("waiting");
+      child.send({ type: "openclaw.stop" });
+      expect(await exited, stderr).toEqual([null, "SIGTERM"]);
+      expect(stderr).toMatch(
+        /\[gateway\] startup phase: sessions\.materialize starting total=[\d.]+ms; stopped before ready; failing: startup-sidecars; open phases: gateway\.request-runtime > sessions\.materialize/,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    }
+  }, 15_000);
+});
 
+describe("running installation replacement", () => {
   it("detects replacement while a history write is pending and retries after rejection", async () => {
     const handoff = registerReplacement();
     const release = createDeferredCore();
     let recovered = false;
-    readiness.legacy.mockResolvedValueOnce(
+    trial.ready.mockResolvedValueOnce(
       vi
         .fn()
         .mockImplementationOnce(async () => {
@@ -156,7 +192,7 @@ describe("running installation replacement", () => {
     const { createReadinessChecker } = await import("./server/readiness.js");
     const { logGatewayReady } = await import("./server-startup-readiness.js");
     let pending = true;
-    const probe = createReadinessChecker({
+    const readiness = createReadinessChecker({
       startedAt: Date.now(),
       getStartupPending: () => pending,
       channelManager: {
@@ -165,17 +201,14 @@ describe("running installation replacement", () => {
         isAmbientAutostartSuppressed: () => false,
       },
     });
-    await logGatewayReady({ getReadiness: probe, log: { info: vi.fn() } });
+    await logGatewayReady({ getReadiness: readiness, log: { info: vi.fn() } });
     await owner.checkGatewayInstallationReplacement();
-    expect(readiness.announce).not.toHaveBeenCalled();
-    expect(readiness.legacy).not.toHaveBeenCalled();
+    expect(trial.residentReady).not.toHaveBeenCalled();
+    expect(trial.ready).not.toHaveBeenCalled();
     pending = false;
     await owner.checkGatewayInstallationReplacement();
-    expect(readiness.legacy).toHaveBeenCalledExactlyOnceWith(
-      "build-before",
-      fixture.root,
-      undefined,
-    );
+    expect(trial.ready).toHaveBeenCalledExactlyOnceWith("build-before", fixture.root, undefined);
+    expect(trial.residentReady).toHaveBeenCalledExactlyOnceWith("build-before");
   });
 
   it("keeps periodic installation observations free of synchronous filesystem calls", async () => {

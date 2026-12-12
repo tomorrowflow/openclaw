@@ -60,9 +60,16 @@ refused, aborted before admission, or the requester's delivery path fails),
 OpenClaw appends the child's end state to the requester transcript once, as
 model-visible history, and settles the delivery. This applies on the first
 failure to every child that owes a completion, including legacy rows without an
-explicit completion mode. There is no retry ladder, suspension, expiry or
-user-visible delivery error. The entry is not shown as a chat row; the user sees
-the parent's own reply and the child card.
+explicit completion mode. There is no retry ladder, suspension or expiry. The
+entry is not shown as a chat row.
+
+If no requester turn is running, the chat shows a short notice for an
+undelivered result or a child that did not complete successfully. A successful
+child without a result still appears in requester history but does not show a
+chat notice. The notice is chat-only and carries no result, for example:
+`Child "<label>" finished, but its result couldn't reach this chat: <reason>. Send a message to continue.`
+A running requester turn reads the history entry on its next model call and
+gets no chat notice.
 
 The entry names the child label, session and run, and its status:
 

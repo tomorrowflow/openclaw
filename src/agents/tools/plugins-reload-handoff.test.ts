@@ -5,6 +5,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { withinTest } from "../../../test/helpers/promise.js";
 import * as events from "../../auto-reply/reply/session-event-handoff.js";
 import {
+  buildEventToolRunContext,
   configureEventState,
   openEventToolHost,
   runEventFixture,
@@ -17,7 +18,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
-  upsertSessionEntryCore,
+  replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
@@ -52,7 +53,6 @@ import {
 } from "../admitted-run-context.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attempt-sessions-yield.js";
-import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
@@ -115,7 +115,7 @@ it.each([
       outcome === "personal permission denied";
     const config = { agents: { entries: { main: { workspace: state.workspaceDir } } } };
     setRuntimeConfigSnapshot(config);
-    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
+    replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
     const runAbort = new AbortController();
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
     const operation = runningOperation(sessionKey, sessionId, storePath);
@@ -342,7 +342,6 @@ it.for([
   "cancelled",
   "replaced",
   "system",
-  "non-owner",
   "operator-owner",
 ] as const)(
   "preserves authenticated plugin execution across reload handoff: %s",
@@ -447,7 +446,7 @@ it.for([
           scenario === "system"
             ? undefined
             : createOperatorClient(
-                scenario === "non-owner" || scenario === "operator-owner"
+                scenario === "operator-owner"
                   ? { profileName: `reload-${scenario}`, scopes: ["operator.admin"] }
                   : { profileId: GATEWAY_OWNER_PROFILE_ID, scopes: ["operator.admin"] },
               );
@@ -455,7 +454,7 @@ it.for([
           client.internal = {
             authenticatedOperator: true,
             operatorRoleActor:
-              scenario === "non-owner" || scenario === "operator-owner"
+              scenario === "operator-owner"
                 ? { kind: "operator", profileId: client.authenticatedUserProfile!.profileId }
                 : { kind: "system" },
             operatorAccessAuthority: {
@@ -464,7 +463,7 @@ it.for([
             },
           };
         }
-        const isOwner = scenario !== "system" && scenario !== "non-owner";
+        const isOwner = scenario !== "system";
         const invalidated = scenario === "cancelled" || scenario === "replaced";
         runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
           const admittedRunContext = await startEmbeddedTurn(params, "resumed owner admission");
@@ -510,13 +509,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEmbeddedAttemptToolRunContext({
-                ...params,
-                model:
-                  params.provider && params.model
-                    ? { provider: params.provider, id: params.model }
-                    : undefined,
-              }),
+              ...buildEventToolRunContext(params),
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,
@@ -577,11 +570,10 @@ it.for([
             expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
               client?.authenticatedUserProfile?.profileId,
             );
-            // Only the yielding turn's owner decision plus a live operator source grants owner tools.
+            // The live operator source's admitted grant decides owner tools.
             const tool = createPluginsTool({
               sessionId,
               runId: "reload-source",
-              senderIsOwner: isOwner || scenario === "system",
               onYield: () => {
                 operation.completeWithAfterClearBarrier(cleanup.promise);
               },

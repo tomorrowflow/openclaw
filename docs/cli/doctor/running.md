@@ -77,6 +77,8 @@ Use `openclaw doctor --json` when an operator or script wants the advisory Docto
 
 For read-only diagnosis, use `--lint` or bare `--json`. Ordinary `doctor`, including `doctor --non-interactive`, can copy legacy config and migrate state even without `--fix`. `--non-interactive` suppresses prompts, not writes.
 
+While an interactive Doctor question is waiting for your answer, Doctor pauses phase progress messages so the question and choices stay visible. Independent checks can continue; a repair that needs your consent still waits.
+
 Interactive `doctor` first checks shared schema compatibility and can offer a
 source update. If the update does not take over, Doctor checks all database
 schemas before asking to pause the matching managed Gateway while you review repairs. Accepting takes maintenance custody, keeps individual repair
@@ -223,11 +225,14 @@ openclaw doctor --fix --full-integrity-check
 
 The default can miss an index/table mismatch in an untouched table. Explicit
 verification, recovery, and compaction keep their existing checks. See
-[migration integrity checks](/install/updating#migration-integrity-checks) for
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks) for
 the coverage and installed-updater boundary.
 
-Update-time Doctor runs startup-required repairs before optional inspections.
-When the installed updater supports post-restart inspections, Doctor moves
+Native release updates settle at Gateway readiness without running a post-activation
+Doctor subprocess. Run `openclaw doctor --lint` to inspect the running install.
+
+Legacy update-time Doctor runs startup-required repairs before optional inspections.
+When the installed legacy updater supports post-restart inspections, Doctor moves
 lint-backed, inspection-only checks out of the stopped Gateway window. The
 updater runs them after restart and saves their findings in the
 `post-activation doctor inspections` result step. Planned deferrals are progress,

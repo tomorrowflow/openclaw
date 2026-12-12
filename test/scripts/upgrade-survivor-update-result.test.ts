@@ -6,6 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { packUpgradeCandidate } from "./upgrade-survivor-candidate.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const command = resolve("scripts/e2e/lib/upgrade-survivor/assertions.mjs");
@@ -164,7 +165,7 @@ it.each<{
   { pendingActivation: true, settlement: "running" },
 ])(
   "updater restart: $outcome future=$future repaired=$repaired replacement=$replacement baseline=$baseline pending=$pendingActivation settlement=$settlement",
-  ({
+  async ({
     outcome = "success",
     future = false,
     repaired = false,
@@ -180,17 +181,38 @@ it.each<{
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
-    const expectedVersion = future ? "2100.1.0" : candidate;
-    const receipt = {
-      runId: "prepared-run",
-      phase: "activating",
-      status: "running",
-      after: { version: expectedVersion, buildId: "fixture-build" },
-      steps: [],
-    };
     const clock = join(root, "expired-clock.mjs");
+    const expectedVersion = future ? "2100.1.0" : candidate;
+    const after = {
+      version: expectedVersion,
+      buildId: future ? "future-build" : "candidate-build",
+    };
+    const tarball = await packUpgradeCandidate(
+      root,
+      future ? "future.tgz" : "candidate.tgz",
+      after,
+    );
+    writeFileSync(join(root, "serving.json"), JSON.stringify({ rpc: { ok: true, server: after } }));
+    if (pendingActivation || residentRestart) {
+      mkdirSync(join(state, "git-install/releases"), { recursive: true });
+      writeFileSync(
+        join(root, "committed-trial.json"),
+        JSON.stringify({
+          ...after,
+          runId: "prepared-run",
+          phase: "committed",
+          outcome: { status: "succeeded" },
+        }),
+      );
+    }
     if (pendingActivation) {
-      mkdirSync(join(state, "git-install", "releases"), { recursive: true });
+      const receipt = {
+        runId: "prepared-run",
+        phase: "activating",
+        status: "running",
+        after,
+        steps: [],
+      };
       mkdirSync(join(state, "state"));
       writeFileSync(
         join(state, "git-install", "releases", ".trial"),
@@ -200,6 +222,12 @@ it.each<{
       writeFileSync(
         join(root, "status-receipt.json"),
         JSON.stringify({ lastRun: { ...receipt, phase: "finished", status: settlement } }),
+      );
+      writeFileSync(
+        join(root, "gateway-probe.json"),
+        JSON.stringify({
+          targets: [{ url: "ws://127.0.0.1:18789", connect: { ok: true }, server: after }],
+        }),
       );
       const database = new DatabaseSync(join(state, "state", "openclaw.sqlite"));
       try {
@@ -212,15 +240,19 @@ it.each<{
       }
       writeFileSync(clock, "Date.now = (() => { let now = 0; return () => now += 720001; })();\n");
     }
-    const helper = survivorFunctions(
-      "is_extended_stable_release_version",
-      "replace_historical_mobile_pairing_candidate",
-    );
+    const helper = [
+      survivorFunctions(
+        "is_extended_stable_release_version",
+        "replace_historical_mobile_pairing_candidate",
+      ),
+      survivorFunctions("await_resident_plugin_maintenance", "assert_managed_membership_warning"),
+      survivorFunctions("check_gateway_status", "run_live_models"),
+    ].join("\n");
     writeFileSync(
       join(root, "config.json"),
       JSON.stringify({ update: { channel: persistedChannel } }),
     );
-    const expectedSpec = future ? "file:/fixture/future.tgz" : "file:/fixture/candidate.tgz";
+    const expectedSpec = `file:${tarball}`;
     const result = spawnSync(
       "bash",
       [
@@ -241,14 +273,16 @@ if [ "$PLUGIN_FIXTURE" = 1 ]; then OPENCLAW_CLAWHUB_URL=http://127.0.0.1:1; fi
 UPDATE_RESTART_MODE=auto-auth
 [ "$PENDING_ACTIVATION" != 1 ] || UPDATE_RESTART_MODE=manual
 OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
-GATEWAY_AUTH_TOKEN_REF=fixture-token
+source scripts/lib/openclaw-e2e-instance.sh
 COMMAND_TIMEOUT=1
+GATEWAY_AUTH_PASSWORD_REF=fixture-password
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 ROOT_MANAGED_VPS=0
 baseline_spec="$9"
 baseline_version="$9"
 candidate_version="\${10}"
 OPENCLAW_CONFIG_PATH="$ARTIFACT_ROOT/config.json"
-CANDIDATE_KIND=ref
+CANDIDATE_KIND=tarball
 UPDATE_JSON="$ARTIFACT_ROOT/update.json"
 UPDATE_ERR="$ARTIFACT_ROOT/update.err"
 POST_UPDATE_VALIDATE_JSON="$ARTIFACT_ROOT/validate.json"
@@ -258,29 +292,31 @@ SYSTEMCTL_SHIM_LOG="$ARTIFACT_ROOT/service.log"
 printf '1234\n' >"$SYSTEMCTL_SHIM_PID_FILE"
 printf 'start\nready\n' >"$SYSTEMCTL_SHIM_LOG"
 : >"$ARTIFACT_ROOT/events"
-candidate_update_spec() { printf 'file:/fixture/candidate.tgz'; }
 read_installed_version() { printf '%s' "$EXPECTED_VERSION"; }
 systemctl() { [ "$*" = "--user is-active --quiet openclaw-gateway.service" ]; }
 openclaw_e2e_print_log() { :; }
-start_gateway() { printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"; }
+start_gateway() {
+  printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"
+  if [ "$FIXTURE_SETTLEMENT" = succeeded ]; then cp "$ARTIFACT_ROOT/committed-trial.json" "$OPENCLAW_STATE_DIR/git-install/releases/.trial"; fi
+}
 stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
 openclaw_e2e_maybe_timeout() {
+  if [ "$2" = openclaw ] && [ "$3" = gateway ] && [ "$4" = status ]; then
+    cat "$ARTIFACT_ROOT/serving.json"; return
+  fi
   if [ "$2" = node ] && [ "$3" = "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs" ]; then
     shift 3
+    printf '%s-%s\n' "$1" "$2" >>"$ARTIFACT_ROOT/events"
     case "$*" in
       "update status --json")
-        printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
         if [ "$PLUGIN_FIXTURE" = 1 ] && [ "$(grep -c ^update-status$ "$ARTIFACT_ROOT/events")" -gt 1 ]; then
           "$FIXTURE_NODE" -e 'const f=require("node:fs"), j=JSON.parse(f.readFileSync(process.argv[1]));j.lastRun.steps.push({step:"plugins",status:"completed"});console.log(JSON.stringify(j));' "$ARTIFACT_ROOT/status-receipt.json"
         else
           cat "$ARTIFACT_ROOT/status-receipt.json"
         fi
         ;;
-      "gateway probe --url ws://127.0.0.1:18789 --token fixture-token --json")
-        printf 'gateway-probe\n' >>"$ARTIFACT_ROOT/events"
-        printf '{"targets":[{"url":"ws://127.0.0.1:18789","connect":{"ok":true},"server":{"version":"%s","buildId":"fixture-build"}}]}\n' "$EXPECTED_VERSION"
-        ;;
-      *) return 94 ;;
+      "gateway probe --url ws://127.0.0.1:18789 --token $GATEWAY_AUTH_TOKEN_REF --json") cat "$ARTIFACT_ROOT/gateway-probe.json" ;;
+      *) return 90 ;;
     esac
     return
   fi
@@ -290,12 +326,14 @@ openclaw_e2e_maybe_timeout() {
     printf '5678\n' >"$SYSTEMCTL_SHIM_PID_FILE"
     printf 'restart\n' >>"$SYSTEMCTL_SHIM_LOG"
   fi
+  if [ "$RESIDENT_RESTART" = 1 ]; then cp "$ARTIFACT_ROOT/committed-trial.json" "$OPENCLAW_STATE_DIR/git-install/releases/.trial"; fi
   if [ "$PENDING_ACTIVATION" = 1 ]; then cat "$ARTIFACT_ROOT/command-receipt.json"; fi
   [ "$OUTCOME" = success ]
 }
 node() {
-  if [ "$1" = --input-type=module ]; then "$FIXTURE_NODE" "$@"; return; fi
-  if [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ]; then "$FIXTURE_NODE" "$@"; return; fi
+  if [ "$1" = --input-type=module ] || [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ] || [ "$2" = assert-status-json ]; then
+    "$FIXTURE_NODE" "$@"; return
+  fi
   if [ "$1" = -e ]; then printf 1000; return; fi
   [ "$1" = scripts/e2e/lib/upgrade-survivor/assertions.mjs ] || return 90
   printf '%s|%s\n' "$2" "$4" >>"$ARTIFACT_ROOT/events"
@@ -327,7 +365,7 @@ exit "$result_status"
         future ? "1" : "0",
         replacement ? "1" : "0",
         repaired ? "1" : "0",
-        future ? "mobile-pairing-reconnect" : "legacy-operator-state",
+        pluginFixture ? "base" : future ? "mobile-pairing-reconnect" : "legacy-operator-state",
         expectedSpec,
         baseline,
         candidate,
@@ -340,6 +378,7 @@ exit "$result_status"
         env: {
           ...process.env,
           FIXTURE_NODE: process.execPath,
+          FIXTURE_SETTLEMENT: settlement,
           NODE_OPTIONS:
             pendingActivation && settlement === "running"
               ? `--import=${clock}`
@@ -391,8 +430,8 @@ exit "$result_status"
         ? [
             "gateway-ready",
             "update-status",
-            ...(pluginFixture ? ["update-status"] : []),
             "gateway-probe",
+            ...(pluginFixture ? ["update-status"] : []),
             "gateway-stop",
           ]
         : []),

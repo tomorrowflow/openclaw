@@ -38,6 +38,8 @@ import {
   isStructuredInputRecord,
   snapshotStructuredInput,
 } from "../agents/harness/structured-input.js";
+import type { SandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
+import { filterToolOperations } from "../agents/tool-operation-policy.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { expandToolGroups } from "../agents/tool-policy-shared.js";
 import {
@@ -49,6 +51,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage as formatError } from "../infra/errors.js";
 import { resolveExecModePolicy } from "../infra/exec-approvals-core.js";
 import { maxAsk, minSecurity } from "../infra/exec-approvals-policy.js";
+import type { ImageContent } from "../llm/types.js";
+import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import {
   canInjectReplyMessageTarget,
@@ -88,7 +92,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Renders the Watched Sessions prompt block for plugin-owned harness prompts.
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
- * model keeps refusing cross-session questions on those runtimes (openclaw#114797).
+ * model keeps refusing cross-session questions on those runtimes.
  * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function buildWatchedSessionsHarnessContext(params: {
@@ -135,9 +139,11 @@ export type { FastModeAutoProgressState } from "../shared/fast-mode.js";
 export type {
   AgentHarness,
   AgentHarnessV2,
+  AgentHarnessV3,
   AgentHarnessAuthBindingFingerprintParams,
   AgentHarnessAttemptParams,
   AgentHarnessAttemptParamsV2,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessAttemptResult,
   AgentHarnessCompactParams,
   AgentHarnessCompactResult,
@@ -217,6 +223,15 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptParamsBase & {
 export type EmbeddedRunAttemptParamsV2 = EmbeddedRunAttemptParamsBase & {
   hostCapabilities: import("../agents/harness/host-capability-types.js").AgentHarnessHostCapabilities;
 };
+/** V3 preserves native default ownership without changing required V1/V2 levels. */
+export type EmbeddedRunAttemptParamsV3 =
+  | EmbeddedRunAttemptParamsV2
+  | (Omit<EmbeddedRunAttemptParamsV2, "thinkLevel" | "expectedSessionRuntimeOwnership"> & {
+      expectedSessionRuntimeOwnership: NonNullable<
+        EmbeddedRunAttemptParamsV2["expectedSessionRuntimeOwnership"]
+      > & { model: "native"; auth: "native" };
+      thinkLevel?: EmbeddedRunAttemptParamsV2["thinkLevel"];
+    });
 export type { EmbeddedRunAttemptResult };
 export type {
   ContextEngine as HarnessContextEngine,
@@ -364,6 +379,7 @@ export {
   buildDelegationGuidanceSection,
   resolveMainSessionDelegationMode,
 } from "../agents/delegation-guidance.js";
+export { resolveSubagentCapabilities } from "../agents/subagents/spawn/subagent-capabilities.js";
 export { buildHarnessVisibleReplyGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 export { buildCredentialSafetyPrompt } from "../agents/credential-safety-prompt.js";
 export { buildAgentHarnessBasePrompt } from "../agents/system-prompt-harness-base.js";
@@ -480,7 +496,69 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
-export { detectAndLoadAgentHarnessPromptImages } from "./agent-harness-prompt-images.js";
+/**
+ * Detect prompt image references and load them through the same limits used by embedded runs.
+ * With `agentId` and no `localRoots`, a host read uses the session's own media roots.
+ */
+export async function detectAndLoadAgentHarnessPromptImages(params: {
+  prompt: string;
+  userTurnTranscriptRecorder?: EmbeddedAgentQueueMessageOptions["userTurnTranscriptRecorder"];
+  workspaceDir: string;
+  agentWorkspaceDir?: string;
+  model: { input?: string[] };
+  existingImages?: ImageContent[];
+  imageOrder?: PromptImageOrderEntry[];
+  media?: import("../media/media-facts.js").MediaFact[];
+  config?: import("../config/types.openclaw.js").OpenClawConfig;
+  agentId?: string;
+  workspaceOnly?: boolean;
+  localRoots?: readonly string[];
+  sandbox?: { root: string; bridge: SandboxFsBridge };
+}): Promise<{
+  images: ImageContent[];
+  imageFactIndexes: Array<number | null>;
+  detectedRefs: Array<{ raw: string; resolved: string; type: "path" | "media-uri" }>;
+  loadedCount: number;
+  skippedCount: number;
+  failedMediaCount: number;
+}> {
+  const [
+    { resolveImageSanitizationLimits },
+    { detectAndLoadPromptImages },
+    { MAX_IMAGE_BYTES },
+    { sessionMediaLocalRoots },
+  ] = await Promise.all([
+    import("../agents/image-sanitization.js"),
+    import("../agents/embedded-agent-runner/run/images.js"),
+    import("@openclaw/media-core/constants"),
+    import("../media/session-media-local-roots.js"),
+  ]);
+
+  return detectAndLoadPromptImages({
+    prompt: params.prompt,
+    workspaceDir: params.workspaceDir,
+    agentWorkspaceDir: params.agentWorkspaceDir,
+    model: params.model,
+    existingImages: params.existingImages,
+    imageOrder: params.imageOrder,
+    media: params.media,
+    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+    maxBytes: MAX_IMAGE_BYTES,
+    maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
+    workspaceOnly: params.workspaceOnly,
+    localRoots:
+      params.localRoots ??
+      (params.agentId && !params.workspaceOnly
+        ? sessionMediaLocalRoots({
+            cfg: params.config,
+            agentId: params.agentId,
+            sessionWorkspaceDir: params.workspaceDir,
+            sessionOnly: true,
+          })
+        : undefined),
+    sandbox: params.sandbox,
+  });
+}
 
 /** Load static MCP metadata without connecting transports or discovering tools. */
 export async function loadAgentHarnessMcpConfig(
@@ -664,11 +742,13 @@ export {
 export {
   estimateRenderedLlmBoundaryTokenPressure,
   formatPrePromptPrecheckLog,
-  PREEMPTIVE_OVERFLOW_ERROR_TEXT,
   shouldPreemptivelyCompactBeforePrompt,
   type LlmBoundaryTokenPressure,
   type PreemptiveCompactionDecision,
 } from "../agents/embedded-agent-runner/run/preemptive-compaction.js";
+/** Kept for shipped plugins; the runner no longer raises this precheck error. */
+export const PREEMPTIVE_OVERFLOW_ERROR_TEXT =
+  "Context overflow: prompt too large for the model (precheck).";
 export { resolveContextEngineOwnerPluginId } from "../context-engine/registry.js";
 export {
   runAgentHarnessAfterToolCallHook,
@@ -744,4 +824,8 @@ export function classifyAgentHarnessTerminalOutcome(
   return "empty";
 }
 
-export const toolPolicy = Object.freeze({ createToolPolicyMatcher, expandToolGroups });
+export const toolPolicy = Object.freeze({
+  createToolPolicyMatcher,
+  expandToolGroups,
+  filterToolOperations,
+});

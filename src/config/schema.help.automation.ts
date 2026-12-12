@@ -110,8 +110,6 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Tools added when the automations tool creates or explicitly revises a nonempty toolsAllow list, before creator-policy checks and approval. Unset adds nothing. Use toolsAllowMode: "exact" on that request to opt out; [] remains tool-less. Existing jobs and unrelated edits are unchanged.',
   "cron.skipMissedJobs":
     "Skips missed recurring cron/every slots at Gateway startup and schedules their next future occurrence instead of catching up. Default: false. Enable to avoid stale reminders after downtime; one-shot at jobs still catch up.",
-  "cron.allowFallbackWithoutAccount":
-    "When true, automation jobs bound to a stored inference account fall back to other providers only on models that use no stored account, such as local models or providers keyed in config (for example Ollama), never on another stored account. Default: false, where fallbacks on other providers select their credentials live, like an interactive run.",
   "cron.webhookToken":
     "Bearer token attached to automation webhook POST deliveries when webhook mode is used. Prefer secret/env substitution and rotate this token regularly if shared webhook endpoints are internet-reachable.",
   "cron.webhookSsrfPolicy":

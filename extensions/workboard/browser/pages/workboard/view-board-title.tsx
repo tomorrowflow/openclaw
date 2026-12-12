@@ -37,7 +37,7 @@ export function BoardTitle(props: {
     props.access?.client && props.board?.orchestration?.defaultTarget ? props.board.id : undefined;
   return (
     <div class="page-title workboard-page-title">
-      <Show when={props.board}>
+      <Show when={props.board?.icon ? props.board : undefined}>
         {(board) => <WorkboardBoardGlyph board={board()} class="workboard-board-glyph--header" />}
       </Show>
       <span>

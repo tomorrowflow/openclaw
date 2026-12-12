@@ -248,11 +248,15 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
         meta: { status: "2d left to decide" },
         action: {
           kind: "navigate",
-          routeId: "plugin",
-          search: "?plugin=openclaw-id-access&id=access",
+          routeId: "access",
+          search: "?request=member%3Aada",
         },
       },
-      { kind: "openClawIdRequest", label: "Mac mini asked to join as a node" },
+      {
+        kind: "openClawIdRequest",
+        label: "Mac mini asked to join as a node",
+        action: { search: "?request=node%3Amini" },
+      },
     ]),
   );
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
@@ -283,8 +287,8 @@ it("prompts once per new request and clears when requests resolve or expire", as
   await waitForFast(() => expect(promptTitle()).toBe("Bo asked to join"));
   press("Review");
   await waitForFast(() =>
-    expect(navigate).toHaveBeenCalledWith("plugin", {
-      search: "?plugin=openclaw-id-access&id=access",
+    expect(navigate).toHaveBeenCalledWith("access", {
+      search: "?request=member%3Abo",
     }),
   );
 
@@ -399,8 +403,8 @@ it("shows each recovery use with a literal time and dismisses only that use acro
     meta: { status: expect.stringMatching(/2027/) },
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `?plugin=openclaw-id-access&id=access&${new URLSearchParams({ "p.member": recoveryUse.accountId, "p.device": recoveryUse.peerKey })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ member: recoveryUse.accountId, device: recoveryUse.peerKey })}`,
     },
   });
   expect(entry.dismissal).toEqual({

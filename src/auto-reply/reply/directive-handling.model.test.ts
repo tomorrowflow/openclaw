@@ -436,6 +436,7 @@ function createDirectiveHandlingParams(
     sessionEntry,
     sessionStore: { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     elevatedEnabled: true,
     elevatedAllowed: true,
     defaultProvider: "anthropic",
@@ -590,7 +591,7 @@ describe("/model chat UX", () => {
               sessionEntry,
               sessionKey,
               storePath,
-              ctx: { RuntimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user" },
+              runtimePolicySessionKey: "agent:main:telegram:default:direct:fixture-user",
             }),
           );
           expect(reply?.text).toContain("Current: anthropic/claude-opus-4-6");
@@ -1246,4 +1247,3 @@ describe("canonical session directive persistence policy", () => {
     expect(sessionEntry.verboseLevel).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

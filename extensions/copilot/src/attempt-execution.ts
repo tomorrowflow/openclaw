@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { normalizeAcceptedSessionSpawnResult } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { registerCopilotActiveRun } from "./attempt-active-run.js";
 import {
   deferBackgroundCompactionCleanup,
@@ -31,11 +32,7 @@ import {
 } from "./attempt-config.js";
 import { completeCopilotAttempt } from "./attempt-finalize.js";
 import { resolveCopilotAttemptSandbox } from "./attempt-prepare.js";
-import {
-  createCopilotSessionSetup,
-  disableCopilotFinalizationRemoteExport,
-  requireCopilotSdkSessionId,
-} from "./attempt-session-setup.js";
+import { createCopilotSessionSetup } from "./attempt-session-setup.js";
 import {
   createAttemptTranscriptJournal,
   type AttemptTranscriptJournal,
@@ -287,19 +284,22 @@ export async function runCopilotExecution(context: {
             if (acceptedSessionSpawn) {
               acceptedSessionSpawns.push(acceptedSessionSpawn);
             }
-            await runAgentHarnessAfterToolCallHook({
-              toolName,
-              toolCallId,
-              runId: input.runId,
-              agentId: sessionAgentId,
-              sessionId: input.sessionId,
-              sessionKey: hookContext.sessionKey,
-              channelId: hookContext.channelId,
-              startArgs: args,
-              ...(result !== undefined ? { result } : {}),
-              ...(error ? { error } : {}),
-              startedAt,
-            });
+            // A call this turn refused never ran; tool-call hooks do not observe it.
+            if (!completion.pureGate) {
+              await runAgentHarnessAfterToolCallHook({
+                toolName,
+                toolCallId,
+                runId: input.runId,
+                agentId: sessionAgentId,
+                sessionId: input.sessionId,
+                sessionKey: hookContext.sessionKey,
+                channelId: hookContext.channelId,
+                startArgs: args,
+                ...(result !== undefined ? { result } : {}),
+                ...(error ? { error } : {}),
+                startedAt,
+              });
+            }
           },
         });
         cleanupToolBridge = toolBridge.cleanup;
@@ -400,12 +400,29 @@ export async function runCopilotExecution(context: {
     }
     sessionRef.current = session;
     if (settledToolFinalization) {
-      await disableCopilotFinalizationRemoteExport(session, input.timeoutMs, params.abortSignal);
+      const remote = session.rpc?.remote;
+      if (!remote) {
+        throw new Error("[copilot] SDK cannot disable remote export for finalization");
+      }
+      await raceWithTimeout(
+        () => remote.disable(),
+        input.timeoutMs,
+        () => {
+          throw new Error("[copilot] timed out disabling remote export for finalization");
+        },
+        { signal: params.abortSignal },
+      );
     }
-    sdkSessionId = requireCopilotSdkSessionId(
-      session,
-      resumeFailureRecovered ? undefined : resumeSessionId,
-    );
+    sdkSessionId =
+      readNonEmptyString(session.sessionId) ??
+      readNonEmptyString(session.id) ??
+      (resumeFailureRecovered ? undefined : resumeSessionId);
+    if (!sdkSessionId) {
+      throw createPromptError(
+        "transcript_persistence_failed",
+        "[copilot-attempt] saved transcript persistence requires the Copilot SDK session id",
+      );
+    }
     if (deps.onSessionEstablished && !settledToolFinalization) {
       try {
         await deps.onSessionEstablished({

@@ -267,7 +267,7 @@ describe("CLI stream-json output limit", () => {
     expect(failure).toMatchObject({
       message: streamJsonOutputLimitErrorText("line", maxPendingLineChars),
     });
-    // Another model replaying the prompt would run the completed tool again (#200744).
+    // Another model replaying the prompt would run the completed tool again.
     expect(hasModelFallbackStop(failure)).toBe(true);
   });
 });

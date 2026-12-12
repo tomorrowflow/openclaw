@@ -87,6 +87,8 @@ export type WorkboardUiState = {
   mutationReadiness: "ready" | "canonical_reload_required" | "stale_edit_draft";
   error: string | null;
   cards: WorkboardCard[];
+  inlinePreviews: Map<WorkboardCard, WorkboardCard>;
+  pendingDrops: Map<string, Pick<WorkboardCard, "status" | "position">>;
   nextCursor: WorkboardCardCursor | null;
   boards: WorkboardBoardSummary[];
   statuses: readonly WorkboardStatus[];
@@ -144,6 +146,7 @@ export type WorkboardUiState = {
     | "details";
   detailCommentBody: string;
   detailCommentDrafts: Map<string, string>;
+  pendingArchives: Map<string, boolean>;
   busyCardIds: Set<string>;
   selectedCardIds: Set<string>;
   bulkDialog: WorkboardBulkDialog | null;

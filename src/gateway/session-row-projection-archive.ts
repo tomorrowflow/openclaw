@@ -1,3 +1,4 @@
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import * as records from "./session-row-projection-record.js";
@@ -12,8 +13,12 @@ export function isColdArchivedSessionRow(row: records.Row) {
 /** Archived metadata outlives its bounded, reader-populated materialization cache. */
 export function createSessionRowProjectionArchive(params: {
   rows: ReadonlyMap<string, records.Row>;
+  indexes: {
+    byParent: ReadonlyMap<string, Set<string>>;
+    byKey: ReadonlyMap<string, Set<string>>;
+  };
   dirty: Set<string>;
-  invalidateTranscript: (id: string) => void;
+  publishFacts: (row: records.Row) => void;
   put: (row: records.Row) => void;
   release: (id: string) => void;
   invalidateFacts: (row: records.Row) => void;
@@ -95,13 +100,36 @@ export function createSessionRowProjectionArchive(params: {
     }
     readPins.set(reader, next);
   }
-  function markRelated(
-    row: records.Row,
-    indexes: Parameters<typeof records.markRelated>[1],
-    includeChildren = true,
-  ) {
-    const related = new Set<string>();
-    records.markRelated(row, indexes, related, includeChildren, params.config());
+  function markRelated(row: records.Row, relations: records.RelatedRows = "all") {
+    const { byKey, byParent } = params.indexes;
+    if (relations !== "children") {
+      for (const parent of row.parents) {
+        for (const id of byKey.get(parent) ?? []) {
+          const current = params.rows.get(id);
+          if (!records.ready(current)) {
+            continue;
+          }
+          if (current.materialized.rowPatched) {
+            // Full refresh restores the builder's wire field order after incremental patches.
+            params.dirty.add(id);
+          } else if (current.subagentRevision !== undefined) {
+            current.subagentRevision = undefined;
+            params.publishFacts(current);
+          }
+        }
+      }
+    }
+    if (relations === "parents") {
+      return;
+    }
+    const related = new Set(records.dependents(row, byParent));
+    if (parseAgentSessionKey(row.key)) {
+      // A new literal parent must wake children still indexed under its absent-row alias.
+      const alias = records.parentReference(params.config(), row.key, row.agentId);
+      for (const id of byParent.get(alias) ?? []) {
+        related.add(id);
+      }
+    }
     for (const id of related) {
       const current = params.rows.get(id);
       if (current && isColdArchivedSessionRow(current)) {
@@ -127,8 +155,8 @@ export function createSessionRowProjectionArchive(params: {
           databaseFactsRevision: current.databaseFactsRevision + 1,
         };
         params.put(next);
-        markRelated(current, indexes, false);
-        markRelated(next, indexes, false);
+        markRelated(current, "parents");
+        markRelated(next, "parents");
       } else if (current) {
         params.dirty.add(id);
       }
@@ -191,13 +219,6 @@ export function createSessionRowProjectionArchive(params: {
           continue;
         }
         params.dirty.add(records.identity(row));
-        if (
-          typeof change.scope !== "string" ||
-          change.factsInvalidated ||
-          ((change.scope === "config" || change.scope === "catalog") && row.entry?.fallbackNotice)
-        ) {
-          params.invalidateTranscript(records.identity(row));
-        }
       }
     },
     setPageSize: (size: number) => {

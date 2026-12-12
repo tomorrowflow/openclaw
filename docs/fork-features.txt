@@ -60,8 +60,6 @@ core/doctor/sandbox-secret-mounts | src/flows/doctor-core-checks.ts | Doctor mig
 
 # --- Cron Hardening ---
 MAX_JOBS_PER_AGENT | src/cron/service/ops-mutations.ts | Per-agent cron job count limit
-allowFallbackWithoutAccount === true | src/cron/run-inference.ts | cron.allowFallbackWithoutAccount (default false = upstream). Before 2026.11.10 a bound job refused other providers and the flag admitted accountless fallbacks (Ollama past a ChatGPT weekly cap). Upstream #196539 now falls back live to other providers by default; when true, the flag restricts those fallbacks to config-declared or credentialless routes, never another stored account.
-automationFallbackWithoutAccount | src/agents/embedded-agent-runner/run/auth-plan.ts | The admitted fallback run refuses stored profiles and ambient credentials at the auth plan, the point of effect; config-declared (Ollama SecretRef key) and credentialless routes run.
 configuredTimeoutMs <= 0 | src/cron/service/timeout-policy.ts | Timeout hardening (<=0 falls back to default)
 createCronScheduleSchema | src/agents/tools/cron-tool-schema.ts | Explicit TypeBox schema for cron job/patch objects (upstreamed 2026.7.2; schema split out of cron-tool.ts)
 

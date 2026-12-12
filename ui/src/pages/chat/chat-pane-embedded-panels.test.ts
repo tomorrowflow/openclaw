@@ -37,6 +37,7 @@ import {
   releaseChatMediaResourceOwner,
   type AttachmentItem,
 } from "./components/chat-message-media.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,
   getSessionWorkspace,
@@ -44,10 +45,7 @@ import {
   openSessionWorkspacePreview,
   selectSessionWorkspacePreview,
 } from "./components/chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceFile,
-} from "./components/chat-session-workspace.ts";
+import { openSessionWorkspaceFile } from "./components/chat-session-workspace.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./components/chat-sidebar.test-support.ts";
 import { ChatThread } from "./components/chat-thread-view.tsx";
@@ -580,14 +578,16 @@ it.each(["Files", "minimized"] as const)(
     expect(state.sidebarLayout).toEqual(layout);
     expect(isSidebarSlotVisible(state.sidebarLayout, "detail")).toBe(false);
     if (presentation === "Files") {
-      expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
-        "Attachment in Files",
+      await waitForSolid(() =>
+        expect(query<HTMLImageElement>(".sidebar-attachment-preview__image")?.alt).toBe(
+          "Attachment in Files",
+        ),
       );
     }
     state.sessionWorkspaceState!.activePreviewId = `file:${preview.file.path}`;
     state.updateSidebarLayout(openSlot(state.sidebarLayout, "workspace"));
     await renderPanels();
-    expect(previewAlt()).toBe("preview.png");
+    await waitForSolid(() => expect(previewAlt()).toBe("preview.png"));
   },
 );
 

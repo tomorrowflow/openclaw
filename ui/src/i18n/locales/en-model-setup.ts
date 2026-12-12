@@ -9,9 +9,7 @@ const enModelSetup = {
         "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
       useForAgent: "Test & use for this agent",
       connectForAgent: "Add account for this agent",
-      connectProvider: "Add account",
       returnToModels: "Back to Models",
-      otherSoftware: "Other detected software",
     },
     heading: "Set up a model",
     loading: "Loading models…",
@@ -63,11 +61,9 @@ const enModelSetup = {
       title: "Run a model locally",
       intro:
         "Use a local model service or set up a private GGUF model on the computer running OpenClaw.",
+      addWithoutSwitching:
+        "Set up a local model without changing this agent’s primary. To switch, choose Test & use for this agent after setup.",
       ollamaButton: "Check & set up",
-      ollamaLabel: "Ollama",
-      ollamaHint:
-        "Use Ollama on the computer running OpenClaw to set up a model that supports tools",
-      llamaCppLabel: "llama.cpp",
       providerNotReady:
         "Couldn’t find a usable local model from {provider}. Review the setup result, then try again.",
     },
@@ -139,6 +135,7 @@ const enModelSetup = {
       prepareStarting: "Starting local model setup…",
       checking: "Checking your model setup…",
       working: "Working…",
+      controlsLoadFailed: "Couldn’t load this step. Reload the page to start over.",
       continue: "Continue",
       submit: "Submit",
       openSignIn: "Open sign-in",

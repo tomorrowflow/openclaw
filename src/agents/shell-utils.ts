@@ -70,10 +70,8 @@ async function resolvePowerShellPath(): Promise<string> {
   return "powershell.exe";
 }
 
-// Non-interactive placeholder shells that reject "-c"-style invocations.
-// macOS LaunchDaemon service users commonly use /usr/bin/false so login sessions
-// cannot be opened; honoring SHELL in that case causes every exec to exit 1.
-// See https://github.com/openclaw/openclaw/issues/69077.
+// Service users get placeholder shells (macOS LaunchDaemons /usr/bin/false, Linux
+// /usr/sbin/nologin) that exit 1 for every command, so exec never runs them.
 const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
 
 function getPosixShellArgs(shellPath: string): string[] {

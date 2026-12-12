@@ -10,16 +10,13 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import {
-  getGatewayResourceProfile,
-  initializeGatewayResourceProfile,
-} from "../../infra/gateway-resource-profile.js";
+import { resolveCliDatabaseProcessRole } from "../../cli/database-process-role.js";
+import * as processRole from "../../infra/database-engine/admission-scope.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { claimsSharedHostSlot, createHostedWorker } from "../../infra/shared-worker-host.js";
 import * as sqliteWorkerStore from "../../infra/sqlite-worker-store.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
-import * as workerHost from "../../infra/worker-task-host.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { retainCachedOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-scope.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -546,37 +543,13 @@ describe("search reader concurrency", () => {
   );
 });
 
-it("keeps a shared-host search open while its sibling endpoint retires", async ({ signal }) => {
+it("keeps a one-shot CLI search open while its sibling endpoint retires", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { database, request } = await searchFixture(state, "shared", "match", "Shared needle");
     await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
-    // Stable does not yet host every one-shot CLI lane. Use its real lean host
-    // with independent endpoint keys to exercise the same isolate-local reader cleanup.
-    const previousProfile = getGatewayResourceProfile()?.configured ?? "standard";
-    initializeGatewayResourceProfile({ profile: "lean" });
-    const transcriptUrl = resolveRuntimeProcessEntrypointUrl("sessionTranscript");
-    const createTaskHost = workerHost.createWorkerTaskHost;
-    let nextKey = 0;
     using _ = vi
-      .spyOn(workerHost, "createWorkerTaskHost")
-      .mockImplementation((owner, workerClass) => {
-        const host = createTaskHost(owner, workerClass);
-        return {
-          ...host,
-          createWorker(url, options) {
-            if (url.href !== transcriptUrl.href) {
-              return host.createWorker(url, options);
-            }
-            const key = "session-transcript-retirement-fixture:" + ++nextKey;
-            expect(claimsSharedHostSlot(url, key)).toBe(true);
-            const worker = createHostedWorker(url, options, {
-              key,
-              ready: owner?.retainedTransport === true,
-            });
-            return owner?.retainedTransport ? { worker, native: worker } : { worker };
-          },
-        };
-      });
+      .spyOn(processRole, "getDatabaseProcessRole")
+      .mockReturnValue(resolveCliDatabaseProcessRole(["node", "openclaw", "agent", "--local"]));
     const reading = createSessionTranscriptHistoryPool(1);
     const sibling = createSessionTranscriptHistoryPool(1);
     const entered = createDeferred();
@@ -623,11 +596,7 @@ it("keeps a shared-host search open while its sibling endpoint retires", async (
       });
     } finally {
       release.resolve();
-      try {
-        await Promise.all([reading.close(), sibling.close()]);
-      } finally {
-        initializeGatewayResourceProfile({ profile: previousProfile });
-      }
+      await Promise.all([reading.close(), sibling.close()]);
     }
   });
 });
@@ -725,6 +694,67 @@ it.for([false, true])(
     });
   },
 );
+
+it("keeps a lean lane's read open while an idle sibling lane of the shared host retires", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { database, request } = await searchFixture(
+      state,
+      "hosted-lanes",
+      "hosted-needle",
+      "Hosted lane needle",
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, "main");
+    initializeGatewayResourceProfile({ profile: "lean" });
+    const reading = createSessionTranscriptHistoryPool(1);
+    const sibling = createSessionTranscriptHistoryPool(1);
+    const entered = createDeferred();
+    const release = createDeferred();
+    try {
+      const warm = {
+        kind: "projection-status" as const,
+        database,
+        env: state.env,
+        sessionId: "hosted-lanes",
+      };
+      await reading.run(warm, {});
+      await sibling.run(warm, {});
+      expect(
+        workerCpu
+          .getTrackedWorkerPoolSnapshot()
+          .workerCensus.find((row) => row.kind === "shared-worker-host.worker.js"),
+      ).toMatchObject({ count: 1, hostedEndpoints: 2 });
+      // The search holds its database scope across the host's candidate filter.
+      const search = reading.run(
+        { kind: "transcript-search", database, params: { ...request, filterCandidates: true } },
+        {
+          timeoutMs: 20_000,
+          onRequest: async (value: unknown) => {
+            if (!Array.isArray(value)) {
+              return { input: false, timeoutMs: 20_000 };
+            }
+            entered.resolve();
+            await release.promise;
+            return { input: value.map(() => true), timeoutMs: 20_000 };
+          },
+        },
+      );
+      search.catch(() => undefined);
+      await withinTest(entered.promise, signal);
+      await sibling.rotate();
+      release.resolve();
+      await expect(withinTest(search, signal)).resolves.toMatchObject({
+        ok: true,
+        value: { result: { hits: [{ messageId: "hosted-needle" }] } },
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([reading.close(), sibling.close()]);
+      initializeGatewayResourceProfile({ profile: "standard" });
+    }
+  });
+});
 
 it("releases a projection status execution when canceled during async capture", async (test) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

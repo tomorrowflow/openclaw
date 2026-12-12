@@ -2,9 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
-import { acknowledgeAbandonedUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import { acknowledgeAbandonedUpdateRun } from "../infra/update-run-ledger.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { reconcileAbandonedUpdateRunsAsync } from "../infra/update-run-reconciliation.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -25,6 +26,10 @@ import { legacyTrialReceipt } from "./legacy-trial-record.js";
 import { captureLegacyTrial, prepareLegacyTrialRun } from "./legacy-trial.js";
 import { resolvePrefix } from "./store.js";
 
+vi.mock("../gateway/update-run-watcher.js", async (original) => ({
+  ...(await original<typeof import("../gateway/update-run-watcher.js")>()),
+  wakeUpdateRunWatcher: vi.fn(),
+}));
 vi.mock("../version.js", async (original) => ({
   ...(await original<typeof import("../version.js")>()),
   resolveRuntimeServiceBuildId: () => "legacy-candidate-build",
@@ -70,6 +75,36 @@ async function fixture(nestedSlot = false) {
   await recordUpdateRunPhaseAsync(run.runId, "restarting");
   return { root, file, trial, runId: run.runId };
 }
+
+it.skipIf(process.platform === "win32").each([false, true])(
+  "attaches the installer wrapper after legacy readiness without a resident run or outcome (nested slot: %s)",
+  async (nestedSlot) => {
+    const f = await fixture(nestedSlot);
+    const prefix = resolvePrefix();
+    const home = path.dirname(prefix);
+    const checkout = path.join(home, "checkout");
+    const bin = path.join(home, ".local", "bin");
+    const wrapper = path.join(bin, "openclaw");
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(
+      wrapper,
+      `#!/usr/bin/env bash\nset -euo pipefail\nexec /usr/bin/node ${JSON.stringify(path.join(checkout, "dist", "entry.js"))} "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", path.dirname(process.execPath));
+    const slotDirectory = nestedSlot ? path.join(prefix, "lib", "node_modules") : prefix;
+    f.trial.previous = path.relative(slotDirectory, checkout);
+    await fs.writeFile(f.file, JSON.stringify(f.trial));
+    const captured = await captureLegacyTrial(f.root, f.trial.buildId);
+
+    await observeLegacyTrialReadiness(f.trial.buildId, f.root, captured);
+
+    expect(await fs.readFile(wrapper, "utf8")).toContain(
+      path.join(prefix, "openclaw-launcher.mjs"),
+    );
+  },
+);
 
 it.each(["repairing", "restarting"] as const)(
   "does not correlate a Git-targeted repair during %s with the original activation",
@@ -130,9 +165,9 @@ it.each(["running", "abandoned", "nested-slot", "complete-oldest-in-long-history
     }
     const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
     await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(recover!()).resolves.toBe(true);
-    // Without a Gateway watcher, recovery must finish recording the retry guidance itself.
-    const run = getUpdateRun(f.runId);
+    await recover!();
+    expect(wakeUpdateRunWatcher).toHaveBeenCalledWith(f.runId);
+    const run = await getUpdateRunAsync(f.runId);
     if (historyFailure) {
       expect(await getUpdateRunAsync(historyFailure.runId)).toEqual(historyFailure);
     }
@@ -140,13 +175,6 @@ it.each(["running", "abandoned", "nested-slot", "complete-oldest-in-long-history
       status: "succeeded",
       after: { version: VERSION, buildId: f.trial.buildId },
     });
-    expect(run?.steps).toContainEqual(
-      expect.objectContaining({
-        step: "plugins",
-        status: "failed",
-        detail: expect.stringContaining("openclaw plugins update --all"),
-      }),
-    );
   },
 );
 

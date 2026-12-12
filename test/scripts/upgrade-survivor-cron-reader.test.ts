@@ -71,16 +71,15 @@ afterEach(() => {
   vi.mocked(spawnSync).mockImplementation(originalChildProcess.spawnSync);
 });
 
-it.each(["2026.9.4", "2026.9.6", "2026.12.1", "2026.12.2"])(
+it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
   "seeds native run rows only through the %s CLI",
   async (version) => {
-    const recordsUnresolvedOwner = version === "2026.12.1" || version === "2026.12.2";
     const root = dirs.make("survivor-cron-reader-seed-");
     const baselinePath = path.join(root, "legacy-operator-baseline.json");
     writeJson(baselinePath, {});
     const config = path.join(root, "openclaw.json");
     writeJson(config, { agents: { ownership: "explicit", entries: { main: {}, ops: {} } } });
-    if (recordsUnresolvedOwner) {
+    if (version === "2026.12.1") {
       const defaultJob = jobs.find((job) => job.name === "survivor-default-owner");
       assert(defaultJob, "default-owner fixture missing");
       fs.mkdirSync(path.join(root, "state"));
@@ -125,7 +124,7 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1", "2026.12.2"])(
         return reply({ ok: true });
       }
       if (args[1] === "list") {
-        expect(recordsUnresolvedOwner).toBe(true);
+        expect(version).toBe("2026.12.1");
         expect(args).toEqual(["cron", "list", "--all", "--json"]);
         return reply({ jobs: [{ ...jobs[0], effectiveAgentId: null }, jobs[1]] });
       }
@@ -149,7 +148,7 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1", "2026.12.2"])(
     );
     const saved = readJson(baselinePath);
     expect(saved.jobs).toHaveLength(2);
-    if (recordsUnresolvedOwner) {
+    if (version === "2026.12.1") {
       expect(saved.defaultCronOwner).toBeNull();
     } else {
       expect(saved).not.toHaveProperty("defaultCronOwner");

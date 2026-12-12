@@ -100,26 +100,6 @@ their caller-owned lifetime.
 
 For the bundled non-ACP Codex harness, OpenClaw applies the same lifecycle by projecting assembled context into Codex developer instructions and the current turn prompt. Codex still owns its native thread history and native compactor.
 
-### Provider compaction ownership
-
-On direct OpenAI API-key routes using `openai-responses`, when the active context
-engine declares `info.ownsCompaction: true`, OpenClaw disables native compaction
-and stored Responses checkpoint replay by default. Set
-`params.responsesServerCompaction` explicitly to `true` to opt in. Engines that
-do not own compaction, including `legacy`, retain the existing default-on behavior
-on eligible routes. Native ChatGPT sign-in (`openai-chatgpt-responses`), the Codex
-app-server harness, and other providers are unchanged.
-
-Preexisting Responses checkpoints are bypassed while this ownership guard is
-active; their stored data is not deleted. Explicit opt-in allows a matching
-Responses checkpoint to take precedence over the selected engine's assembled
-context. Choose it only when you want provider-managed context to override engine
-assembly for those requests.
-
-On these direct API-key routes, memory-extraction (memory flush) turns always
-disable native compaction and checkpoint replay, even with explicit opt-in, so
-extraction can use the unsummarized history.
-
 ### Subagent lifecycle (optional)
 
 OpenClaw calls two optional subagent lifecycle hooks:
@@ -364,15 +344,17 @@ Engines that own compaction (`info.ownsCompaction: true`) get the tool-loop
     `source: "transcript_estimate"` no measurement exists yet and the whole
     request is estimated. Both assume the engine keeps the history it returned
     for the previous request.
-  - `compactionDeclined`: further soft maintenance was declined in this run
-    (for example, compaction removed nothing), so the host ignores `requestCompaction`.
+  - `compactionDeclined`: a compaction this engine requested earlier in this run
+    compacted nothing, so the host ignores `requestCompaction` for the rest of
+    the run.
 
-An engine that owns compaction may explicitly ask to compact during its turn. Return
+For an engine that owns compaction, the host calls `compact()` during a turn
+only for overflow recovery or when the engine asks. To ask, return
 `requestCompaction: true` from a tool-loop `assemble()`, for example after a
 plugin tool such as `context_compact` records the model's request in engine
 state. The host waits for the next settled tool boundary (every tool call has
 its result, no tool is still running or waiting for approval), calls
-`compact({ force: true })` with a runtime `budget` trigger before it sends the next request,
+`compact({ force: true, reason: "budget" })` before it sends the next request,
 and continues the same turn from the transcript; tool calls are not replayed.
 Return the flag on each assembly until `compact()` runs. A request the provider
 rejects as too large still goes to overflow recovery. Pre-turn assembly ignores
@@ -546,9 +528,12 @@ protects engines that would corrupt state if they ran in an unsupported host.
     prefix from the current run, the host anchors its estimate to that provider
     usage and counts the appended content. Otherwise, it estimates the actual system
     prompt, messages, and tools afresh. A request whose assembled view exceeds the
-    context window is not sent; it enters the existing context-overflow recovery path.
-    Pressure inside the window may only trigger maintenance at a safe boundary. The
-    engine's `estimatedTokens` does not control either decision.
+    context window is not sent: it fails as a context overflow, and overflow
+    recovery calls the engine's `compact()` once and retries. Pressure inside the
+    compaction reserve is left to the engine, and a view that fits the window but
+    not the provider's output reservation reaches overflow recovery through the
+    provider's rejection. The engine's `estimatedTokens` does not control
+    this decision.
 
   </Accordion>
   <Accordion title="ownsCompaction: false or unset">
@@ -572,6 +557,27 @@ That means there are two valid plugin patterns:
 </Tabs>
 
 A no-op `compact()` is unsafe for an active non-owning engine because it disables the normal `/compact` and overflow-recovery compaction path for that engine slot.
+
+### Compaction requests
+
+Each `compact()` call describes why the host is asking and how far to go:
+
+| Field               | Meaning                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reason`            | Why the host requested compaction: `manual`, `preflight`, `overflow`, `budget`, or `timeout`. Absent when the caller does not classify the request. |
+| `force`             | Compact even when context is below the engine's normal trigger threshold.                                                                           |
+| `compactionTarget`  | `threshold` converges on the engine's compaction threshold; `budget` (default) only needs to fit the token budget.                                  |
+| `currentTokenCount` | The host's live prompt token count, when it has a fresh observation.                                                                                |
+
+`reason` values:
+
+- `manual`: an operator ran `/compact`. The host also sets `force: true` and `compactionTarget: "threshold"`.
+- `preflight`: the next prompt cannot be submitted until context shrinks.
+- `overflow`: the provider rejected a request for exceeding its context window.
+- `budget`: context crossed the host's compaction budget.
+- `timeout`: recovery after a model call timed out with large context.
+
+When a compaction does nothing, return `compacted: false` with a `reason` that says why. `/compact` shows that reason to the operator. Phrase known outcomes as `nothing to compact`, `already under target`, or `below threshold`, optionally followed by `: <details>`, so OpenClaw can classify the outcome and still show your details.
 
 ## Configuration reference
 

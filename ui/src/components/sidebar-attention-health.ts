@@ -14,9 +14,6 @@ import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerOpenClawIdEnglish();
 
-// Access → People, the plugin page where the owner decides join requests.
-const PEOPLE_PAGE_SEARCH = `?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`;
-
 function buildOpenClawIdKeyAttention(
   status: OpenClawIdStatusResult,
   publication?: OpenClawIdPublication | null,
@@ -105,7 +102,11 @@ function joinRequestAttention(
       }),
     },
     arrivedAtMs: request.requestedAt * 1000,
-    action: { kind: "navigate", routeId: "plugin", search: PEOPLE_PAGE_SEARCH },
+    action: {
+      kind: "navigate",
+      routeId: "access",
+      search: `?${new URLSearchParams({ request: `${request.kind}:${request.inviteId}` })}`,
+    },
   };
 }
 
@@ -140,8 +141,8 @@ function recoveryUseAttention(
     arrivedAtMs: use.usedAt * 1000,
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `${PEOPLE_PAGE_SEARCH}&${new URLSearchParams({ "p.member": use.accountId, "p.device": use.peerKey })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ member: use.accountId, device: use.peerKey })}`,
     },
   };
 }
@@ -251,6 +252,7 @@ export function readSidebarHealthAttention(
   current: () => boolean,
   enabled: boolean,
   status: () => ModelAuthStatusResult | null,
+  agentId: () => string | null,
   previous: SidebarHealthAttention | null,
   publish: (attention: SidebarHealthAttention) => void,
 ): void {
@@ -261,7 +263,7 @@ export function readSidebarHealthAttention(
     openClawId: enabled ? (previous?.openClawId ?? null) : null,
     items: (now) => [
       ...(attention.openClawId?.items(now) ?? []),
-      ...planDeadlineItems(status(), now),
+      ...planDeadlineItems(status(), agentId(), now),
     ],
     nextChangeAt: (now) =>
       Math.min(attention.openClawId?.nextChangeAt(now) ?? Infinity, nextChangeAt(status(), now)),

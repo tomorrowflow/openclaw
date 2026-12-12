@@ -154,7 +154,6 @@ describe("workboard gateway method registry", () => {
     expect(boardRespond.mock.calls[0]?.[0]).toBe(true);
     await expect(store.listBoards()).resolves.toMatchObject({
       boards: [
-        expect.objectContaining({ id: "default" }),
         expect.objectContaining({
           id: "planning",
           automationJobId: "job-categorize-planning",

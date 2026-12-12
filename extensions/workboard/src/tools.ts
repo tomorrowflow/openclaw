@@ -312,6 +312,7 @@ export function createWorkboardTools(params: {
   context?: OpenClawPluginToolContext;
   store: WorkboardStore;
   health?: WorkboardHealthReader;
+  gateway?: Parameters<typeof createWorkboardOrchestrationTools>[0]["gateway"];
 }): AnyAgentTool[] {
   const { store } = params;
   const ownerId = contextOwner(params.context);
@@ -383,7 +384,13 @@ export function createWorkboardTools(params: {
         const childId = readStringParam(record, "childId", { required: true });
         const token = record.token as string | undefined;
         return jsonResult({
-          card: redactCard(await store.linkCards(parentId, childId, { ownerId, token })),
+          card: redactCard(
+            await store.linkCards(
+              (await store.requireCardByIdOrPrefix(parentId)).id,
+              (await store.requireCardByIdOrPrefix(childId)).id,
+              { ownerId, token },
+            ),
+          ),
         });
       },
     },
@@ -423,10 +430,7 @@ export function createWorkboardTools(params: {
         const commentIds = readStringArrayParam(record, "commentIds");
         const diffPath = readStringParam(record, "diffPath");
         if (diffPath) {
-          const card = await store.get(id);
-          if (!card) {
-            throw new Error(`card not found: ${id}`);
-          }
+          const card = await store.requireCardByIdOrPrefix(id);
           const round = readNumberParam(record, "round", { nonNegativeInteger: true });
           const read = await readNodeTicketChangeDiff(card, round, diffPath);
           // Agent tool results are cut far below the drawer's cap; keep the head and say so.
@@ -440,17 +444,16 @@ export function createWorkboardTools(params: {
         }
         if (commentIds?.length) {
           const wanted = new Set(commentIds);
-          const card = await store.get(id);
-          if (!card) {
-            throw new Error(`card not found: ${id}`);
-          }
+          const card = await store.requireCardByIdOrPrefix(id);
           return jsonResult({
             comments: (redactCard(card).metadata?.comments ?? []).filter((comment) =>
               wanted.has(comment.id),
             ),
           });
         }
-        const { card, workerContext } = await store.readWithWorkerContext(id);
+        const { card, workerContext } = await store.readWithWorkerContext(id, {
+          allowPrefix: true,
+        });
         return jsonResult(agentReadPayload(card, workerContext));
       },
     },
@@ -463,7 +466,8 @@ export function createWorkboardTools(params: {
       execute: async (_toolCallId, rawParams) => {
         const record = rawParams as Record<string, unknown>;
         const id = readStringParam(record, "id", { required: true });
-        const claimed = await store.claim(id, {
+        const card = await store.requireCardByIdOrPrefix(id);
+        const claimed = await store.claim(card.id, {
           ownerId,
           ttlSeconds: record.ttlSeconds,
         });
@@ -667,6 +671,7 @@ export function createWorkboardTools(params: {
       actor,
       agentId: params.context?.agentId,
       health: params.health,
+      gateway: params.gateway,
     }),
   ];
   for (const tool of tools) {

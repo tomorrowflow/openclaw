@@ -18,11 +18,13 @@ type WorkboardLiveRefreshEntry = {
 };
 
 type WorkboardRuntime = {
-  listeners?: Set<() => void>;
+  listeners?: Set<(deletedBoardId?: string) => void>;
   state?: WorkboardUiState;
   cardsRevision?: WorkboardChange | null;
   /** The board the held cards and their revision were listed for; undefined = all boards. */
   cardsBoardId?: string;
+  /** Optional exact card presented in addition to the paged window. */
+  outsideWindowCardId?: string;
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
   loadError?: string;
@@ -34,16 +36,19 @@ type WorkboardRuntime = {
 };
 
 const workboardRuntimes = new WeakMap<WorkboardHost, WorkboardRuntime>();
-export function subscribeWorkboard(host: WorkboardHost, listener: () => void) {
+export function subscribeWorkboard(
+  host: WorkboardHost,
+  listener: (deletedBoardId?: string) => void,
+) {
   const runtime = getWorkboardRuntime(host);
   const listeners = (runtime.listeners ??= new Set());
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-export function notifyWorkboard(host: WorkboardHost) {
+export function notifyWorkboard(host: WorkboardHost, deletedBoardId?: string) {
   for (const listener of getWorkboardRuntime(host).listeners ?? []) {
-    listener();
+    listener(deletedBoardId);
   }
 }
 
@@ -94,6 +99,7 @@ export function resetWorkboardConnectionState(host: WorkboardHost) {
     // Keep cached cards visible across disconnects, but require a canonical
     // reload before accepting writes against data that may now be stale.
     state.mutationReadiness = "canonical_reload_required";
+    state.inlinePreviews.clear();
     state.loaded = false;
     state.loadAttempted = false;
   }
@@ -108,6 +114,8 @@ function createDefaultState(): WorkboardUiState {
     mutationReadiness: "ready",
     error: null,
     cards: [],
+    inlinePreviews: new Map(),
+    pendingDrops: new Map(),
     nextCursor: null,
     boards: [],
     statuses: WORKBOARD_STATUSES,
@@ -139,6 +147,7 @@ function createDefaultState(): WorkboardUiState {
     detailTab: "overview",
     detailCommentBody: "",
     detailCommentDrafts: new Map(),
+    pendingArchives: new Map(),
     busyCardIds: new Set(),
     selectedCardIds: new Set(),
     bulkDialog: null,

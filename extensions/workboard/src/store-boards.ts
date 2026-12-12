@@ -33,6 +33,7 @@ import type {
   WorkboardSubscriptionStore,
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
+import { sessionReferenceKeys, type SessionReferenceEdits } from "./sessions-board-references.js";
 import { changesBoardSecrets } from "./store-board-links.js";
 import { changesPreviewSecrets, normalizeBoardMetadata } from "./store-board-normalizers.js";
 import { compareCards } from "./store-card-helpers.js";
@@ -205,9 +206,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         ...(archivedAt ? { archivedAt } : {}),
       });
     }
-    if (!boards.has("default")) {
-      boards.set("default", emptyBoardSummary("default"));
-    }
     const cardAggregates = await this.store.listBoardAggregates();
     for (const aggregate of cardAggregates) {
       const boardId = aggregate.boardId;
@@ -344,11 +342,15 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   /**
    * `admin` says the caller holds operator.admin: preview env resolves with the
    * Gateway's authority, so only an admin may change what `up` receives, or
-   * the list of secrets the board may reveal.
+   * the list of secrets the board may reveal. `checkNewReferences` vets the
+   * session references a new board's scope names before it is saved.
    */
   async upsertBoard(
     input: WorkboardBoardInput,
-    caller: { admin: boolean } = { admin: false },
+    caller: {
+      admin: boolean;
+      checkNewReferences?: (keys: readonly string[]) => Promise<void>;
+    } = { admin: false },
   ): Promise<WorkboardBoardMetadata> {
     return await this.enqueueMutation(async () => {
       const id = normalizeBoardIdRequired(input.id);
@@ -364,6 +366,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         );
       }
       this.assertTargetModelAllowed(input, board);
+      if (!existing && caller.checkNewReferences) {
+        const keys = sessionReferenceKeys(board);
+        if (keys.length) {
+          await caller.checkNewReferences(keys);
+        }
+      }
       await this.boardStore.register(id, { version: 1, board });
       return board.kind === "sessions" ? await this.getSessionsBoard(id) : board;
     });
@@ -466,11 +474,17 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     boardId: string,
     patch: unknown,
     assertCurrent?: () => void,
+    referenceEdits?: SessionReferenceEdits,
   ): Promise<WorkboardSessionsBoard> {
     return this.enqueueMutation(
       () =>
         this.trackMutation(
-          () => this.sessionsBoardStore.update(normalizeBoardIdRequired(boardId), patch),
+          () =>
+            this.sessionsBoardStore.update(
+              normalizeBoardIdRequired(boardId),
+              patch,
+              referenceEdits,
+            ),
           () => true,
           true,
         ),
@@ -530,9 +544,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   async deleteBoard(id: unknown): Promise<{ deleted: boolean }> {
     return await this.enqueueMutation(async () => {
       const boardId = normalizeBoardIdRequired(id);
-      if (boardId === "default") {
-        throw new Error("default board cannot be deleted.");
-      }
       if (await this.store.hasCards(boardId)) {
         throw new Error("board still has cards; archive it or move/delete the cards first.");
       }

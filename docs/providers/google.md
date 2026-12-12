@@ -156,16 +156,27 @@ the Gateway already runs inside a managed Google Cloud environment.
 
 ## Google AI Ultra plan
 
-OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan at no extra cost, within Google's daily per-model limits. The plan and a Gemini API key are two sign-in methods of the same `google` provider, and model refs stay `google/<model>`.
+You can sign in with your Google Account to use Gemini through your Google AI Ultra plan at no extra cost.
+All plan models share one monthly token allowance, with a discount for cache hits.
+This allowance is separate from your limits in AI Studio and Antigravity.
+The plan and a Gemini API key use the same `google/<model>` refs.
 
-- **Sign in:** **Models → Add a provider → Google (Google AI Ultra plan or Gemini API key) → Sign in with Google (AI Ultra)**, `/login google` in a private chat, or `openclaw models auth login --provider google`.
-- **Models:** `google/gemini-4-hydrogen`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `google/gemini-3.5-flash-lite` and `google/gemini-flash-lite-latest`. A Gemini API key runs them too.
-- **Plan and API key together:** OpenClaw uses the plan, and plan requests cost $0 in OpenClaw usage reports. A plan turn never moves to your Gemini API key unless you set an explicit auth order. Requests follow Google's [Unpaid Services Terms](https://aistudio.google.com/docs/terms#unpaid-services); for Paid Services data terms, use a Gemini API key.
-- <a id="sign-in-again-every-week"></a>**Staying signed in:** If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again. See [Staying signed in](/providers/google-ai-ultra-plan#staying-signed-in).
+Run `openclaw models auth login --provider google` to sign in.
+OpenClaw prefers the plan when both methods are configured.
+It doesn't silently switch a plan turn to API-key billing.
+To allow crossing billing routes, configure an explicit auth order that includes both accounts.
+Image, video, and music generation are not part of the plan: they need a Gemini API key and are billed to it.
+
+Monthly allowance exhaustion stops burst retries. Per-minute request limits keep their normal short backoff.
+Switching plan models doesn't give you another allowance.
+Gemini API-key rate-limit handling is unchanged.
+
+- <a id="sign-in-again-every-week"></a>**Staying signed in:** see [Staying signed in](/providers/google-ai-ultra-plan#staying-signed-in).
 - <a id="sign-in-from-another-computer"></a>**Another computer:** see [Signing in from another computer](/providers/google-ai-ultra-plan#signing-in-from-another-computer).
 - <a id="sign-out-and-disconnect"></a>**Sign out and disconnect:** see [Sign out or disconnect](/providers/google-ai-ultra-plan#sign-out-or-disconnect).
 
-See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for models and thinking levels, daily limits, and troubleshooting.
+See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for setup, supported models, and troubleshooting.
+Google's guide is at [ai.dev/connect](https://ai.dev/connect).
 
 ## Gemini 4 Argon
 
@@ -189,6 +200,11 @@ $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
 and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen).
 
+With a Gemini API key, the catalog prices `google/gemini-4-neon` at $3 input,
+$15 output, and $0.15 cached input per million tokens, and
+`google/gemini-4-carbon` at $4 input, $20 output, and $0.20 cached input
+([pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon)).
+
 The bundled catalog also includes the stable `google/gemini-3.8-flash`, with a
 1,048,576-token context window and up to 65,536 output tokens. The built-in
 `gemini-flash` alias selects this model; `gemini-flash-lite` selects
@@ -199,6 +215,18 @@ From December 1, 2026, Google serves `gemini-2.5-pro` requests with
 billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gemini-api/docs/changelog)).
 OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
 but keeps configured refs unchanged; choose a replacement model yourself.
+
+<a id="mid-conversation-instructions" />
+
+## Runtime context
+
+OpenClaw sends runtime context as user-side content on both Interactions and
+GenerateContent. Each later request preserves the same content and position,
+including tool-result continuations, retries, and later turns.
+
+Interactions keeps `store: false` full-history replay without chaining interaction
+IDs. OpenClaw does not promote runtime context to a position-dependent
+`system_input` step.
 
 ## Capabilities
 

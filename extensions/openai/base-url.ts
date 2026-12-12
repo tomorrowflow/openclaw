@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const OPENAI_CODEX_RESPONSES_BASE_URL = "https://chatgpt.com/backend-api/codex";
@@ -19,6 +20,26 @@ export async function resolveOpenAICodexModelsEndpoint(): Promise<string> {
 }
 
 export const OPENAI_API_BASE_URL = "https://api.openai.com/v1";
+
+export function resolveConfiguredOpenAIImageModel(cfg: OpenClawConfig | undefined, model?: string) {
+  const modelId = model?.trim().replace(/^openai\//u, "");
+  return modelId
+    ? cfg?.models?.providers?.openai?.models?.find(
+        (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
+      )
+    : undefined;
+}
+
+export function resolveConfiguredOpenAIImageBaseUrl(
+  cfg: OpenClawConfig | undefined,
+  model?: string,
+) {
+  const provider = cfg?.models?.providers?.openai;
+  const entry = resolveConfiguredOpenAIImageModel(cfg, model);
+  return (
+    entry?.baseUrl?.trim() || normalizeOptionalString(provider?.baseUrl) || OPENAI_API_BASE_URL
+  );
+}
 
 type OpenAIEndpointKind = "unresolved" | "platform" | "chatgpt" | "custom" | "invalid";
 
@@ -96,35 +117,4 @@ export function isOpenAICodexBaseUrl(baseUrl?: string): boolean {
 
 export function canonicalizeCodexResponsesBaseUrl(baseUrl?: string): string | undefined {
   return isOpenAICodexBaseUrl(baseUrl) ? OPENAI_CODEX_RESPONSES_BASE_URL : baseUrl;
-}
-
-const AZURE_HOSTNAME_SUFFIXES = [
-  ".openai.azure.com",
-  ".services.ai.azure.com",
-  ".cognitiveservices.azure.com",
-] as const;
-
-const DEFAULT_AZURE_OPENAI_API_VERSION = "2024-12-01-preview";
-
-export function isAzureOpenAIBaseUrl(baseUrl?: string): boolean {
-  const hostname = URL.parse(baseUrl?.trim() ?? "")?.hostname.toLowerCase();
-  return (
-    hostname !== undefined && AZURE_HOSTNAME_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
-  );
-}
-
-function resolveAzureApiVersion(): string {
-  return process.env.AZURE_OPENAI_API_VERSION?.trim() || DEFAULT_AZURE_OPENAI_API_VERSION;
-}
-
-export function buildAzureImageUrl(
-  rawBaseUrl: string,
-  model: string,
-  action: "generations" | "edits",
-): string {
-  const cleanBase = rawBaseUrl
-    .replace(/\/+$/, "")
-    .replace(/\/openai\/v1$/, "")
-    .replace(/\/v1$/, "");
-  return `${cleanBase}/openai/deployments/${model}/images/${action}?api-version=${resolveAzureApiVersion()}`;
 }

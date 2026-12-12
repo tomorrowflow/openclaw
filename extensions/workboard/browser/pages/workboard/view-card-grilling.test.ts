@@ -8,7 +8,7 @@ import {
   createWorkboardTestClient,
 } from "../../lib/workboard/test/index-helpers.ts";
 import { waitForFast } from "../../test/wait-for.ts";
-import { openCardDetails } from "./view-card-details.tsx";
+import { setCardDetails } from "./view-card-details.tsx";
 import { createCardGrilling } from "./view-card-grilling.tsx";
 import { createWorkboardView } from "./view.test-support.ts";
 
@@ -66,7 +66,7 @@ function renderDrawer(
     view.state.detailCardId = card.id;
     view.state.detailTab = tab;
   } else {
-    openCardDetails(view.state, card);
+    setCardDetails(view.state, card.id);
   }
   view.renderView();
   return view.container;

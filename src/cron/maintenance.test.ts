@@ -1,4 +1,3 @@
-import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, resetConfigRuntimeState } from "../config/config.js";
@@ -26,6 +25,16 @@ import {
   makeCronReceiptJob,
 } from "./store/run-receipt-store.test-support.js";
 
+// Use the fixture's libuv readings, not the host's live cgroup controller.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
+      args[0] === "/proc/self/cgroup" ? "" : fs.readFileSync(...args),
+  };
+});
+
 const DAY = 24 * 60 * 60_000;
 
 function insertHistory(id: string, status = "running", at = 1, runtime = "cron") {
@@ -40,10 +49,9 @@ function readHistory() {
   return runOpenClawStateWriteTransaction(({ db }) => readCronRunRecordsInDatabase(db));
 }
 
-it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
-  "runs Gateway retention after memory pressure clears (pressure=%s)",
-  async (cause) => {
-    const pressure = cause !== "none";
+it.each([false, true])(
+  "runs Gateway retention after memory pressure clears (initial pressure=%s)",
+  async (pressure) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "cron-maintenance-disabled-" },
       async (state) => {
@@ -54,17 +62,9 @@ it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
         const clock = createGatewaySchedulerClock(now);
         const wallClock = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
         const gatewayScheduler = createTestGatewayScheduler(clock.clock);
-        const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-        const limit = vi
-          .spyOn(process, "constrainedMemory")
-          .mockReturnValue(cause === "host" ? 0 : 1024 ** 3);
-        const available = vi
-          .spyOn(process, "availableMemory")
-          .mockReturnValue(pressure ? 128 * 1024 ** 2 : 1024 ** 3);
-        const free = vi
-          .spyOn(os, "freemem")
-          .mockReturnValue(cause === "host" ? 128 * 1024 ** 2 : 1024 ** 3);
-        const total = vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
+        const memoryPressure = vi
+          .spyOn(hostMemory, "isMemoryPressureHigh")
+          .mockReturnValue(pressure);
         const delay = pressure ? 120_000 : 0;
         const admission = vi.spyOn(workAdmission, "runWithGatewayIndependentRootWorkAdmission");
         try {
@@ -111,8 +111,7 @@ it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
             expect(
               admission.mock.calls.filter(([, label]) => label === "cron:maintenance"),
             ).toHaveLength(0);
-            available.mockReturnValue(1024 ** 3);
-            free.mockReturnValue(1024 ** 3);
+            memoryPressure.mockReturnValue(false);
             await clock.advanceBy(60_000);
           }
           await stopCronMaintenance();
@@ -149,11 +148,7 @@ it.each(["none", "process", ...(process.versions.bun ? [] : ["host"])])(
           resetCronActiveJobs();
           resetGatewayWorkAdmission();
           admission.mockRestore();
-          total.mockRestore();
-          free.mockRestore();
-          available.mockRestore();
-          limit.mockRestore();
-          platform.mockRestore();
+          memoryPressure.mockRestore();
           wallClock.mockRestore();
           resetConfigRuntimeState();
         }

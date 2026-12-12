@@ -12,7 +12,6 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import { callGateway } from "../../../gateway/call.js";
 import * as gatewayLifecycle from "../../../gateway/server-lifecycle-runtime-context.js";
 import { registerPluginSubagentRunFromGateway } from "../../../gateway/server-methods/agent-subagent-registration.js";
-import { abortControlledSubagents } from "../../../gateway/server-methods/chat-abort-descendants.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { reactivateCompletedSubagentSession } from "../../../gateway/session-subagent-reactivation.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
@@ -21,6 +20,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { AgentWaitResult } from "../../run-wait.js";
+import { abortControlledSubagents } from "../cancel-descendants.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
 import * as killScopeOwner from "./subagent-control-kill-scope.js";
 import * as killSession from "./subagent-control-session.js";
@@ -795,8 +795,8 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
     cleanup: "keep",
     expectsCompletionMessage: false,
   });
-  const stop = (sessionKey: string) =>
-    abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId: "main" });
+  const stop = (sessionKey: string, agentId = "main") =>
+    abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId });
 
   await stop(main);
   await fixture.settle();
@@ -806,4 +806,34 @@ it("keeps a requester-less plugin wake out of main's Stop while its own Stop cas
   await stop(woken);
   await fixture.settle();
   expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("killed");
+
+  // A self-rooted wake on the unqualified global key carries no agent id in the key, so
+  // launch would root it at the config default agent; registration must keep the admitted
+  // owner or that agent's own Stop can never reach the wake.
+  const globalKey = "global";
+  const globalStore = await writeSubagentSessionEntry({
+    stateDir: fixture.stateDir,
+    agentId: "work",
+    sessionKey: globalKey,
+    defaultSessionId: "work-global-session",
+  });
+  await registerPluginSubagentRunFromGateway({
+    runId: "plugin-global-wake",
+    childSessionKey: globalKey,
+    childAgentId: "work",
+    agentDir: path.join(fixture.stateDir, "agents", "work", "agent"),
+    workspaceDir: fixture.stateDir,
+    task: "global wake",
+    pluginId: "wake-proof",
+    assertCurrent: () => expectDefined(readSession(globalStore, globalKey), globalKey).entry,
+  });
+  expect(subagentRuns.get("plugin-global-wake")).toMatchObject({ requesterAgentId: "work" });
+
+  await stop(globalKey);
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("plugin-global-wake"))).toBe("running");
+
+  await stop(globalKey, "work");
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("plugin-global-wake"))).toBe("killed");
 });

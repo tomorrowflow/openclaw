@@ -33,7 +33,7 @@ export type AssembleResult = {
   contextProjection?: ContextEngineProjection;
   /**
    * Mid-turn tool-loop assembly only, engines that own compaction: ask the host to
-   * call `compact({ force: true })` at the next settled tool
+   * call `compact({ force: true, reason: "budget" })` at the next settled tool
    * boundary, then continue the same turn. Return it again on later assemblies
    * until `compact()` runs; ignored in pre-turn assembly and once
    * `budget.compactionDeclined` is true.
@@ -42,8 +42,9 @@ export type AssembleResult = {
 };
 
 /**
- * Host-measured size of the next request, for mid-turn tool-loop assembly.
- * Advisory only: the assembled view still goes through the host context-window check.
+ * Host-measured size of the next request, for mid-turn tool-loop assembly. The host
+ * starts no compaction from these numbers for an engine that owns compaction, but it
+ * refuses to send an assembled view over the context window.
  */
 export type ContextEngineAssembleBudget = {
   /** Context window the host budgets this run with. */
@@ -60,7 +61,7 @@ export type ContextEngineAssembleBudget = {
   source: "provider_context_usage" | "transcript_estimate";
   /** Provider-reported context tokens of the last request (input including cached, plus output). */
   measuredTokens?: number;
-  /** The host declined further soft maintenance in this run; requests are ignored. */
+  /** A compaction the engine requested earlier in this run compacted nothing; requests are ignored. */
   compactionDeclined: boolean;
 };
 
@@ -256,7 +257,7 @@ export type TranscriptRewriteReplacement = {
 };
 
 // Local-only: engines consume this shape structurally via rewriteTranscriptEntries;
-// the last named importer was the deleted destructive rewrite path (#115271).
+// the last named importer was the deleted destructive rewrite path.
 type TranscriptRewriteRequest = {
   /** Message entry replacements to apply in one branch-and-reappend pass. */
   replacements: TranscriptRewriteReplacement[];
@@ -346,6 +347,16 @@ export type ContextEngineSessionTarget = {
   /** Optional transport thread identity for session target resolution. */
   threadId?: string | number;
 };
+
+/**
+ * Why the host requested a compaction:
+ * - `manual`: an operator asked for it (`/compact`).
+ * - `preflight`: the next prompt cannot be submitted until context shrinks.
+ * - `overflow`: the provider rejected a request for exceeding its context window.
+ * - `budget`: context crossed the host's compaction budget.
+ * - `timeout`: recovery after a model call timed out under large context.
+ */
+type ContextEngineCompactionReason = "manual" | "preflight" | "overflow" | "budget" | "timeout";
 
 export type ContextEngineRuntimeContext = Record<string, unknown> & {
   /** Runtime task working directory; workspaceDir remains the agent bootstrap workspace. */
@@ -534,6 +545,8 @@ export interface ContextEngine {
     tokenBudget?: number;
     /** Force compaction even below the default trigger threshold. */
     force?: boolean;
+    /** Why the host requested this compaction, when the caller knows it. */
+    reason?: ContextEngineCompactionReason;
     /** Optional live token estimate from the caller's active context. */
     currentTokenCount?: number;
     /** Controls convergence target; defaults to budget. */

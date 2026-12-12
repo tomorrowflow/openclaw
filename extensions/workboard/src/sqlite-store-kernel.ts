@@ -35,6 +35,7 @@ import type {
 import { WorkboardSqliteAttachmentStore } from "./sqlite-store-attachments.js";
 import { WorkboardSqliteChangelogStore } from "./sqlite-store-changelog.js";
 import {
+  findCardIdsByPrefix,
   jsonValue,
   loadCardChildRows,
   numberValue,
@@ -380,6 +381,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       key: requiredString(row, "id"),
       value: { version: 1, card: readCard(this.db, row, preloaded) },
     }));
+  }
+
+  findCardIdsByPrefix(prefix: string): string[] {
+    return findCardIdsByPrefix(this.db, prefix);
   }
 
   listCardStatuses(ids: readonly string[]): Array<{ id: string; status: string }> {

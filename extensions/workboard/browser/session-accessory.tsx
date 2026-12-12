@@ -129,15 +129,15 @@ export function createWorkboardSessionAccessory(
         grillSessionKey(current)
           ? t("workboard.sessionChipGrilling", { name: workboardGrillSessionName(current) })
           : t(`workboard.status.${current.status}`);
+      const target = (linked: WorkboardCard) =>
+        workboardPageTarget(workboardCardBoardId(linked), linked.id);
       return (
         <Show when={card()}>
           {(current) => (
             <div class="workboard-session-chips">
               <a
                 class="workboard-session-chip"
-                href={host.navigation.pageHref(
-                  workboardPageTarget(workboardCardBoardId(current())),
-                )}
+                href={host.navigation.pageHref(target(current()))}
                 aria-label={`${current().title} — ${statusLabel(current())}`}
                 onClick={(event: MouseEvent) => {
                   if (
@@ -176,7 +176,7 @@ export function createWorkboardSessionAccessory(
                     host.sessions.open({ sessionKey: grillKey });
                     return;
                   }
-                  host.navigation.openPage(workboardPageTarget(workboardCardBoardId(activeCard)));
+                  host.navigation.openPage(target(activeCard));
                 }}
               >
                 {icons.kanban}

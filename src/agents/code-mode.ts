@@ -284,6 +284,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   const formatResult = (
     rawResult: Awaited<ReturnType<typeof runCodeModeExec | typeof runWait>>,
     runtime: ToolSearchRuntime | undefined,
+    toolCallId: string,
     signal?: AbortSignal,
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
@@ -291,6 +292,10 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
     const controlResult = formatToolSearchControlResult(result, runtime, {
       terminalBatchStatus: result.status,
     });
+    const images = runtime?.drainValueDeliveryImages(toolCallId);
+    if (images?.length) {
+      controlResult.content.push(...images);
+    }
     runtime?.sourceReplyCell.attach(controlResult, result.status);
     return copyInternalToolResultState(controlResult, {
       ...controlResult,
@@ -335,7 +340,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      const formatted = formatResult(result, runtime, signal);
+      const formatted = formatResult(result, runtime, toolCallId, signal);
       if (start && catalogCalls > 0 && runtime?.completedReadCalls === catalogCalls) {
         start.codeModeReadResult = getInternalToolResultProvenance(formatted);
       }
@@ -369,7 +374,7 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
           runtime = value;
         },
       });
-      return formatResult(result, runtime, signal);
+      return formatResult(result, runtime, toolCallId, signal);
     },
   } as AnyAgentTool);
   return [execTool, waitTool];

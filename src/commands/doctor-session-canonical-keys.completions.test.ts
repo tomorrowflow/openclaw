@@ -25,6 +25,8 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
+import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -288,7 +290,11 @@ describe("Doctor canonical pending-input repair", () => {
       });
       {
         using old = new DatabaseSync(filename);
+        if (tableHasColumn(old, "schema_meta", "min_reader")) {
+          old.exec("ALTER TABLE schema_meta DROP COLUMN min_reader");
+        }
         old.exec(`
+          ALTER TABLE session_members DROP COLUMN access;
           ALTER TABLE session_pending_inputs DROP COLUMN end_cause;
           ALTER TABLE session_pending_inputs DROP COLUMN origin_source_json;
           PRAGMA user_version = 42;
@@ -308,13 +314,15 @@ describe("Doctor canonical pending-input repair", () => {
 
       expect(await f.repair()).toMatchObject({ repairedGroups: 1 });
       await f.restart();
-      expect(f.database().db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+      expect(f.database().db.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+      });
       expect(
         f
           .database()
           .db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'")
           .get(),
-      ).toEqual({ schema_version: 43 });
+      ).toEqual({ schema_version: OPENCLAW_AGENT_SCHEMA_VERSION });
       expect(
         f
           .database(true)

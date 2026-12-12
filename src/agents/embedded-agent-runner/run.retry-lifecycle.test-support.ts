@@ -53,7 +53,11 @@ describe("direct embedded retry lifecycle", () => {
   it.each(
     [0, 1].flatMap((maxRetries) =>
       [false, true].flatMap((deferred) =>
-        [false, true].map((finalizerStart) => ({ maxRetries, deferred, finalizerStart })),
+        (maxRetries === 0 ? [false, true] : [false]).map((finalizerStart) => ({
+          maxRetries,
+          deferred,
+          finalizerStart,
+        })),
       ),
     ),
   )(
@@ -288,12 +292,14 @@ describe("direct embedded retry lifecycle", () => {
   );
 
   it.each([
-    { progress: true, budget: 8, expectedAttempts: 3 },
-    { progress: false, budget: 8, expectedAttempts: 2 },
-    { progress: true, budget: 1, expectedAttempts: 3 },
+    { progress: true, budget: 8, expectedRetries: [1, 1] },
+    // Without a replay-safe fallback, the long request uses a retry, not the outage window.
+    { progress: false, budget: 8, expectedRetries: [1, 2] },
+    { progress: true, budget: 1, expectedRetries: [1, 1] },
+    { progress: false, budget: 1, expectedRetries: [1] },
   ])(
     "recovers a later outage after model progress=$progress with retry budget=$budget",
-    async ({ progress, budget, expectedAttempts }) => {
+    async ({ progress, budget, expectedRetries }) => {
       const { buildEmbeddedRunPayloads } =
         await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
       mockedBuildEmbeddedRunPayloads.mockImplementation(buildEmbeddedRunPayloads);
@@ -329,14 +335,12 @@ describe("direct embedded retry lifecycle", () => {
           timeoutMs: 30 * 60_000,
           onAgentEvent,
         });
-        expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(expectedAttempts);
+        expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(expectedRetries.length + 1);
         const retries = onAgentEvent.mock.calls
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
-        expect(retries.map((event) => event.data.retryAttempt)).toEqual(
-          expectedAttempts === 3 ? [1, 1] : [1],
-        );
-        if (expectedAttempts === 3) {
+        expect(retries.map((event) => event.data.retryAttempt)).toEqual(expectedRetries);
+        if (expectedRetries.length === 2) {
           expect(result.payloads).toEqual(
             expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
           );

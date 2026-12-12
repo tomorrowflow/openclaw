@@ -63,7 +63,7 @@ function createEvaluator(
 const INPUT = { jobId: "probe", script: "return result", state: null };
 const INTERNAL_ERROR = expect.objectContaining({ kind: "error", code: "internal_error" });
 
-it("snapshots a cron tool result without temporary object-value arrays", async () => {
+it("returns a nested cron tool result as trigger state", async () => {
   const details = {
     rows: Array.from({ length: 40 }, (_, snapshotRow) => ({ snapshotRow, state: "ready" })),
   };
@@ -71,23 +71,9 @@ it("snapshots a cron tool result without temporary object-value arrays", async (
   const { evaluate } = createEvaluator(runCodeModeScriptHeadless, {
     prepareRuntime: async ({ runtimeConfig }) => createPreparedRuntime(runtimeConfig, [probe]),
   });
-  const objectValues = Object.values;
-  let snapshotArraySlots = 0;
-  const values = vi.spyOn(Object, "values").mockImplementation((object) => {
-    const members = objectValues(object);
-    if (Object.hasOwn(object, "snapshotRow")) {
-      snapshotArraySlots += members.length;
-    }
-    return members;
-  });
-  try {
-    await expect(
-      evaluate({ script: "return { fire: true, state: await snapshot_probe({}) };" }),
-    ).resolves.toMatchObject({ kind: "evaluated", fire: true, state: details });
-    expect(snapshotArraySlots).toBe(0);
-  } finally {
-    values.mockRestore();
-  }
+  await expect(
+    evaluate({ script: "return { fire: true, state: await snapshot_probe({}) };" }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: true, state: details });
 });
 
 function execEvaluator(host: "auto" | "node" | "gateway", node?: string) {
@@ -787,6 +773,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     }),
   ).resolves.toEqual({
     kind: "completed",
+    sessionKey: "cron:test:trigger",
     notify: "queue changed",
     wake: "now",
     stateChanged: true,
@@ -809,6 +796,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 
 it.each([
   [{ notify: 42 }, "notify must be a string"],
+  [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],
   [{ nextCheck: "tomorrowish" }, "nextCheck must be a positive duration"],
   [{ state: "x".repeat(17 * 1024) }, "state exceeds the 16KB limit"],

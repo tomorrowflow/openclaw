@@ -41,7 +41,10 @@ defineDiscordVoiceTests((harness) => {
   it.each(["fresh", "replacement"] as const)(
     "rejects disabled batch recording before changing %s ownership",
     async (phase) => {
-      const config = { channels: { discord: { token: "test-token", voice: { enabled: true } } } };
+      const config = {
+        plugins: { enabled: false },
+        channels: { discord: { token: "test-token", voice: { enabled: true } } },
+      };
       const disabledAudio = { ...config, tools: { media: { audio: { enabled: false } } } };
       const f = await fixture("stt-tts", false, phase === "replacement" ? {} : disabledAudio);
       const source = {
@@ -601,6 +604,7 @@ defineDiscordVoiceTests((harness) => {
 
   it("transcribes with media config hot-reloaded after the voice session started", async () => {
     const audioModel = (model: string): OpenClawConfig => ({
+      plugins: { enabled: false },
       tools: { media: { models: [{ provider: "openai", model, capabilities: ["audio"] }] } },
     });
     const owner: OpenClawConfig = { commands: { ownerAllowFrom: ["discord:100000000000000001"] } };
@@ -785,10 +789,21 @@ defineDiscordVoiceTests((harness) => {
         f.streams.get("guest")!.end(Buffer.alloc(pcmBytes, 2));
         await receiving;
         await f.entry.processingQueue;
-        expect(f.sink.mock.calls.map(([u]) => [Date.parse(u.startedAt), u.text])).toEqual([
-          [1_000_000, `audio-1-${pcmBytes}`],
-          [1_010_000, `audio-2-${pcmBytes}`],
-        ]);
+        expect(f.sink.mock.calls.map(([utterance]) => utterance)).toEqual(
+          [1_000_000, 1_010_000].map((startedAt, index) => ({
+            sessionId: "notes-1",
+            startedAt: new Date(startedAt).toISOString(),
+            final: true,
+            speaker: { id: "guest", label: "Guest" },
+            text: `audio-${index + 1}-${pcmBytes}`,
+            metadata: {
+              channel: "discord",
+              guildId: "g1",
+              channelId: "1001",
+              voiceSessionKey: f.entry.voiceSessionKey,
+            },
+          })),
+        );
       } finally {
         clock.mockRestore();
       }
