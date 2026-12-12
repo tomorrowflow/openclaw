@@ -69,6 +69,7 @@ export function useBrowserFollowupFixture() {
   return async function createBrowserFollowupFixture(
     options: {
       active?: boolean;
+      emptyTranscript?: boolean;
       sessionKey?: string;
       createdActor?: SessionCreatedActor;
       sandbox?: "required";
@@ -77,20 +78,14 @@ export function useBrowserFollowupFixture() {
       transientProjectionFailures?: number;
       persistDuringDispatch?: boolean;
       storage?: "durable" | "memory";
-      perAgentStore?: boolean;
     } = {},
   ) {
     if (options.deviceIdentity !== false) {
       await loadOrCreateProcessDeviceIdentityAsync();
     }
     const active = options.active !== false;
-    const root = temporaryDirs.make("openclaw-chat-custody-");
-    const storePath = options.perAgentStore
-      ? path.join(root, "main", "sessions", "sessions.json")
-      : path.join(root, "sessions.json");
-    testState.sessionStorePath = options.perAgentStore
-      ? path.join(root, "{agentId}", "sessions", "sessions.json")
-      : storePath;
+    const storePath = path.join(temporaryDirs.make("openclaw-chat-custody-"), "sessions.json");
+    testState.sessionStorePath = storePath;
     const memoryIncognito = options.storage === "memory";
     const scope = {
       agentId: "main",
@@ -108,7 +103,6 @@ export function useBrowserFollowupFixture() {
       ...(options.sandbox ? { sandbox: options.sandbox } : {}),
     };
     await writeSessionStore({
-      storePath,
       entries: {
         ...(!memoryIncognito ? { [scope.sessionKey]: entry } : {}),
         unrelated: {
@@ -119,10 +113,13 @@ export function useBrowserFollowupFixture() {
       },
     });
     const authority = { assertCurrent() {}, authorize() {} };
-    const seedTranscript = () =>
-      appendTranscriptMessage(scope, {
-        message: { role: "user", content: "Keep working on the current task.", timestamp: 1 },
-      });
+    const seedTranscript = async () => {
+      if (!options.emptyTranscript) {
+        await appendTranscriptMessage(scope, {
+          message: { role: "user", content: "Keep working on the current task.", timestamp: 1 },
+        });
+      }
+    };
     if (memoryIncognito) {
       scope.storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: scope.agentId });
       await withSessionActorStorage(

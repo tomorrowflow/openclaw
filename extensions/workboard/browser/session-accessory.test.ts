@@ -49,20 +49,26 @@ it("reveals a reassigned linked card without changing the selected chat agent", 
   const destination = document.body.appendChild(document.createElement("div"));
   let disposeDestination = () => {};
   onTestFinished(() => disposeDestination());
-  vi.mocked(host.navigation.openPage).mockImplementation(({ path }) => {
+  vi.mocked(host.navigation.openPage).mockImplementation(({ path, params }) => {
     disposeDestination();
     const mounted = createWorkboardPage(
       workboard,
       vi.fn(),
       () => null,
       () => null,
-    )(destination, createViewContext(host, { boardId: path?.[0] ?? "__all__" }));
+    )(
+      destination,
+      createViewContext(host, {
+        boardId: path?.[0] ?? "__all__",
+        ...(params?.cardId ? { cardId: params.cardId } : {}),
+      }),
+    );
     disposeDestination = () => mounted?.dispose?.();
   });
   await vi.waitFor(() => expect(container.textContent).toContain(card.title));
   container.querySelector("a")!.click();
   await vi.waitFor(() =>
-    expect(destination.querySelector(".workboard-board")?.textContent).toContain(card.title),
+    expect(destination.querySelector(".workboard-detail")?.textContent).toContain(card.title),
   );
   expect(workboard.state.scopeAgentId).toBeNull();
   expect(host.agents).toMatchObject({ scopeId: "writer", selectedId: "writer" });

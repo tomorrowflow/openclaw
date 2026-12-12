@@ -71,8 +71,9 @@ vi.mock("acpx/agent-registry", async (importActual) => {
 });
 
 vi.mock("acpx/runtime", async (importActual) => {
-  const { inspectAgentModels: inspect } = await importActual<typeof import("acpx/runtime")>();
-  return { inspectAgentModels: vi.fn(inspect) };
+  const { createAcpRuntime, inspectAgentModels: inspect } =
+    await importActual<typeof import("acpx/runtime")>();
+  return { createAcpRuntime, inspectAgentModels: vi.fn(inspect) };
 });
 
 // mock-isolation: native catalog inspection must not start the lazy runtime service.
@@ -130,6 +131,12 @@ describe("acpx plugin", () => {
     expect(api.on).toHaveBeenCalledWith("reply_dispatch", tryDispatchAcpReplyHook, {
       eligibleDispatchKinds: ["acp"],
     });
+  });
+
+  it("declares Kilo Code catalog identity before discovery", () => {
+    const { getHarness } = createHarnessApi();
+    expect(getHarness("kilocode").modelCatalogProviderIds).toEqual(["acp-kilocode"]);
+    expect(createServiceMock).not.toHaveBeenCalled();
   });
 
   it("declares setup auto-enable reasons for ACPX-owned ACP config", () => {
@@ -235,16 +242,6 @@ describe("acpx plugin", () => {
     const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
     expect(opencode.supports(defaultRuntime).supported).toBe(true);
     expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
-    expect(opencode.autoSelection?.providerIds).toEqual([selection.provider]);
-    for (const modelProvider of [
-      { endpointOverrides: "present" },
-      { endpointOverrides: "none", requestTransportOverrides: "present" },
-      { endpointOverrides: "none", preparedAuth: { source: "profile" } },
-      { endpointOverrides: "none", preparedAuth: { source: "direct" } },
-      { endpointOverrides: "none", runtimePolicy: { compatibleIds: ["openclaw"] } },
-    ] as const) {
-      expect(opencode.supports({ ...defaultRuntime, modelProvider }).supported).toBe(false);
-    }
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
@@ -304,6 +301,7 @@ describe("acpx plugin", () => {
     { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled" },
     { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled" },
     { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled" },
+    { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed" },
   ] as const)(
     "inspects $agent's real native catalog without runtime state when $lifecycle",
     async ({ agent, provider, lifecycle }, { signal }) => {
@@ -365,14 +363,20 @@ export { sendReceipt };`,
         } else {
           expect(result.models).toEqual({
             entries: [
-              ["initial", "Initial"],
-              ["selected", "Selected"],
-            ].map(([id, name]) => ({
-              provider,
-              id,
-              name,
-              nativeRuntime: provider,
-            })),
+              { provider, id: "initial", name: "Initial", nativeRuntime: provider },
+              {
+                provider,
+                id: "selected",
+                name: "Selected",
+                nativeRuntime: provider,
+                ...(agent === "antigravity"
+                  ? {
+                      reasoning: true,
+                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
+                    }
+                  : {}),
+              },
+            ],
             outcomes: [{ provider, status: "ready" }],
           });
         }

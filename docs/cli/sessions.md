@@ -95,7 +95,10 @@ configured agent roots or a templated `session.store` root. Legacy selector
 paths must resolve inside the agent root; symlinks and out-of-root paths are
 skipped.
 
-`openclaw sessions --all-agents --json`:
+`openclaw sessions --all-agents --json` (selected session fields):
+
+`modelProvider` identifies the provider, and `model` contains that provider's model ID.
+Model IDs can contain slashes.
 
 ```json
 {
@@ -111,8 +114,18 @@ skipped.
   "hasMore": false,
   "activeMinutes": null,
   "sessions": [
-    { "agentId": "main", "key": "agent:main:main", "model": "openai/gpt-5.6-sol" },
-    { "agentId": "work", "key": "agent:work:main", "model": "anthropic/claude-sonnet-4-6" }
+    {
+      "agentId": "main",
+      "key": "agent:main:main",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-sol"
+    },
+    {
+      "agentId": "work",
+      "key": "agent:work:main",
+      "modelProvider": "anthropic",
+      "model": "claude-sonnet-4-6"
+    }
   ]
 }
 ```
@@ -249,6 +262,13 @@ for preview and deletion details.
 
 If a managed worktree cannot be removed safely, the command reports the preserved
 branch and path for manual cleanup.
+
+If deletion commits but its transcript archive cannot be exported, resolve the
+reported problem and run the same delete command again. A retry for a missing
+session recovers only that key's pending deletion archives. It reports
+`archive_recovered`, not a second deletion, and cannot delete a session created
+after the lookup. Recovery requires a Gateway that supports the absent-session
+guard; an older Gateway rejects the request without deleting anything.
 
 Both lifecycle commands:
 

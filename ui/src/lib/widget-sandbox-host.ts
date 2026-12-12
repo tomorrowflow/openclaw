@@ -19,6 +19,7 @@ type WidgetSandboxHostOptions = {
   documentUrl?: string;
   /** Restricts the untrusted inner document, not the trusted transport shell. */
   allowScripts?: boolean;
+  fitToSlot?: boolean;
   loadDocument: (signal: AbortSignal) => Promise<string>;
   onLoaded: () => void;
   onProxyReload?: () => void;
@@ -330,6 +331,7 @@ export class WidgetSandboxHost {
         params: {
           html: document,
           renderId: this.renderId,
+          ...(this.options.fitToSlot ? { slotWidth: this.frame.clientWidth } : {}),
           ...(this.options.allowScripts === false ? { allowScripts: false } : {}),
           ...(this.options.onLink ? { forwardLinks: true } : {}),
         },

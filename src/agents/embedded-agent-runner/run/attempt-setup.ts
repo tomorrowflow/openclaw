@@ -1,7 +1,6 @@
 import path from "node:path";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
@@ -29,7 +28,6 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
-import { hasRuntimeContextMarker } from "../../../llm/types.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -42,7 +40,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
-import { decideContextPressure, isBoundaryMaintenanceDeclined } from "../../context-pressure.js";
+import { isEngineCompactionDeclined } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -50,10 +48,10 @@ import { isSandboxProvisioningError } from "../../sandbox/provisioning-error.js"
 import type { SandboxContext } from "../../sandbox/types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
-import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
-import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
+import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
+import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
@@ -65,11 +63,8 @@ import {
   installToolResultContextGuard,
 } from "../tool-result-context-guard.js";
 import {
-  estimateToolResultReductionPotential,
-  projectToolResultMessages,
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
-  resolveLiveToolResultMaxChars,
 } from "../tool-result-truncation.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
@@ -82,11 +77,9 @@ import {
 } from "./attempt-stage-timing.js";
 import { hydratePromptMediaMessages } from "./images.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
 import {
   estimateProjectedRequestTokenPressure,
   resolvePersistedRequestAnchor,
-  resolveProjectedRequestPressure,
 } from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
@@ -260,6 +253,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   agentDir: string;
   attempt: EmbeddedRunAttemptInternalParams;
   computerContextEpoch: { value: number };
+  spillOwner?: SpillOwner;
   dropThinkingBlocksForEstimate: boolean;
   effectiveCwd: string;
   effectiveFsWorkspaceOnly: boolean;
@@ -267,7 +261,6 @@ export function installEmbeddedAttemptContextGuards(input: {
   getPrePromptMessageCount: () => number;
   getPromptCache: () => EmbeddedRunAttemptResult["promptCache"];
   getPromptCacheRetention: () => PromptCacheRetention;
-  getCompactionReplayEnabled: () => boolean;
   getServerToolClearingEnabled: () => boolean;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   getSystemPrompt: () => string;
@@ -289,11 +282,8 @@ export function installEmbeddedAttemptContextGuards(input: {
         DEFAULT_CONTEXT_TOKENS,
     ),
   );
-  const toolResultMaxChars = resolveLiveToolResultMaxChars({
-    contextWindowTokens: contextTokenBudget,
-  });
-  let pendingMidTurnPrecheckRequest: MidTurnPrecheckRequest | null = null;
   let afterTurnCheckpoint: number | null = null;
+  // Set by the latest tool-loop assembly; the request boundary acts on it at a settled tool batch.
   let engineRequestedCompaction = false;
 
   const cacheTtlCompat: ModelCompatConfig | undefined = attempt.model.compat;
@@ -363,7 +353,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       sessionTarget: attempt.sessionTarget,
       sessionFile: attempt.sessionFile,
       tokenBudget: attempt.contextTokenBudget,
-      reserveTokens: () => settingsManager.getCompactionReserveTokens(),
       getSystemPrompt: input.getSystemPrompt,
       getTools: () => activeSession.agent.state.tools,
       modelId: attempt.modelId,
@@ -412,14 +401,13 @@ export function installEmbeddedAttemptContextGuards(input: {
             }),
         }),
       getAssemblyBudget: (transcript) => {
-        // Price and anchor the same view: conversion may omit transcript-only messages.
-        const messages = convertToLlm(transcript);
-        const anchor = resolvePersistedRequestAnchor(messages, attempt.model);
+        // The newest measured response of this model anchors the price of the next request.
+        const anchor = resolvePersistedRequestAnchor(transcript, attempt.model);
         const pressure = estimateProjectedRequestTokenPressure({
           context: {
             systemPrompt: input.getSystemPrompt(),
             tools: activeSession.agent.state.tools,
-            messages,
+            messages: convertToLlm(transcript),
           },
           previousRequest: anchor,
           model: attempt.model,
@@ -430,7 +418,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           promptTokens: pressure.estimatedPromptTokens,
           source: anchor ? "provider_context_usage" : "transcript_estimate",
           ...(anchor ? { measuredTokens: anchor.contextTokens } : {}),
-          compactionDeclined: isBoundaryMaintenanceDeclined(attempt.runId),
+          compactionDeclined: isEngineCompactionDeclined(attempt.runId),
         };
       },
       onCompactionRequest: (requested) => {
@@ -445,27 +433,16 @@ export function installEmbeddedAttemptContextGuards(input: {
     contextWindowTokens: contextTokenBudget,
   });
 
-  // Bound every executed result before its first send, after result hooks ran.
+  // Full outputs of results the session bounds go where this run's reader can open them.
   const spill =
     input.sandbox?.enabled && input.sandbox.fsBridge
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
-      : undefined;
-  const previousAfterToolCall = activeSession.agent.afterToolCall;
-  activeSession.agent.afterToolCall = async (context, signal) => {
-    const update = await previousAfterToolCall?.call(activeSession.agent, context, signal);
-    const result =
-      update?.content === undefined && update?.details === undefined
-        ? context.result
-        : {
-            ...context.result,
-            content: update.content ?? context.result.content,
-            details: update.details ?? context.result.details,
-          };
-    const bounded = await boundSessionToolResult(input.sessionManager, result, spill);
-    return bounded === result
-      ? update
-      : { ...update, content: bounded.content, details: bounded.details };
-  };
+      : { owner: input.spillOwner };
+  setSessionToolResultSpill(input.sessionManager, spill);
+  const previousProviderToolResult = providerToolResultObserver.get(activeSession.agent);
+  providerToolResultObserver.set(activeSession.agent, (result) =>
+    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
+  );
 
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
@@ -473,7 +450,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
-      maxBytes: MAX_IMAGE_BYTES,
       maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
@@ -502,105 +478,30 @@ export function installEmbeddedAttemptContextGuards(input: {
   };
 
   return {
-    checkMidTurnPrecheck: async (
+    /** Whether the latest tool-loop assembly asked for a compaction. */
+    engineRequestedCompaction: () => engineRequestedCompaction,
+    /** Prices the projected request for context accounting; compaction belongs to the request boundary. */
+    observeRequestPressure: async (
       request: Pick<
-        Parameters<typeof resolveProjectedRequestPressure>[0],
+        Parameters<typeof estimateProjectedRequestTokenPressure>[0],
         "context" | "previousRequest" | "fixedTokenPressure"
-      > & { measuredContextTokens?: number; boundarySafe?: () => boolean },
+      >,
     ) => {
-      // Deferring maintenance never authorizes an over-window provider request.
-      const deferThreshold = activeSession[agentSessionDeferThresholdCompaction];
-      const compaction = attempt.config?.agents?.defaults?.compaction;
-      const reserveTokens = settingsManager.getCompactionReserveTokens();
-      const threshold = resolveCompactionThreshold({
-        contextWindowTokens: contextTokenBudget,
-        reserveTokensFloor: reserveTokens,
-      });
-      // Provider-measured occupancy drives proactive maintenance. An estimate of
-      // pending content protects the hard window without declaring a full prompt's
-      // conservative estimate to be a provider refusal.
-      const proactive =
-        !deferThreshold &&
-        compaction?.enabled !== false &&
-        (request.measuredContextTokens ?? request.previousRequest?.contextTokens ?? 0) >= threshold;
-      // The reserve only selects the compaction target; context-pressure owns the verdict.
-      const decision = resolveProjectedRequestPressure({
+      const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
         ...request,
-        // Provider projections may contain text that the transcript owner cannot rewrite.
-        estimateRecoverableToolResultChars: () =>
-          estimateToolResultReductionPotential({
-            messages: projectToolResultMessages({
-              messages: input.sessionManager.buildSessionContext().messages,
-              projectionState: input.toolResultPromptProjectionState,
-              recovering: true,
-            }).messages,
-            contextWindowTokens: contextTokenBudget,
-            maxCharsOverride: toolResultMaxChars,
-            preserveSentToolResults: true,
-          }).maxReducibleChars,
-        contextTokenBudget,
-        reserveTokens: deferThreshold
-          ? 0
-          : proactive
-            ? contextTokenBudget - threshold
-            : activeContextEngine?.info.ownsCompaction ||
-                compaction?.midTurnPrecheck?.enabled === true
-              ? reserveTokens
-              : 0,
-        toolResultMaxChars,
-        replay: {
-          model: attempt.model,
-          sessionId: attempt.sessionId,
-          enabled: input.getCompactionReplayEnabled(),
-        },
+        model: attempt.model,
       });
-      await publishEmbeddedRequestContext(attempt, decision.estimatedPromptTokens);
-      // A projected view may fold tool results away. Settlement belongs to the
-      // execution transcript, not to messages the engine supplied for the provider.
-      const engineRequest =
-        engineRequestedCompaction &&
-        !activeSession.isCompacting &&
-        !attempt.compactionForbidden &&
-        compaction?.enabled !== false &&
-        attempt.operation !== "settled-tool-finalization" &&
-        attempt.trigger !== "memory" &&
-        activeSession.agent.state.pendingToolCalls.size === 0 &&
-        activeSession.agent.state.messages.findLast((message) => !hasRuntimeContextMarker(message))
-          ?.role === "toolResult";
-      const maintenanceDue = engineRequest || decision.route !== "fits";
-      const pressure = decideContextPressure({
-        estimatedPromptTokens: decision.estimatedPromptTokens,
-        windowTokens: contextTokenBudget,
-        maintenanceDue,
-        // Evaluated lazily: only due maintenance needs the tool-batch evidence.
-        boundarySafe: maintenanceDue && (request.boundarySafe?.() ?? false),
-        runId: attempt.runId,
-      });
-      if (pressure) {
-        const engineMaintenance = pressure === "maintenance" && engineRequest;
-        pendingMidTurnPrecheckRequest = {
-          ...decision,
-          pressure,
-          route: engineMaintenance || decision.route === "fits" ? "compact_only" : decision.route,
-          ...(engineMaintenance ? { engineRequestedCompaction: true } : {}),
-        };
-        throw new MidTurnPrecheckSignal(pendingMidTurnPrecheckRequest);
-      }
-      return decision.estimatedPromptTokens;
+      await publishEmbeddedRequestContext(attempt, estimatedPromptTokens);
+      return estimatedPromptTokens;
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
-      activeSession.agent.afterToolCall = previousAfterToolCall;
+      providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;
-    },
-    takePendingMidTurnPrecheckRequest: () => {
-      const request = pendingMidTurnPrecheckRequest;
-      pendingMidTurnPrecheckRequest = null;
-      return request;
     },
   };
 }

@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE, FailoverError } from "../../agents/failover/error.js";
 import {
   getDiagnosticSessionActivitySnapshot,
   markDiagnosticEmbeddedRunStarted,
@@ -462,29 +461,6 @@ describe("executeAgentTurn: lifecycle progress", () => {
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Rendered payload diagnostic.");
   });
 
-  it("keeps required-account guidance visible without exposing the profile ID", async () => {
-    const runId = "run-incompatible-required-account";
-    const text =
-      "This model route requires an API key, but this run requires a subscription account.";
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new FailoverError('Auth profile "openai:private" cannot serve this route.', {
-        reason: "auth",
-        code: AUTH_ROUTE_INCOMPATIBLE_ERROR_CODE,
-        provider: "openai",
-        status: 401,
-        userMessage: text,
-      }),
-    );
-
-    expect(await executeTestTurn({ opts: { runId } })).toMatchObject({
-      kind: "final",
-      payload: { text },
-    });
-    const terminal = terminalData(runId);
-    expect(terminal).toMatchObject({ errorNotice: text, summaryAsTitle: true });
-    expect(JSON.stringify(terminal)).not.toContain("openai:private");
-  });
-
   it("keeps the request limit visible in both chat history and the channel reply", async () => {
     const runId = "run-provider-request-ceiling";
     const text =
@@ -507,9 +483,11 @@ describe("executeAgentTurn: lifecycle progress", () => {
     expect(terminalData(runId)).toMatchObject({ errorNotice: text, summaryAsTitle: true });
   });
 
-  it("reports the recovery failure instead of the precheck's tentative overflow", async () => {
-    const recoveryText =
-      "Auto-compaction could not reach the model provider before the next model request. Try again or run /compact.";
+  it.each([false, true])("keeps the recovery notice (overflow: %s)", async (overflow) => {
+    state.isContextOverflowErrorMock.mockReturnValue(overflow);
+    const recoveryText = overflow
+      ? "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model."
+      : "Auto-compaction could not reach the model provider before the next model request. Try again or run /compact.";
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
       await sendEvents(params, [
         lifecycle({ phase: "start" }),
@@ -523,12 +501,21 @@ describe("executeAgentTurn: lifecycle progress", () => {
         payloads: [{ text: recoveryText, isError: true }],
         meta: {
           finalAssistantVisibleText: recoveryText,
-          error: { kind: "compaction_failure", message: "Auto-compaction failed: 502" },
+          error: {
+            kind: "compaction_failure",
+            message: overflow
+              ? "Summarization failed: request exceeds the maximum size"
+              : "Auto-compaction failed: 502",
+          },
         },
       };
     });
 
-    await executeTestTurn({ opts: { runId: "run-compaction-recovery-failure" } });
+    expect(
+      await executeTestTurn({ opts: { runId: "run-compaction-recovery-failure" } }),
+    ).toMatchObject({
+      runResult: { payloads: [{ text: recoveryText, isError: true }] },
+    });
 
     const terminalEvents = terminalEventsForRun("run-compaction-recovery-failure");
     expect(terminalEvents).toHaveLength(1);

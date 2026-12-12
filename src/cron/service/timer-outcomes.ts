@@ -18,6 +18,7 @@ import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
   isJobEnabled,
+  isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
@@ -123,7 +124,10 @@ export function applyJobResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  // A recurring edit keeps its first slot even when the retired run records an error.
+  if (result.status !== "error" || !isRecurringTimeSchedule(job.schedule)) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
@@ -164,6 +168,8 @@ export function applyJobResult(
   job.state.lastDeliveryStatus = deliveryState.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
   job.state.lastDeliveryError = deliveryState.error;
+  const previousAlertNotDelivered =
+    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
@@ -278,6 +284,7 @@ export function applyJobResult(
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
+        previousAlertNotDelivered,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });
@@ -307,6 +314,19 @@ export function applyJobResult(
         });
       }
     }
+    if (ownsSchedule && job.schedule.kind === "at") {
+      if (job.enabled && job.state.nextRunAtMs !== undefined) {
+        delete job.state.oneShotEnded;
+      } else if (
+        previousScheduleState.enabled &&
+        !preserveOneShotSchedule &&
+        !job.enabled &&
+        !job.state.autoDisabled &&
+        !result.parentUnavailable
+      ) {
+        job.state.oneShotEnded = true;
+      }
+    }
     return shouldDelete;
   };
 
@@ -321,12 +341,11 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource) &&
-      // Missing account configuration does not revoke the job creator's authority.
-      result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
+      (isPluginCommandCronJob(job) ||
+        (job.operatorSource &&
+          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
     ) {
-      // A permanent error here means a retired plugin or a refused operator source:
-      // the job can never run again as written.
+      // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -353,7 +372,7 @@ export function applyJobResult(
       );
     } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
-        // One-shot done or skipped: disable to prevent tight-loop (#11452).
+        // One-shot done or skipped: disable to prevent tight-loop.
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
       } else if (result.status === "error") {
@@ -404,6 +423,13 @@ export function applyJobResult(
           );
         }
       }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
+      }
     } else if (
       job.schedule.kind === "on-exit" &&
       opts.onExitWatcherCompletion &&
@@ -422,7 +448,7 @@ export function applyJobResult(
         result.status === "ok" &&
         previousConsecutiveErrors > 0 &&
         isJobEnabled(job) &&
-        (job.schedule.kind === "every" || job.schedule.kind === "cron") &&
+        isRecurringTimeSchedule(job.schedule) &&
         job.pacing === undefined &&
         !job.trigger
           ? computeNaturalNext(true, result.endedAt)
@@ -480,7 +506,7 @@ export function applyJobResult(
       ) {
         normalNext = computeNormalNext();
         if (normalNext === undefined) {
-          // Preserve the unresolved-cron guard (#66019): do not synthesize a
+          // Preserve the unresolved-cron guard: do not synthesize a
           // retry when the schedule cannot produce a next scheduled slot.
         } else {
           const retryNextRunAtMs = scheduleNextRun(
@@ -576,7 +602,7 @@ export function applyJobResult(
         // Safety net: ensure the next fire is at least MIN_REFIRE_GAP_MS
         // after the current run ended.  Prevents spin-loops when the
         // schedule computation lands in the same second due to
-        // timezone/croner edge cases (see #17821).
+        // timezone/croner edge cases.
         // Trigger schedules obey the operator floor even when a cron expression
         // would otherwise refire sooner after a successful payload run.
         const minNext =
@@ -621,8 +647,6 @@ export function applyScriptRunResult(
     result.completionStatus === "succeeded" &&
     result.scriptStateChanged === true
   ) {
-    // Trigger and payload scripts share frozen trigger.state. The payload's
-    // final state wins only after trigger evaluation and payload execution succeed.
     job.state.triggerState = result.scriptState;
   }
 }

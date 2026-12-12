@@ -239,8 +239,11 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeSessionId,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
-        onAssistantMessage: params.diagnostics?.observeAssistantMessage,
+        onNativeTools: params.toolTracking.onNativeTools,
+        onAssistantMessage: (message) => {
+          params.toolTracking.onAssistantRecord();
+          params.diagnostics?.observeAssistantMessage(message);
+        },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
@@ -458,7 +461,7 @@ export async function executeCliProcess(params: {
         cliSessionId: params.useResume ? params.resolvedSessionId : undefined,
       });
       if (runParams.abortSignal?.aborted) {
-        throw createCliAbortError();
+        throw createCliAbortError(runParams.abortSignal);
       }
       // Startup can wait behind another scoped run. Reserve cancellation under
       // the caller's run id before awaiting the child or replacement fence.
@@ -497,7 +500,7 @@ export async function executeCliProcess(params: {
             cwd: context.cwd ?? context.workspaceDir,
             env: params.env,
             input: params.stdin ?? "",
-            secretInput: runParams.nativeAuthOnly ? undefined : context.preparedBackend.secretInput,
+            secretInput: context.preparedBackend.secretInput,
             captureOutput: false,
             onStdout: consumeStdout,
             onStderr: consumeStderr,
@@ -538,7 +541,7 @@ export async function executeCliProcess(params: {
     !terminalInterruption
   ) {
     interruptedOutput();
-    throw createCliAbortError();
+    throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
   streamingParser?.finish();

@@ -62,7 +62,7 @@ function fileGetResponses(mainContent: string) {
 
 type FileOptions = Pick<
   NonNullable<Parameters<typeof installMockGateway>[1]>,
-  "deferredMethods" | "methodResponses"
+  "deferredMethods" | "methodResponses" | "operatorScopes"
 > & { writer?: boolean };
 
 function withFilePage(
@@ -83,7 +83,7 @@ function withFilePage(
 async function prepareFilePage(page: Page, content: string, options: FileOptions) {
   const gateway = await installMockGateway(page, {
     featureMethods: ["agents.files.get", "agents.files.list", "agents.files.set", "agents.list"],
-    operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+    operatorScopes: options.operatorScopes ?? ["operator.admin", "operator.read", "operator.write"],
     deferredMethods: options.deferredMethods,
     methodResponses: {
       "agents.list": {
@@ -272,6 +272,61 @@ suite.define(() => {
       );
     },
   );
+  it("does not show another file's read error when returning to a loaded file", async () => {
+    const content = "# Garden helper\n\nWater the seedlings before noon.";
+    const error = "Could not read SOUL.md from the workspace.";
+    const main = fileList("main");
+    await withFilePage(
+      content,
+      async ({ page, gateway, editor }) => {
+        const agents = page.getByRole("tab", { name: "AGENTS", exact: true });
+        const soul = page.getByRole("tab", { name: "SOUL", exact: true });
+        const alert = page.locator(".agents-main").getByRole("alert");
+        await expect.poll(() => editor.inputValue()).toBe(content);
+        expect(await alert.count()).toBe(0);
+
+        await soul.click();
+        await alert.filter({ hasText: error }).waitFor();
+        expect(await soul.getAttribute("aria-selected")).toBe("true");
+        expect(await editor.isDisabled()).toBe(true);
+
+        await agents.click();
+        await expect.poll(() => editor.inputValue()).toBe(content);
+        expect(await agents.getAttribute("aria-selected")).toBe("true");
+        expect(await agents.evaluate((tab) => tab === document.activeElement)).toBe(true);
+        expect(
+          (await gateway.getRequests("agents.files.get")).map((request) => request.params),
+        ).toEqual([
+          { agentId: "main", name: "AGENTS.md" },
+          { agentId: "main", name: "SOUL.md" },
+        ]);
+        expect(await gateway.getRequests("agents.files.set")).toEqual([]);
+        expect(await alert.allTextContents()).toEqual([]);
+      },
+      {
+        operatorScopes: ["operator.read"],
+        methodResponses: {
+          "agents.files.list": {
+            ...main,
+            files: [
+              ...main.files,
+              { name: "SOUL.md", path: main.workspace + "/SOUL.md", missing: false },
+            ],
+          },
+          "agents.files.get": {
+            cases: [
+              {
+                match: { agentId: "main", name: "SOUL.md" },
+                response: { __mockError: { code: "INTERNAL_ERROR", message: error } },
+              },
+              ...fileGetResponses(content).cases,
+            ],
+          },
+        },
+      },
+    );
+  });
+
   it("keeps preview tooltip aligned with its expand state", async () => {
     const content = "# Preview tooltip fixture\n\nSynthetic preview instructions.\n";
     await withFilePage(content, async ({ page, gateway, editor, preview }) => {
@@ -529,13 +584,18 @@ suite.define(() => {
       await expect.poll(() => reset.isDisabled()).toBe(true);
       await expect.poll(() => save.isDisabled()).toBe(true);
 
+      await editor.fill("Saved latest instructions");
+      await gateway.deferNext("agents.files.set", { agentId: "main", name: "AGENTS.md" });
+      await save.click();
+      await waitForRequests("agents.files.set", 1);
       await gateway.deferNext("agents.files.get", { agentId: "main", name: "AGENTS.md" });
       await refresh.click();
       await waitForRequests("agents.files.get", 4);
-      await editor.fill("Saved latest instructions");
-      await confirmSave("Saved latest instructions");
       await respondWith("Saved latest instructions");
-      await save.click();
+      await gateway.resolveDeferred("agents.files.set", {
+        ok: true,
+        ...fileGet("main", "Saved latest instructions"),
+      });
       await expect.poll(() => save.isDisabled()).toBe(true);
       await gateway.resolveDeferred("agents.files.get", fileGet("main", "server revision 3"));
       await expect.poll(() => refresh.isEnabled()).toBe(true);
@@ -555,11 +615,14 @@ suite.define(() => {
       await refresh.click();
       await waitForRequests("agents.files.list", listsBeforeSave + 1);
       await editor.fill("Saved latest instructions");
+      expect(await save.isDisabled()).toBe(true);
+      expect(await reset.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("agents.files.list", missingList);
+      await expect.poll(() => refresh.isEnabled()).toBe(true);
+      await confirmSave("Saved latest instructions");
       await respondWith("Saved latest instructions");
       await save.click();
       await expect.poll(() => missingHint.count()).toBe(0);
-      await gateway.resolveDeferred("agents.files.list", missingList);
-      await expect.poll(() => refresh.isEnabled()).toBe(true);
       await page.locator(".agents-refresh-btn").click();
       await expect.poll(() => page.locator(".agents-refresh-btn").isEnabled()).toBe(true);
       await expect.poll(() => editor.inputValue()).toBe("Saved latest instructions");

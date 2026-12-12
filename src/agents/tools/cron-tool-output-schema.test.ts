@@ -8,7 +8,6 @@ it("accepts every field the scheduler reports in cron status", () => {
   const status: Required<CronStatusSummary> = {
     enabled: true,
     triggersEnabled: true,
-    fallbackWithoutAccount: true,
     storePath: "/synthetic/openclaw.sqlite",
     storage: "sqlite",
     sqlitePath: "/synthetic/openclaw.sqlite",

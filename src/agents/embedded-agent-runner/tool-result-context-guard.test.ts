@@ -253,7 +253,13 @@ describe("installContextEngineLoopHook", () => {
       });
       const { run } = hook(engine, {
         tokenBudget: contextTokenBudget,
-        reserveTokens: () => reserveTokens,
+        getAssemblyBudget: () => ({
+          contextWindowTokens: contextTokenBudget,
+          reserveTokens,
+          promptTokens: 0,
+          source: "transcript_estimate",
+          compactionDeclined: false,
+        }),
         getSystemPrompt: () => systemPrompt,
         getTools: () => tools,
         ...(mode === "deferred"
@@ -282,9 +288,16 @@ describe("installContextEngineLoopHook", () => {
 
   it("scales the history budget by the provider's measurement of the view it sent", async () => {
     const engine = makeEngine();
+    const budget = {
+      contextWindowTokens: 64_000,
+      reserveTokens: 8_000,
+      promptTokens: 0,
+      source: "transcript_estimate" as const,
+      compactionDeclined: false,
+    };
     // Production installs the per-result cap outside this hook, so the provider measures
     // the capped view.
-    const { agent } = hook(engine, { tokenBudget: 64_000, reserveTokens: () => 8_000 });
+    const { agent } = hook(engine, { getAssemblyBudget: () => budget });
     installToolResultContextGuard({ agent, contextWindowTokens: 64_000 });
     const run = (messages: AgentMessage[]) =>
       expectDefined(agent.transformContext, "installed guard")(

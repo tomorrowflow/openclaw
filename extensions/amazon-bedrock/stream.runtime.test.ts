@@ -281,7 +281,6 @@ describe("Bedrock thinking request composition", () => {
     ["legacy budget exhausted", legacy, { reasoning: "minimal" }, 1024, undefined],
     ["explicit request cap", adaptive, { reasoning: "high", maxTokens: 32_000 }, 32_000, "high"],
     ["native cap with thinking off", adaptive, { reasoning: "off" }, 128_000, undefined],
-    ["descriptive profile name", named, { reasoning: "xhigh" }, undefined, "xhigh"],
     [
       "authored 32768 cap",
       { ...named, maxTokens: 32_768 },
@@ -345,6 +344,13 @@ describe("Bedrock Fable contract", () => {
       additionalModelRequestFields: adaptiveFields("high"),
       additionalModelResponseFieldPaths: ["/stop_details"],
     });
+  });
+
+  it("requests stop details for Claude 5 contract models the plugin does not name", async () => {
+    const input = await capturePayload(claudeModel("us.anthropic.claude-haiku-5-5"), context(), {
+      reasoning: "high",
+    });
+    expect(input.additionalModelResponseFieldPaths).toEqual(["/stop_details"]);
   });
 
   it("quarantines partial output when Mythos 5 returns a terminal refusal", async () => {

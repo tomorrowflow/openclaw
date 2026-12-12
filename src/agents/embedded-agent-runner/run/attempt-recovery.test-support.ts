@@ -52,7 +52,6 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
-  priorToolAttempt?: ReturnType<typeof createEmbeddedRunContextRecoveryState>;
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -97,6 +96,7 @@ export type TransportDropScenario = {
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
   yieldDetected?: boolean;
+  preparedRuntimeSupersededRetries?: number;
 };
 
 export const disabledCompactionRuntime = {
@@ -197,10 +197,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
-  if (scenario.priorToolAttempt) {
-    rawAttempt.currentAttemptReplayMetadata = { replaySafe: true, hadPotentialSideEffects: false };
-    rawAttempt.replayMetadata = { replaySafe: false, hadPotentialSideEffects: true };
-  }
   const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
     attempt,
@@ -208,7 +204,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
-  const contextRecoveryState = scenario.priorToolAttempt ?? createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
@@ -274,6 +270,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
           thinkLevel: "off",
+          thinking: { kind: "resolved", level: "off" },
           agentHarness: { id: "openclaw" },
           outerContextTokenMeta: {},
           contextTokenBudget: scenario.compactionEnabled ? 200_000 : undefined,
@@ -319,6 +316,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimeAuthRetry: false,
       codexAppServerRecoveryRetryAvailable: false,
       codexAppServerRecoveryRetries: 0,
+      preparedRuntimeSupersededRetries: scenario.preparedRuntimeSupersededRetries ?? 0,
       lastRetryFailoverReason: null,
       traceAttempts: [],
       sessionAgentId: "main",

@@ -130,12 +130,11 @@ export function createCliProgress(options: ProgressOptions): ProgressReporter {
   const canOsc = isTty && supportsOscProgress(process.env);
   const stdinIsRaw = process.stdin.isRaw;
   const wantsSpinner = fallback === undefined || fallback === "spinner";
-  const allowSpinner = wantsSpinner && isTty && !stdinIsRaw;
+  // Clack opens readline on stdin, which can consume input intended for the command.
+  const allowSpinner = wantsSpinner && isTty && process.stdin.isTTY && !stdinIsRaw;
   const allowLine = isTty && fallback === "line";
-  // Raw stdin usually means an interactive prompt owns cursor movement. Piped
-  // stdin belongs to the command: the clack spinner reads process.stdin and
-  // would swallow it (e.g. a heredoc for `approvals set --stdin`).
-  if (isTty && wantsSpinner && (stdinIsRaw || !process.stdin.isTTY)) {
+  if (isTty && stdinIsRaw && wantsSpinner) {
+    // Raw stdin usually means an interactive prompt owns cursor movement.
     return noopReporter;
   }
 

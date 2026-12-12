@@ -8,6 +8,12 @@ import {
   changelogHealthReasonSchema,
   changelogNarrativeSchema,
 } from "./changelog.js";
+import {
+  presentWorkboardBoard,
+  presentWorkboardBoards,
+  requireReadableSessionReferences,
+  type SessionReferenceGateway,
+} from "./sessions-board-references.js";
 import { normalizeBoardIdRequired } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
 
@@ -39,16 +45,27 @@ export function registerWorkboardBoardMethods(options: {
   store: WorkboardStore;
   logger: OpenClawPluginApi["logger"];
   hasAdmin: (client: Request["client"]) => boolean;
+  gateway: SessionReferenceGateway;
   authorizeUpsert: (request: Request) => Promise<unknown>;
 }): void {
-  const { register, store, logger, hasAdmin, authorizeUpsert } = options;
-  register("workboard.boards.list", "operator.read", () => store.listBoards());
+  const { register, store, logger, hasAdmin, gateway, authorizeUpsert } = options;
+  register("workboard.boards.list", "operator.read", async () => ({
+    boards: await presentWorkboardBoards(gateway, (await store.listBoards()).boards),
+  }));
   register("workboard.boards.upsert", "operator.write", async (request) => {
     await authorizeUpsert(request);
-    return { board: await store.upsertBoard(request.params, { admin: hasAdmin(request.client) }) };
+    return {
+      board: await presentWorkboardBoard(
+        gateway,
+        await store.upsertBoard(request.params, {
+          admin: hasAdmin(request.client),
+          checkNewReferences: (keys) => requireReadableSessionReferences(gateway, keys),
+        }),
+      ),
+    };
   });
   register("workboard.boards.archive", "operator.write", async ({ params: input }) => ({
-    board: await store.archiveBoard(input.id, input.archived),
+    board: await presentWorkboardBoard(gateway, await store.archiveBoard(input.id, input.archived)),
   }));
   register("workboard.boards.delete", "operator.write", ({ params: input }) =>
     store.deleteBoard(input.id),

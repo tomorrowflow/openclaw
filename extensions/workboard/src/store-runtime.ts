@@ -150,6 +150,7 @@ export class WorkboardStoreRuntime {
           () => store.claimIfSlotAvailable(key, value, expectedUpdatedAt, slot, now),
           (result) => result !== "conflict" && !isWorkboardSlotFull(result),
         ),
+      findCardIdsByPrefix: (prefix) => this.runOperation(() => store.findCardIdsByPrefix(prefix)),
       listCardStatuses: (ids) => this.runOperation(() => store.listCardStatuses(ids)),
       listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),
       listStatsAggregates: (boardId) => this.runOperation(() => store.listStatsAggregates(boardId)),

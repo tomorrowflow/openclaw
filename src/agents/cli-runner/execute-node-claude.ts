@@ -119,8 +119,11 @@ function parseNodeClaudeApprovalRequired(
   };
 }
 
-export function createCliAbortError(): Error {
-  return createAbortError("CLI run aborted");
+export function createCliAbortError(signal: AbortSignal | undefined): Error {
+  return createAbortError(
+    "CLI run aborted",
+    signal?.aborted ? { cause: signal.reason } : undefined,
+  );
 }
 
 export async function executeNodeClaudeRun(params: {
@@ -146,19 +149,19 @@ export async function executeNodeClaudeRun(params: {
   const hardTimeoutMs = Math.min(contextParams.timeoutMs, NODE_CLI_MAX_TIMEOUT_MS);
   const hardDeadlineAt = startedAt + hardTimeoutMs;
   const nodeAbortController = new AbortController();
-  const nodeRunAbortSignal = nodeAbortController.signal;
+  const nodeRunAbortSignal = AbortSignal.any(
+    contextParams.abortSignal
+      ? [contextParams.abortSignal, params.stopSignal, nodeAbortController.signal]
+      : [params.stopSignal, nodeAbortController.signal],
+  );
   let hardDeadlineReached = false;
   const hardDeadlineTimer = setTimeout(() => {
     hardDeadlineReached = true;
     nodeAbortController.abort();
   }, hardTimeoutMs);
-  const abortNodeRun = () => nodeAbortController.abort();
-  contextParams.abortSignal?.addEventListener("abort", abortNodeRun, { once: true });
-  params.stopSignal.addEventListener("abort", abortNodeRun, { once: true });
-  if (contextParams.abortSignal?.aborted || params.stopSignal.aborted) {
-    abortNodeRun();
-  }
-  const detachReplyBackend = attachCliReplyBackend(contextParams, abortNodeRun);
+  const detachReplyBackend = attachCliReplyBackend(contextParams, () =>
+    nodeAbortController.abort(),
+  );
   const hardTimeoutResult = () => ({
     ok: false,
     error: {
@@ -172,6 +175,7 @@ export async function executeNodeClaudeRun(params: {
   try {
     nodeRunAbortSignal.throwIfAborted();
     skillRuntime = await prepareNodeClaudeSkillRuntime(params.context, nodeRunAbortSignal);
+    const signal = skillRuntime?.signal ?? nodeRunAbortSignal;
     const systemPrompt = skillRuntime?.skillsPrompt
       ? [params.nodeSystemPrompt, skillRuntime.skillsPrompt].filter(Boolean).join("\n\n")
       : params.nodeSystemPrompt;
@@ -193,7 +197,6 @@ export async function executeNodeClaudeRun(params: {
         ...(systemPrompt !== undefined ? { systemPrompt } : {}),
         ...(params.nodeEnv ? { env: params.nodeEnv } : {}),
         ...(params.nodeClearEnv ? { clearEnv: params.nodeClearEnv } : {}),
-        ...(contextParams.nativeAuthOnly ? { nativeAuthOnly: true } : {}),
         ...(contextParams.agentId ? { agentId: contextParams.agentId } : {}),
         ...(contextParams.sessionKey ? { sessionKey: contextParams.sessionKey } : {}),
         ...(approval
@@ -208,7 +211,7 @@ export async function executeNodeClaudeRun(params: {
           Math.min(params.noOutputTimeoutMs, NODE_CLI_MAX_IDLE_TIMEOUT_MS),
         ),
         onProgress: params.consumeStdout,
-        signal: skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         ...(skillRuntime ? { skillRuntime } : {}),
       });
     };
@@ -237,7 +240,7 @@ export async function executeNodeClaudeRun(params: {
               ? { approvalReviewerDeviceIds: [contextParams.approvalReviewerDeviceId] }
               : {}),
           }),
-        skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         createCliAbortError,
       );
       const decision = await racePromiseWithAbortSignal(
@@ -247,7 +250,7 @@ export async function executeNodeClaudeRun(params: {
             expiresAtMs: registration.expiresAtMs,
             preResolvedDecision: registration.finalDecision,
           }),
-        skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         createCliAbortError,
       );
       if (decision === "allow-once" || decision === "allow-always") {
@@ -270,13 +273,11 @@ export async function executeNodeClaudeRun(params: {
     nodeResult = hardTimeoutResult();
   } finally {
     if (skillRuntime?.signal.aborted) {
-      nodeAbortController.abort();
+      nodeAbortController.abort(skillRuntime.signal.reason);
     }
     await skillRuntime?.close();
     clearTimeout(hardDeadlineTimer);
     detachReplyBackend?.();
-    contextParams.abortSignal?.removeEventListener("abort", abortNodeRun);
-    params.stopSignal.removeEventListener("abort", abortNodeRun);
   }
   if (hardDeadlineReached) {
     nodeResult = hardTimeoutResult();

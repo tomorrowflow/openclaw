@@ -264,7 +264,10 @@ default. Declining or cancelling preserves the failed update's nonzero exit
 status. JSON, non-interactive, `--yes`, and managed-service handoff invocations do
 not prompt after rollback.
 
-Update completion prints the terminal outcome and a local Markdown report path before exiting, including unexpected failures. Failed runs keep rollback-facing diagnostic JSON within the released 8 KiB limit. That file links a separate artifact containing every individually bounded Doctor finding; the Markdown report also retains the complete inventory. JSON output includes `reportPath`; a report-write failure prints a warning and preserves the update outcome.
+The release-update run settles once after required plugin maintenance. Its CLI,
+status and final notice use the same summary: the version serving, any failed
+plugin step, and its exact recovery command. Plugin failures do not change a
+successful core update into a failure or trigger rollback.
 
 When another process holds the state database writer, the update driver gives
 its worker-backed phase and progress writes up to two minutes to acquire the
@@ -311,11 +314,13 @@ After a final interactive update failure, **Diagnose update failure** and
 **Report update failure** are separate choices. Reporting first shows the exact
 sanitized issue body and defaults confirmation to **No**. After confirmation,
 OpenClaw checks the GitHub CLI's active `github.com` account with a silent,
-read-only request before issue creation. Fallback and pending outcomes retain the
-sanitized report locally; a confirmed issue keeps only its durable issue URL.
-If the CLI is missing, authentication is unavailable, or GitHub rejects the
-upload, OpenClaw keeps the sanitized report locally and returns to the previous
-action menu. Fix the problem, then choose **Report update failure** and confirm
+read-only request, then searches for the exact report before creating an issue.
+If a matching issue is found, OpenClaw returns its URL instead.
+The report is prepared from the failed
+update's recorded outcome and steps; no separate report file or publication receipt
+is saved. If the CLI is missing, authentication is unavailable, or GitHub rejects
+the upload, OpenClaw returns to the previous action menu.
+Fix the problem, then choose **Report update failure** and confirm
 again to retry the same report, or choose **Report in browser** to review and
 submit it with your browser's GitHub account. The browser choice is available
 when the prepared report fits a prefilled link and no uncertain upload is pending;
@@ -325,12 +330,11 @@ upload stays pending: **Check report status** looks for the existing issue witho
 creating another one, and no browser handoff is offered.
 Successful submission, explicit exit, and cancellation retain their normal
 behavior; Diagnose runs only when selected explicitly.
-In the Control UI, an interrupted
-pre-create preparation becomes retryable after its local reservation expires.
-After an uncertain creation result, OpenClaw checks for an issue matching the
-exact report. If neither a verified issue URL nor a definitive rejection is
-available, the report stays pending with no replay link because an issue may
-already exist.
+The Control UI uses the same recorded run and requires confirmation before
+submission. After an uncertain creation result, OpenClaw checks for an issue
+matching the exact report. If neither a verified issue URL nor a definitive
+rejection is available, the report stays pending with no replay link because an
+issue may already exist.
 `--yes`, `--json`, non-interactive runs, and managed-service handoffs never
 submit a report.
 
@@ -642,11 +646,33 @@ records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
 
+## Build a local update tarball
+
+To test a source checkout with an installed copy of OpenClaw, run these commands
+from the checkout root:
+
+```sh
+pnpm install --frozen-lockfile
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir "$HOME/openclaw-local-update" --output-name openclaw.tgz
+```
+
+The helper builds OpenClaw and bundles its workspace dependency, `@openclaw/ai`.
+Don't use plain `npm pack` from the checkout: a `workspace:*` dependency in a
+source archive won't resolve when npm installs it outside the workspace.
+
+Run the installed CLI from the directory containing the finished tarball:
+
+```sh
+cd "$HOME/openclaw-local-update"
+openclaw update --tag ./openclaw.tgz
+```
+
 ## Candidate-owned admission
 
 For package-manager updates, `openclaw update` privately stages the selected
 package once, then lets that candidate decide whether the live installation can
-be updated. Registry targets and explicit artifacts such as `--tag ./openclaw.tgz`
+be updated. Registry targets and [local update tarballs](#build-a-local-update-tarball)
 use the same flow. The stage is reused for verification, the candidate check, and
 activation; a refusal or pre-mutation failure removes it and leaves the installed
 package and serving Gateway in place. After admission and package verification,
@@ -852,10 +878,13 @@ checks of rewritten or re-indexed tables, and foreign-key checks by default. Age
 database version steps check only the schema catalog and the tables they declare.
 Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 `--full-integrity-check` before creating a run; they do not support this selection.
-Run `openclaw doctor --fix --full-integrity-check` separately for full checks
-during Doctor migrations, then update without the flag. This does not scan an
-already-current database as a separate verification job. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+On the first forward switch to dev, retry without this flag. Keep
+`--reapply-local-overrides` if you requested it. After the dev Gateway starts,
+run `openclaw doctor --fix --full-integrity-check` for any remaining migrations.
+Doctor does not recheck migrations the switch completed or scan an already-current
+database. On other prepared updates, run Doctor separately if you need full
+checks during Doctor migrations, then update without the flag. See
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and
@@ -1043,8 +1072,8 @@ source checkouts remain untouched. Failed updates and rollbacks preserve those
 historical backups, and separately retained database snapshots keep their own
 recovery lifetime.
 
-Optional Doctor inspections that have matching lint checks can run after the
-restarted Gateway is ready. The target Doctor reports the checks it actually
+For legacy in-place updates, optional Doctor inspections that have matching lint
+checks can run after the restarted Gateway is ready. The target Doctor reports the checks it actually
 deferred; the updater runs those checks against the updated installation and
 current configuration. Older update parents or targets keep these inspections
 inside Doctor. If the target does not provide a usable report, the updater records
@@ -1072,9 +1101,9 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | `--timeout <seconds>`                            | Overall update budget in seconds, including target resolution, preparation, and following the restart. Without it, release preparation has a 45-minute deadline; checks and the launcher trial retain their own bounds.                                                                                                                                                                          |
 | `--drain-timeout <seconds>`                      | Immutable installations only: override the drain budget before interruption, independently of candidate check and readiness deadlines. Also accepted by `update recover`; healthy recovery never stops the process.                                                                                                                                                                              |
 | `--yes`                                          | Skip confirmation prompts (for example downgrade confirmation).                                                                                                                                                                                                                                                                                                                                  |
-| `--reapply-local-overrides`                      | Currently refused by prepared-release updates. Save edits, update without the flag, then [reapply overrides manually](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                                          |
+| `--reapply-local-overrides`                      | Replay trusted packaged code edits on the first forward package-to-dev switch. Other prepared-release updates require [manual replay](/install/updating#local-packaged-code-overrides).                                                                                                                                                                                                          |
 | `--accept-capabilities`                          | Accept each plugin's reviewed capability changes during post-update sync. This acknowledges the exact staged capability surface; it does not disable capability checks or establish future trust.                                                                                                                                                                                                |
-| `--full-integrity-check`                         | Refused by prepared-release updates. Use `openclaw doctor --fix --full-integrity-check` separately for full migration checks. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                                               |
+| `--full-integrity-check`                         | Refused by prepared-release updates. After switching to dev, run `openclaw doctor --fix --full-integrity-check` for remaining migrations only. Still accepted by `update repair`; `update wizard` follows the selected update path.                                                                                                                                                              |
 
 Invalid `--channel` values are quoted as JSON strings in diagnostics, including
 escaped quotes, newlines, and control characters. This applies to `update`,
@@ -1186,6 +1215,12 @@ Git target inspection. The summary and `openclaw update status --json` include
 the reason and next step; the bounded failure report includes the same public
 description without publishing local paths or registry response text. Existing
 updaters cannot gain these diagnostics until the candidate has been installed.
+
+After the built-in updater converts a global npm install, run `openclaw update
+--dry-run` from the selected release. The preview uses that release’s version
+and verifies that the original npm package forwards to the same launcher.
+`openclaw update status` uses the same check to identify npm and reports
+dependencies from the selected release.
 
 `--dry-run --json` reports the known installed version in `currentVersion` for
 package and Git installs, including a saved dev channel that selects conversion

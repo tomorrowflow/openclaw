@@ -26,10 +26,7 @@ import type { RoutePeer } from "../routing/resolve-route.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey } from "../utils/delivery-context.shared.js";
-import {
-  commitBackgroundPayloadsToSession,
-  type BackgroundPayloadsCommit,
-} from "./background-result-payloads.js";
+import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
 
 /** Inputs describing one payload the channel confirmed as delivered. */
@@ -66,14 +63,20 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
-// One plugin action is one visible send. When its handler already recorded the send
-// through core delivery (under the queue's own identity, which recovery reuses), the
-// action's receipt commit must not add a second row.
-const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
+// One plugin action is one visible send by the action's turn. A handler's own core-delivery
+// send names that turn as its producer, and when it records the send (under the queue's own
+// identity, which recovery reuses), the action's receipt commit must not add a second row.
+const pluginActionScope = new AsyncLocalStorage<{
+  producer?: OutboundSessionContext;
+  recorded: boolean;
+}>();
 
-/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
-export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
-  return pluginActionScope.run({ recorded: false }, run);
+/** Runs a plugin action so sends inside it record under the action's producing turn, once. */
+export function runPluginActionHistoryScope<T>(
+  producer: OutboundSessionContext | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  return pluginActionScope.run({ producer, recorded: false }, run);
 }
 
 /** True when a send inside the current plugin action was already added to history. */
@@ -89,11 +92,13 @@ export async function commitConfirmedVisibleMessage(
   if (params.stateDir !== undefined && resolveStateDir(process.env) !== params.stateDir) {
     return skipped("state root changed after the delivery began");
   }
-  const agentId = params.producer?.agentId ?? resolveDefaultAgentId(params.config);
+  const scope = pluginActionScope.getStore();
+  const producer = scope?.producer ?? params.producer;
+  const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
-  const producerKey = params.producer?.key ? toStoreKey(params.producer.key) : undefined;
+  const producerKey = producer?.key ? toStoreKey(producer.key) : undefined;
 
   const resolved = await resolveConfirmedDestination({ params, agentId, storePath });
   if ("skip" in resolved) {
@@ -138,6 +143,9 @@ export async function commitConfirmedVisibleMessage(
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
   }
+  // Loaded at use: only a confirmed external send needs this commit graph (gateway media
+  // helpers), and a one-shot turn would otherwise load it on its startup path.
+  const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   // The destination is another conversation, so the producer's write claim must not apply.
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
@@ -145,13 +153,15 @@ export async function commitConfirmedVisibleMessage(
       sessionKey: destinationKey,
       payloads: [params.payload],
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
-      provenance: params.provenance,
+      // A send without a background producer names the conversation whose turn made it.
+      provenance:
+        params.provenance ??
+        (producerKey ? { kind: "session", sessionKey: producerKey } : undefined),
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
     }),
   );
-  const scope = pluginActionScope.getStore();
   if (scope && result.ok && !result.skipped) {
     scope.recorded = true;
   }

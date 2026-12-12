@@ -39,6 +39,7 @@ import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { createToolTurnHandoff } from "../agent-tools.abort.js";
 import { buildSessionToolHandoffNotice } from "../sessions-yield-context.js";
+import { isToolResultValueDelivery } from "../tool-result-limits.js";
 import { jsonResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
@@ -65,6 +66,11 @@ export async function handoffSessionTool(
     /** Accepting this handoff must stop the initiating invocation, including a Code Mode guest. */
     terminal?: true;
     retainRequester?: true;
+    /**
+     * The work moved the conversation into another workspace. Resume against the moved
+     * conversation under the requester's re-admitted source, which follows the move.
+     */
+    resumeInMovedWorkspace?: true;
     /** Keep dependent work reachable until this handoff settles or is cancelled. */
     retainWork?: (scope: HandoffScope) => () => void;
     sessionId?: string;
@@ -73,15 +79,14 @@ export async function handoffSessionTool(
     requestOwners?: readonly ExecRequestOwner[];
     onYield?: SessionsYieldCallback;
     signal?: AbortSignal;
-    /** The yielding turn was admitted as an owner; its resume keeps that decision. */
-    senderIsOwner?: boolean;
     formatResult: (payload: Record<string, unknown>) => string;
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
+  // A Code Mode handoff ends its cell at once, so it never skips unread async results.
+  const valueDelivery = isToolResultValueDelivery();
   if (
-    !params.yield &&
-    !params.terminal &&
+    (valueDelivery || (!params.yield && !params.terminal)) &&
     getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults
   ) {
     return jsonResult({
@@ -148,9 +153,32 @@ export async function handoffSessionTool(
       runDeferred = captured ? (scope) => captured.runWithRequester(() => run(scope)) : undefined;
       enqueueDeferred = captured
         ? (text, options) =>
-            captured.runWithRequester(async () =>
-              runOutsidePluginRuntimeRegistryScope(() => enqueueSessionEventForHost(text, options)),
-            )
+            captured.runWithRequester(async () => {
+              if (!params.resumeInMovedWorkspace) {
+                return runOutsidePluginRuntimeRegistryScope(() =>
+                  enqueueSessionEventForHost(text, options),
+                );
+              }
+              const original = options.expectedTarget;
+              if (!original) {
+                throw new Error("The moved conversation has no resume target.");
+              }
+              // Only the requester's source follows the move; the initiating turn's tool,
+              // settings and delivery ceilings stay those captured before the handoff.
+              const expectedTarget = await captureSessionEventTargetForHost(
+                caller.agentId,
+                caller.sessionKey,
+                {
+                  operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+                  producerPolicy: { toolsAllow: original.toolsAllow, settings: original.settings },
+                },
+              );
+              expectedTarget.deliver = original.deliver;
+              expectedTarget.deliveryContext = original.deliveryContext;
+              return runOutsidePluginRuntimeRegistryScope(() =>
+                enqueueSessionEventForHost(text, { ...options, expectedTarget }),
+              );
+            })
         : undefined;
     }
     if (!continuation || !runDeferred || !enqueueDeferred) {
@@ -158,7 +186,6 @@ export async function handoffSessionTool(
     }
     const target = await captureSessionEventTargetForHost(caller.agentId, caller.sessionKey, {
       operatorAuthority: continuation.operatorAuthority,
-      ...(params.senderIsOwner === true ? { ownerContinuation: true as const } : {}),
     });
     const storePath = target.storePath;
     if (target.sessionId !== params.sessionId || !storePath) {
@@ -200,7 +227,7 @@ export async function handoffSessionTool(
     } as const;
     const handoffResult = jsonResult(handoffReceipt);
     const message = buildSessionToolHandoffNotice(params.name);
-    if (params.terminal) {
+    if (params.terminal || valueDelivery) {
       await params.onYield(message, undefined, undefined, {
         terminal: createToolTurnHandoff(
           getAgentToolExecutionContext()?.toolCall.id,
@@ -231,6 +258,7 @@ export async function handoffSessionTool(
                 sessionId: params.sessionId,
                 sessionKey: caller.sessionKey,
                 agentId: caller.agentId,
+                storePath,
               },
               owners: params.requestOwners,
             },
@@ -292,11 +320,14 @@ export async function handoffSessionTool(
               if (signal.aborted) {
                 return;
               }
+              // The yielding turn often already told the person this outcome; the model judges
+              // whether the result adds anything, so the resume prompt permits silence.
               const eventText =
                 params.name +
                 " result: " +
                 params.formatResult(result) +
-                "\nContinue the original task in this conversation. Do not repeat a completed operation.";
+                "\nContinue the original task in this conversation. Do not repeat a completed operation." +
+                "\nIf your earlier message in this conversation already told the person this outcome, reply NO_REPLY. If not, tell them the result. Always report a refusal or failure.";
               const completedToolCall = params.completedToolCall?.(result);
               // Retain the admitted Gateway, but let resume select the replacement plugin registry.
               const receipt = await enqueue(
@@ -311,6 +342,7 @@ export async function handoffSessionTool(
                     expectedTarget: target,
                     ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
                     assertCurrent: retained.assertCurrent,
+                    replyExpectation: "optional",
                     abortSignal: signal,
                   },
                   params.requestOwners,

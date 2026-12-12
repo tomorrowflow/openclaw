@@ -9,6 +9,7 @@ import type { StartupMigrationLease } from "../infra/startup-migration-checkpoin
 import { recordStartupMigrationWarnings } from "../infra/state-migrations.messages.js";
 import { RetiredStateFormatError } from "../infra/state-migrations.retired-files.js";
 import { assertNoRetiredRuntimeStateFiles } from "../infra/state-migrations.retired-runtime-files.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import {
   getPluginCache,
   getPluginMetadataSnapshotCache,
@@ -24,7 +25,6 @@ import {
   type ConfigPreflightSnapshotRead,
 } from "./config-preflight-snapshot.js";
 import { measureDoctorConfigPreflightStep } from "./doctor-config-preflight-measure.js";
-import { refreshStartupPluginQuarantine } from "./doctor-config-preflight-plugin-verification.js";
 import {
   rethrowStartupConfigFailure,
   throwStartupMigrationGuardRejected,
@@ -96,10 +96,13 @@ async function prepareStartupConfig(
 ): Promise<StartupConfigPreflightResult> {
   let env = process.env;
   const measure: ConfigSnapshotReadMeasure = options.measure ?? (async (_name, run) => await run());
+  // Gateway startup reads under its migration lease and adopts the verified cache itself.
+  // Other commands read once before their action, so the invocation's cache keeps the
+  // plugin metadata for the plugin registry and the run instead of scanning it again.
   const readSnapshot = (readOptions?: Pick<ConfigSnapshotReadOptions, "isolateEnv">) =>
     snapshots.read({
       purpose: "startup",
-      allowCurrentPluginMetadata: false,
+      allowCurrentPluginMetadata: !options.gateway,
       includePluginMetadata: true,
       isolateEnv: readOptions?.isolateEnv,
       skipPluginValidation: false,
@@ -122,6 +125,8 @@ async function prepareStartupConfig(
     return result(read);
   }
 
+  const { refreshStartupPluginQuarantine } =
+    await import("./doctor-config-preflight-plugin-verification.js");
   const readAdmitted = () =>
     readAdmittedConfigSnapshot({
       env,
@@ -241,27 +246,18 @@ async function prepareStartupConfig(
         : HISTORICAL_WEBHOOK_CHANNELS.filter((id) => !Object.hasOwn(webhookCompletion ?? {}, id));
     if (pendingWebhookChannels.length) {
       const migration = await measureDoctorConfigPreflightStep("webhook-readiness", async () => {
-        const { applyPluginDoctorCompatibilityMigrations } =
-          await import("../plugins/doctor-contract-registry.js");
-        const { preparePluginDoctorContractModules } =
-          await import("../plugins/doctor-contract-preparation.js");
-        await preparePluginDoctorContractModules({
+        const contracts = await readPluginDoctorContracts({
           config: read.snapshot.sourceConfig,
           env,
           manifestRegistry: read.pluginMetadataSnapshot?.manifestRegistry,
           pluginIds: pendingWebhookChannels,
           historicalWebhookListeners: true,
-          surfaces: ["configRepair"],
+          surface: "configRepair",
           assertCurrent: assertLeaseCurrent,
         });
         assertLeaseCurrent();
         return withEngineStoreAdmission(() =>
-          applyPluginDoctorCompatibilityMigrations(read.snapshot.sourceConfig, {
-            config: read.snapshot.sourceConfig,
-            env,
-            manifestRegistry: read.pluginMetadataSnapshot?.manifestRegistry,
-            pluginIds: pendingWebhookChannels,
-            historicalWebhookListeners: true,
+          contracts.applyCompatibilityMigrations(read.snapshot.sourceConfig, {
             historicalWebhookCompletion: { marker: webhookCompletion },
             startup: true,
           }),

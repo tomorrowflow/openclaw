@@ -901,5 +901,3 @@ export function parseFeishuDriveCommentNoticeEventPayload(
     type: readString(value.type),
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

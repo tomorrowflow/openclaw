@@ -145,8 +145,7 @@ type RequestToolSchemas = Parameters<typeof createFreshLlmBoundaryTokenEstimator
 // the view this hook sent last, the budget scales by measured over estimated tokens of
 // that same view, so dense content cannot push the real request past the prompt budget.
 function resolveMidTurnHistoryTokenBudget(params: {
-  tokenBudget: number;
-  reserveTokens: number;
+  budget: ContextEngineAssembleBudget;
   systemPrompt?: string;
   tools?: RequestToolSchemas;
   pendingMessages: AgentMessage[];
@@ -154,11 +153,12 @@ function resolveMidTurnHistoryTokenBudget(params: {
 }): number {
   // Price fixed content and assembled history in the precheck's nominal units.
   // The pending exchange already carries the active prompt.
+  const { contextWindowTokens, reserveTokens } = params.budget;
   const promptBudget =
-    Math.max(1, Math.floor(params.tokenBudget)) -
+    Math.max(1, Math.floor(contextWindowTokens)) -
     resolveEffectiveCompactionReserveTokens({
-      contextTokenBudget: params.tokenBudget,
-      reserveTokens: params.reserveTokens,
+      contextTokenBudget: contextWindowTokens,
+      reserveTokens,
     });
   const estimate = createFreshLlmBoundaryTokenEstimator({
     systemPrompt: params.systemPrompt,
@@ -173,23 +173,19 @@ function resolveMidTurnHistoryTokenBudget(params: {
     });
   // The outer tool-result guard caps each result after this hook, so the provider
   // measured the capped view.
-  const maxChars = resolveToolResultContextMaxChars(params.tokenBudget);
+  const maxChars = resolveToolResultContextMaxChars(contextWindowTokens);
   const cache: MessageCharEstimateCache = new WeakMap();
-  const scale =
-    params.measured && Number.isFinite(params.measured.promptTokens)
-      ? Math.max(
-          1,
-          params.measured.promptTokens /
-            Math.max(
-              1,
-              price(
-                params.measured.view.map((message) =>
-                  truncateToolResultToChars(message, maxChars, cache),
-                ),
-              ),
+  const scale = params.measured
+    ? Math.max(
+        1,
+        params.measured.promptTokens /
+          price(
+            params.measured.view.map((message) =>
+              truncateToolResultToChars(message, maxChars, cache),
             ),
-        )
-      : 1;
+          ),
+      )
+    : 1;
   return Math.max(1, Math.floor(promptBudget / scale - price(params.pendingMessages)));
 }
 
@@ -239,7 +235,6 @@ export function installContextEngineLoopHook(params: {
   sessionTarget?: ContextEngineSessionTarget;
   sessionFile: string;
   tokenBudget?: number;
-  reserveTokens?: () => number;
   getSystemPrompt?: () => string | undefined;
   getTools?: () => RequestToolSchemas;
   modelId: string;
@@ -309,12 +304,6 @@ export function installContextEngineLoopHook(params: {
       lastSentView = lastAssembledView ?? providerMessages;
       return lastSentView;
     }
-    const latestAssistant = transcriptMessages.findLastIndex(
-      (message) => message.role === "assistant",
-    );
-    const response =
-      latestAssistant >= (lastSeenLength ?? 0) ? transcriptMessages[latestAssistant] : undefined;
-    const measuredUsage = response?.role === "assistant" ? response.usage?.contextUsage : undefined;
     const preassemblyMessages = providerMessages.slice();
     try {
       // The tool loop gets the after-turn runtime context: no transcript rewrite capability.
@@ -380,6 +369,9 @@ export function installContextEngineLoopHook(params: {
       // A projecting engine receives the active turn after the history and returns it.
       const projecting = projectsActiveTurn && pendingMessages.length > 0;
       const budget = params.getAssemblyBudget?.(providerMessages);
+      const response = transcriptMessages.findLast((message) => message.role === "assistant");
+      const measuredUsage =
+        response?.role === "assistant" ? response.usage?.contextUsage : undefined;
       const assembled = await contextEngine.assemble({
         ...sessionIdentity,
         // The engine gets a copy of the active turn so the host keeps the originals to check.
@@ -389,18 +381,16 @@ export function installContextEngineLoopHook(params: {
         ],
         ...params.deferredTurn,
         tokenBudget:
-          tokenBudget === undefined
-            ? undefined
-            : resolveMidTurnHistoryTokenBudget({
-                tokenBudget,
-                reserveTokens: params.reserveTokens?.() ?? 0,
-                systemPrompt: params.getSystemPrompt?.(),
-                tools: params.getTools?.(),
-                pendingMessages: projecting ? [] : pendingMessages,
-                ...(lastSentView && measuredUsage?.state === "available"
-                  ? { measured: { promptTokens: measuredUsage.promptTokens, view: lastSentView } }
-                  : {}),
-              }),
+          budget &&
+          resolveMidTurnHistoryTokenBudget({
+            budget,
+            systemPrompt: params.getSystemPrompt?.(),
+            tools: params.getTools?.(),
+            pendingMessages: projecting ? [] : pendingMessages,
+            ...(lastSentView && measuredUsage?.state === "available"
+              ? { measured: { promptTokens: measuredUsage.promptTokens, view: lastSentView } }
+              : {}),
+          }),
         model: modelId,
         runtimeSettings: params.runtimeSettings,
         runtimeContext,

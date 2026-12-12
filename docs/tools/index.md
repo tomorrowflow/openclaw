@@ -158,14 +158,19 @@ capabilities. Local sessions without channel bindings and scheduled runs retain
 configured-channel discovery. This reduces prompt overhead without a new setting;
 bindings select what the schema advertises, while normal delivery permissions
 still govern execution. Unchanged bindings and capabilities produce stable schema
-bytes regardless of plugin registration order.
+bytes regardless of plugin registration order. Channel-specific parameters, such
+as Discord guild and role fields, come from the owning channel plugin, so a turn
+carries them only when that channel is in scope and advertises an action that
+reads them.
 
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
-`MEDIA:` directives and remote Markdown images use the normal outbound media policy.
-Local files supplied through `media`, `attachments`, or `MEDIA:` must be within
-the allowed `mediaAccess.localRoots`; local Markdown image paths stay literal text.
+`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)`,
+and remote Markdown images use the normal outbound media policy. File links become
+attachments, not browser-local download URLs. Local files supplied through `media`,
+`attachments`, `MEDIA:`, or file links must be within the allowed
+`mediaAccess.localRoots`; local Markdown image paths stay literal text.
 The action stays `send`; channel, account, destination, and thread stay locked to
 the current conversation. `replyTo` may name the current message or thread, but
 cannot select another reply target. Inline reply and `audio_as_voice` directives
@@ -209,7 +214,11 @@ automation `toolsAllow` lists.
 ## Large tool results
 
 Every tool result has a size limit before the model sees it. This applies to core
-tools, MCP tools, and plugin tools. The limit depends on the model's context
+tools, MCP tools, and plugin tools, and also to errors the tool never produced
+(invalid arguments, a blocked call), to text that a result hook adds or
+replaces (including `tool_result_persist` and `before_message_write`, which
+change the saved transcript), and to the result OpenClaw records for a call
+that got none. The limit depends on the model's context
 window: 16,000 characters below 100,000 tokens, 32,000 from 100,000 tokens, and
 64,000 from 200,000 tokens. It is never more than 30% of the window.
 
@@ -217,13 +226,16 @@ When a result is longer than the limit:
 
 - The model sees the beginning and the end of the result. A notice in the middle
   gives the number of characters left out.
-- The full result is saved to an owner-only file in the OS temp directory (in
-  the workspace for sandboxed sessions). The notice names the file as
-  `Full output: <path>`. The agent can read the file in parts with `read`
-  (`offset`, `limit`, and `cursor` within a long line).
-- The OS temp-directory cleanup removes the file, the same as `exec` and
-  `web_fetch` output files. A tool that already saved its own output file, such
-  as `exec` or `web_fetch`, keeps that file, and the notice names it.
+- The full result is saved to an owner-only file in a per-conversation folder of
+  the OS temp directory, `openclaw-tool-output-<uid>/<hash>/` (in the workspace for
+  sandboxed sessions). The notice names the file as `Full output: <path>`. The
+  agent can read the file in parts with `read` (`offset`, `limit`, and `cursor`
+  within a long line), also after a Gateway restart and with
+  `tools.fs.workspaceOnly`. Only that conversation's `read` can open it.
+- Deleting the conversation with its transcript removes the folder (`/reset` keeps it); the OS temp-directory cleanup
+  removes any file left behind. A tool that already saved its
+  own output file, such as `exec` or `web_fetch`, keeps that file in the same
+  folder, and the notice names it.
 
 If the file cannot be written, the model still sees the beginning and the end,
 with the character count but no file name.

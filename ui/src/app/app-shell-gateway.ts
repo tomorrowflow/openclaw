@@ -79,8 +79,10 @@ export interface ShellGatewayHost {
 export class ShellGatewayOwner {
   private lastDeletedSessions: ApplicationContext["sessions"]["state"]["deletedSessions"] | null =
     null;
-  private agentsListClient: GatewayBrowserClient | null = null;
-  private agentsListSource: ApplicationContext["agents"] | null = null;
+  private agentsListAttempt: {
+    client: GatewayBrowserClient;
+    source: ApplicationContext["agents"];
+  } | null = null;
   private sessionKeyClient: GatewayBrowserClient | null = null;
   private runtimeConfigClient: GatewayBrowserClient | null = null;
   private runtimeConfigSource: ApplicationContext["runtimeConfig"] | null = null;
@@ -490,7 +492,7 @@ export class ShellGatewayOwner {
       void connectionBootstrap.run("runtime-config", () =>
         this.ensureRuntimeConfig(snapshot, context.runtimeConfig),
       );
-      if (this.host.routeState.routeId && !context.agents.state.agentsList) {
+      if (context.agents && !context.agents.state.agentsList) {
         void connectionBootstrap.run("agents", () =>
           this.ensureAgentsList(snapshot, context.agents),
         );
@@ -571,24 +573,34 @@ export class ShellGatewayOwner {
     return this.runtimeConfigReady;
   }
 
-  ensureAgentsList(
+  async ensureAgentsList(
     snapshot: ApplicationContext["gateway"]["snapshot"],
     agents = this.host.context?.agents,
   ): Promise<void> {
     if (snapshot.phase !== "connected" || !snapshot.client) {
-      this.agentsListClient = null;
-      return Promise.resolve();
+      this.agentsListAttempt = null;
+      return;
     }
-    const routeId = this.host.routeState.routeId;
-    if (!agents || !routeId || agents.state.agentsList) {
-      return Promise.resolve();
+    if (!agents || agents.state.agentsList) {
+      return;
     }
-    if (this.agentsListClient === snapshot.client && this.agentsListSource === agents) {
-      return Promise.resolve();
+    if (
+      this.agentsListAttempt?.client === snapshot.client &&
+      this.agentsListAttempt.source === agents
+    ) {
+      return;
     }
-    this.agentsListClient = snapshot.client;
-    this.agentsListSource = agents;
-    return agents.ensureList().then(() => undefined);
+    const attempt = { client: snapshot.client, source: agents };
+    this.agentsListAttempt = attempt;
+    try {
+      // Keep the guard through synchronous agent notifications. The capability
+      // owns the result cache; a later navigation can try again after failure.
+      await agents.ensureList();
+    } finally {
+      if (this.agentsListAttempt === attempt) {
+        this.agentsListAttempt = null;
+      }
+    }
   }
 
   updateGatewaySessionKey(snapshot: {
@@ -721,8 +733,7 @@ export class ShellGatewayOwner {
     this.lastDeletedSessions = null;
     this.preferenceGeneration += 1;
     this.runtimeConfigReady = null;
-    this.agentsListClient = null;
-    this.agentsListSource = null;
+    this.agentsListAttempt = null;
     this.sessionKeyClient = null;
     this.runtimeConfigClient = null;
     this.runtimeConfigSource = null;

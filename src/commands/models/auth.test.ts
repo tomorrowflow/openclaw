@@ -96,7 +96,8 @@ vi.mock("../../agents/agent-scope.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../../agents/workspace.js", () => ({
+vi.mock("../../agents/workspace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/workspace.js")>()),
   resolveDefaultAgentWorkspaceDir: mocks.resolveDefaultAgentWorkspaceDir,
 }));
 
@@ -377,7 +378,7 @@ describe("model auth effect authority", () => {
   const ended = () => new Error("Login authority ended.");
   const reject = (
     authority: AbortController,
-    options: Partial<Parameters<typeof runModelsAuthLoginFlowCore>[0]> = {},
+    options: Partial<Parameters<typeof runModelsAuthLoginFlowCore>[0]>,
   ) =>
     expect(
       loginFlow({
@@ -716,6 +717,7 @@ it("prompts when a provider exposes multiple non-OAuth login methods", async () 
 
   expect(select).toHaveBeenCalledWith({
     message: "Auth method for Anthropic",
+    searchable: true,
     options: [
       { value: "api-key", label: "Anthropic API Key", hint: undefined },
       { value: "cli", label: "Claude CLI", hint: undefined },
@@ -873,6 +875,103 @@ it("preserves model selection and other providers' allowlist entries on OAuth lo
   expect(currentConfig.agents?.defaults?.model).toEqual(model);
 });
 
+describe("utility-target provider login", () => {
+  const model = "local-utility/tiny";
+
+  beforeEach(() => {
+    mocks.resolvePluginSetupProviderCore.mockReturnValue(
+      createProvider("local-utility", "Local utility", [
+        {
+          id: "local",
+          label: "On-device",
+          kind: "custom",
+          wizard: { modelTarget: "utility" },
+          run: runProviderAuth,
+        },
+      ]),
+    );
+    runProviderAuth.mockResolvedValue({
+      profiles: [],
+      defaultModel: model,
+      configPatch: { agents: { defaults: { models: { [model]: {} } } } },
+    });
+  });
+
+  it.each([false, true])(
+    "saves the utility model without selecting a primary (setDefault=%s)",
+    async (setDefault) => {
+      await loginCommand({ provider: "local-utility", setDefault });
+
+      expect(currentConfig.agents?.defaults?.utilityModel).toBe(model);
+      expect(currentConfig.agents?.defaults?.model).toBeUndefined();
+      expect(runtime.log).toHaveBeenCalledWith(`Utility model set to ${model}`);
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("models set"));
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Default model"));
+      if (setDefault) {
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("Ignoring --set-default"));
+      }
+    },
+  );
+
+  it("preserves the primary and fallbacks even when the provider patch changes them", async () => {
+    const primary = { primary: "other/chat", fallbacks: ["other/backup"] };
+    currentConfig = { agents: { defaults: { model: primary } } };
+    runProviderAuth.mockResolvedValue({
+      profiles: [],
+      defaultModel: model,
+      configPatch: { agents: { defaults: { model: { primary: model } } } },
+    });
+
+    await loginCommand({ provider: "local-utility", setDefault: true });
+
+    expect(currentConfig.agents?.defaults?.model).toEqual(primary);
+    expect(currentConfig.agents?.defaults?.utilityModel).toBe(model);
+  });
+
+  it.each(["other/utility", { primary: "other/utility", fallbacks: ["other/backup"] }, ""])(
+    "keeps an explicitly configured utility model: %j",
+    async (utilityModel) => {
+      currentConfig = { agents: { defaults: { model: "other/chat", utilityModel } } };
+
+      await loginCommand({ provider: "local-utility", setDefault: true });
+
+      expect(currentConfig.agents?.defaults?.utilityModel).toEqual(utilityModel);
+      expect(currentConfig.agents?.defaults?.model).toBe("other/chat");
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("Existing utility model unchanged"),
+      );
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Utility model set"));
+      expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("models set"));
+    },
+  );
+});
+
+it.each([false, true])(
+  "keeps ordinary provider model behavior (setDefault=%s)",
+  async (setDefault) => {
+    currentConfig = {
+      agents: { defaults: { model: "other/chat", utilityModel: "other/utility" } },
+    };
+
+    await loginCommand({ setDefault, provider: "openai" });
+
+    expect(currentConfig.agents?.defaults?.model).toEqual(
+      setDefault ? { primary: "openai/gpt-5.5" } : "other/chat",
+    );
+    expect(currentConfig.agents?.defaults?.utilityModel).toBe("other/utility");
+    expect(runtime.log).toHaveBeenCalledWith(
+      setDefault
+        ? "Default model set to openai/gpt-5.5"
+        : expect.stringContaining("Default model available: openai/gpt-5.5"),
+    );
+    if (!setDefault) {
+      expect(runtime.log).toHaveBeenCalledWith(
+        expect.stringContaining("models set openai/gpt-5.5"),
+      );
+    }
+  },
+);
+
 it("--force refreshes after the purge when replacement login fails", async () => {
   runProviderAuth.mockRejectedValueOnce(new Error("provider rejected login"));
 
@@ -914,13 +1013,14 @@ it("rejects unknown auth methods before a forced login can purge profiles", asyn
   expectNoCalls(mocks.removeProviderAuthProfilesWithLock, runOauthAuth, runApiKeyAuth);
 });
 
-it("opens the provider picker when a CLI backend has no provider auth method", async () => {
+it("opens an ordered searchable provider picker when a CLI backend has no auth method", async () => {
   const prompter = usePrompter(vi.fn(async () => "openai"));
   mocks.isCliProvider.mockImplementation((provider: string) => provider === "claude-cli");
   const openaiProvider = createProvider("openai", "OpenAI Codex");
+  const alpha = createProvider("alpha", "Alpha", [{ ...openaiProvider.auth[0]!, run: vi.fn() }]);
   mocks.resolvePluginProvidersCore.mockImplementation(
     (params: ResolvePluginProvidersCall | undefined) =>
-      params?.providerRefs?.includes("claude-cli") ? [] : [openaiProvider],
+      params?.providerRefs?.includes("claude-cli") ? [] : [alpha, openaiProvider],
   );
 
   await loginCommand({ provider: "claude-cli" });
@@ -929,18 +1029,15 @@ it("opens the provider picker when a CLI backend has no provider auth method", a
     'Provider "claude-cli" uses its own CLI login. Select a provider with an OpenClaw auth flow.',
     "Provider auth",
   );
-  expect(prompter.select).toHaveBeenCalledWith(
-    expect.objectContaining({ message: "Select a provider" }),
-  );
+  expect(prompter.select.mock.calls[0]?.[0]).toMatchObject({
+    message: "Select a provider",
+    searchable: true,
+    options: [{ value: "openai" }, { value: "alpha" }],
+  });
   expect(runProviderAuth).toHaveBeenCalledOnce();
-  expect(mocks.resolvePluginProvidersCore).toHaveBeenNthCalledWith(
-    1,
-    expect.objectContaining({ providerRefs: ["claude-cli"] }),
-  );
-  expect(mocks.resolvePluginProvidersCore).toHaveBeenNthCalledWith(
-    2,
-    expect.not.objectContaining({ providerRefs: expect.anything() }),
-  );
+  expect(
+    mocks.resolvePluginProvidersCore.mock.calls.map(([params]) => params?.providerRefs),
+  ).toEqual([["claude-cli"], undefined]);
 });
 
 it("writes pasted Anthropic setup-tokens to the selected profile", async () => {

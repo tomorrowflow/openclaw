@@ -112,7 +112,6 @@ final class GatewayConnectionController {
             self.ingress = ingress
         }
 
-        GatewaySettingsStore.bootstrapPersistence()
         Self.migrateLegacyDeviceAuth()
         let defaults = UserDefaults.standard
         self.discovery.setDebugLoggingEnabled(defaults.bool(forKey: "gateway.discovery.debugLogs"))
@@ -346,7 +345,7 @@ final class GatewayConnectionController {
         defer { self.finishConnectAttempt(connectAttempt.suppressionLease) }
         self.requestLocalNetworkAccess(reason: "connect_manual", allowAutoReconnect: false)
         guard let resolvedPort, let stableID
-        else { return .failed(String(localized: "This paired gateway has an invalid saved endpoint.")) }
+        else { return .failed(GatewayFailureText.checkAddress) }
         self.preconnectRetryContext = PreconnectRetryContext(
             target: .manual(
                 host: host,
@@ -600,12 +599,12 @@ extension GatewayConnectionController {
     @discardableResult
     func switchToGateway(stableID: String) async -> ConnectionAttemptResult {
         guard let stableID = GatewayStableIdentifier.exact(stableID) else {
-            return .failed(String(localized: "This paired gateway is no longer available."))
+            return .failed(GatewayFailureText.hostUnavailable)
         }
         guard let entry = GatewaySettingsStore.loadGatewayRegistry().entries.first(where: {
             GatewayStableIdentifier.matches($0.stableID, stableID)
         }) else {
-            return .failed(String(localized: "This paired gateway is no longer available."))
+            return .failed(GatewayFailureText.hostUnavailable)
         }
         return await self.connectRegisteredGateway(entry, allowManualFallback: false, activate: true)
     }
@@ -627,10 +626,10 @@ extension GatewayConnectionController {
         switch entry.kind {
         case .manual:
             guard let host = entry.host, let port = entry.port else {
-                return .failed(String(localized: "This paired gateway has an invalid saved endpoint."))
+                return .failed(GatewayFailureText.checkAddress)
             }
             if activate, !GatewaySettingsStore.setActiveGateway(stableID: entry.stableID) {
-                return .failed(String(localized: "Could not save the active gateway selection."))
+                return .failed(GatewayFailureText.couldntSwitch)
             }
             return await self.connectManual(
                 host: host,
@@ -650,12 +649,10 @@ extension GatewayConnectionController {
                         activate: true,
                         admissionCheckpoint: admissionCheckpoint)
                 }
-                return .failed(String(
-                    format: String(localized: "%@ is not currently discoverable on this network."),
-                    entry.name))
+                return .failed(GatewayFailureText.notFound(entry.name))
             }
             if activate, !GatewaySettingsStore.setActiveGateway(stableID: entry.stableID) {
-                return .failed(String(localized: "Could not save the active gateway selection."))
+                return .failed(GatewayFailureText.couldntSwitch)
             }
             return await self.connectDiscoveredGateway(
                 gateway,
@@ -743,6 +740,7 @@ extension GatewayConnectionController {
             ShareGatewayRelaySettings.clearConfig()
         }
 
+        IOSShareSuggestion.forget(gateway: stableID)
         Self.clearDeviceAuthTokens(gatewayID: stableID)
         _ = appModel.commitChatOfflineDataRemoval(gatewayID: stableID)
         return true
@@ -1307,7 +1305,9 @@ extension GatewayConnectionController {
                     bootstrapToken: bootstrapToken,
                     password: password,
                     nodeOptions: nodeOptions,
-                    ingressAuthorization: ingressAuthorization)
+                    ingressAuthorization: ingressAuthorization,
+                    personalTailscaleAuthentication: GatewaySettingsStore.usesPersonalTailscaleAuthentication(
+                        stableID: gatewayStableID))
                 // Only the actual Gateway handoff consumes this receipt. Browser and TLS
                 // waits must retain it so retries cannot outlive the original setup code.
                 authOverride?.markHandedOff()

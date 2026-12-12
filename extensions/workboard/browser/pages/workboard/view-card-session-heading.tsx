@@ -10,7 +10,13 @@ import {
   CardAction,
   type getCardActionState,
 } from "./view-card-actions.tsx";
-import { formatLifecycle, renderLifecycleIcon, type WorkboardProps } from "./view-helpers.tsx";
+import {
+  formatLifecycle,
+  renderLifecycleIcon,
+  workboardLinkedSessionTitle,
+  workboardSessionName,
+  type WorkboardProps,
+} from "./view-helpers.tsx";
 import { getSessionStatus, SessionStatusBadge } from "./view-session-status.tsx";
 
 const workboardCardDetailDescriptionId = "workboard-card-detail-description";
@@ -28,11 +34,16 @@ export function CardSessionHeading(props: {
   const sessionEmpty = () => props.lifecycle.state === "unlinked" && !props.action.linkedSessionKey;
   // Card sessions are labeled with the card title; inside the card that repeats the heading.
   const sessionName = () => {
-    const name = props.lifecycle.session?.displayName ?? props.lifecycle.session?.label;
+    const name = workboardSessionName(props.lifecycle.session);
     if (name && !name.includes(props.card.title.trim())) {
       return name;
     }
-    return name || props.action.linkedSessionKey ? t("workboard.fieldSession") : formatted().label;
+    if (name) {
+      return t("workboard.fieldSession");
+    }
+    return props.lifecycle.session || props.action.linkedSessionKey
+      ? workboardLinkedSessionTitle(props.lifecycle.session)
+      : formatted().label;
   };
   return (
     <div class="workboard-detail__execution-main">

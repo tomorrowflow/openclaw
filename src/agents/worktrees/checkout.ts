@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -19,7 +21,7 @@ import {
 } from "./checkout-policy-key.js";
 import { takeWarmWorktree } from "./checkout-pool.js";
 import type { WorktreeSourceProfile } from "./checkout-profiles.js";
-import { hasWorktreeUnknownOutcome, releaseCheckoutTemplateReader } from "./errors.js";
+import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
@@ -385,10 +387,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const rollbackGuard = input.rollbackGuard ?? input.commitGuard;
   const rollbackOptions = { beforeRun: rollbackGuard, killProcessTree: true };
-  // Capture rollback-owned metadata before cloning replaces .git; keep relative Git env paths anchored.
-  const absolute = await timeWorktreePreparationPhase("registrationMetadata", () =>
-    resolveGitMetadataPath(input.destination, ".", rollbackOptions),
-  );
+  const absolute = readGitMetadataDirectories(input.destination)?.gitDir;
+  if (!absolute) {
+    throw new Error("Worktree registration has no Git metadata; preserve it for recovery.");
+  }
   const relative = path.relative(input.repoRoot, absolute);
   const gitDir = Buffer.byteLength(relative) < Buffer.byteLength(absolute) ? relative : absolute;
   const readRegistration = (commandOptions: Parameters<typeof requireGit>[2]) =>
@@ -675,9 +677,30 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   } catch (error) {
     outcome = { error };
   }
-  await timeWorktreePreparationPhase("templateRelease", () =>
-    releaseCheckoutTemplateReader(retainedTemplate?.record, outcome),
-  );
+  await timeWorktreePreparationPhase("templateRelease", async () => {
+    try {
+      await retainedTemplate?.record.release("error" in outcome ? outcome.error : undefined);
+    } catch (releaseError) {
+      const result = "result" in outcome ? outcome.result : undefined;
+      // Preserve native settlement and lease errors, even if their cause is a database lock.
+      if (
+        result?.termination === "exit" &&
+        result.code !== null &&
+        result.code !== 0 &&
+        result.cleanup !== "uncertain" &&
+        isSqliteLockError(releaseError) &&
+        !hasWorktreeUnknownOutcome(releaseError)
+      ) {
+        throw new Error(
+          `Git checkout exited with code ${result.code} and template reader release failed`,
+          {
+            cause: releaseError,
+          },
+        );
+      }
+      throw releaseError;
+    }
+  });
   const failures = "error" in outcome ? [outcome.error] : [];
   if (
     ("error" in outcome || outcome.result.code !== 0) &&

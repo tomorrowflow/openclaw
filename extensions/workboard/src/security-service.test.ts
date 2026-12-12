@@ -112,7 +112,6 @@ describe("Workboard security service", () => {
           state: "error",
           error: "SecObserve GET /api/observations/ failed: HTTP 404",
         },
-        expect.objectContaining({ boardId: "default" }),
         expect.objectContaining({ boardId: "website" }),
       ],
     });
@@ -138,7 +137,6 @@ describe("Workboard security service", () => {
           counts: { critical: 0, high: 11, medium: 32, low: 2287, none: 0, unknown: 0 },
           blocking: 11,
         },
-        { boardId: "default", productName: "default", state: "not_onboarded" },
         { boardId: "website", productName: "website", state: "not_onboarded" },
       ],
     });

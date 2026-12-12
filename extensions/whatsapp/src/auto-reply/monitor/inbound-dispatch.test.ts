@@ -1,5 +1,8 @@
 import { createStatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  createChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
@@ -66,6 +69,7 @@ function message(overrides: MessageOverrides = {}): Message {
 }
 function prepare(overrides: Partial<PrepareParams> = {}) {
   return prepareWhatsAppInboundContext({
+    buildContext: buildChannelInboundEventContext,
     combinedBody: "hi",
     msg: message(),
     route: route(),
@@ -395,10 +399,12 @@ describe("WhatsApp reply delivery", () => {
   it.each([
     { replyToId: "explicit", expected: "explicit" },
     { replyToId: undefined, expected: "trigger-message" },
+    { mode: "first" as const, replyToId: undefined, expected: "trigger-message" },
     { mode: "off" as const, replyToId: undefined, expected: null },
+    { mode: "batched" as const, replyToId: undefined, expected: null },
     { replyToId: null, expected: null },
   ])(
-    "resolves durable reply target $replyToId to $expected without quoting the earlier bot reply",
+    "resolves durable reply target $replyToId to $expected in mode $mode without quoting the earlier bot reply",
     async ({ mode, replyToId, expected }) => {
       const { plan } = await fixture({
         context: {
@@ -417,6 +423,7 @@ describe("WhatsApp reply delivery", () => {
       expect(await plan.delivery.durable(payload, { kind: "final" })).toMatchObject({
         to: "+1000",
         replyToId: expected,
+        replyToMode: mode,
       });
     },
   );

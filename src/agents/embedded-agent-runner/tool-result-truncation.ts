@@ -525,18 +525,15 @@ export function getToolResultSpillDetails(message: object) {
   if (!isRecord(details)) {
     return undefined;
   }
-  const nestedSpill = isRecord(details.spill) ? details.spill : undefined;
-  // web_fetch owns the nested contract. Exec tools still own the flat spill fields.
-  const path = nestedSpill?.path ?? details.fullOutputPath;
-  if (typeof path !== "string" || path.length === 0) {
+  const spill = isRecord(details.spill) ? details.spill : undefined;
+  if (typeof spill?.path !== "string" || spill.path.length === 0) {
     return undefined;
   }
-  const chars = nestedSpill?.chars ?? details.spilledChars;
   return {
-    path,
-    truncated: nestedSpill?.truncated === true || details.spillTruncated === true,
-    ...(typeof chars === "number" && Number.isFinite(chars)
-      ? { chars: Math.max(0, Math.floor(chars)) }
+    path: spill.path,
+    truncated: spill.truncated === true,
+    ...(typeof spill.chars === "number" && Number.isFinite(spill.chars)
+      ? { chars: Math.max(0, Math.floor(spill.chars)) }
       : {}),
   };
 }
@@ -702,13 +699,14 @@ export function reconcileToolResultPromptProjectionState(
   projectionState: ToolResultPromptProjectionState,
 ): void {
   const keys = getToolResultProjectionKeys(messages, projectionState);
-  const canonicalKeys = new Set(
-    messages.flatMap((message, index) => {
-      const key = keys[index];
-      const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
-      return key && (!source || source === hashToolResultText(message)) ? [key] : [];
-    }),
-  );
+  const canonicalKeys = new Set<string>();
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    const source = key ? projectionState.sourceHashByKey.get(key) : undefined;
+    if (key && (!source || source === hashToolResultText(messages[index]!))) {
+      canonicalKeys.add(key);
+    }
+  }
   for (const key of [
     ...projectionState.frozen,
     ...projectionState.replacements.keys(),
@@ -720,10 +718,12 @@ export function reconcileToolResultPromptProjectionState(
       projectionState.sourceHashByKey.delete(key);
     }
   }
-  const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
-  for (const baseKey of projectionState.ambiguousBaseKeys) {
-    if (!representedBaseKeys.has(baseKey)) {
-      projectionState.ambiguousBaseKeys.delete(baseKey);
+  if (projectionState.ambiguousBaseKeys.size) {
+    const representedBaseKeys = new Set(messages.map(getToolResultProjectionBaseKey));
+    for (const baseKey of projectionState.ambiguousBaseKeys) {
+      if (!representedBaseKeys.has(baseKey)) {
+        projectionState.ambiguousBaseKeys.delete(baseKey);
+      }
     }
   }
 }
@@ -1164,4 +1164,3 @@ export function sessionLikelyHasOversizedToolResults(params: {
   const estimate = estimateToolResultReductionPotential(params);
   return estimate.oversizedCount > 0 || estimate.aggregateReducibleChars > 0;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

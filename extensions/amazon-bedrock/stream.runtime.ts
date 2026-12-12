@@ -2,7 +2,6 @@ import {
   type CachePointBlock,
   CacheTTL,
   type BedrockRuntimeClient,
-  BedrockRuntimeServiceException,
   type ContentBlock,
   type ContentBlockDeltaEvent,
   type ContentBlockStartEvent,
@@ -54,6 +53,7 @@ import {
   requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -75,6 +75,7 @@ import {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createBedrockStreamClient, getConfiguredBedrockRegion } from "./bedrock-client.js";
+import { formatBedrockError, readBedrockRejectedEarlierItem } from "./bedrock-error.js";
 import {
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
@@ -84,7 +85,6 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
-  isClaude5BedrockModel,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -148,7 +148,7 @@ function streamBedrock(
     const fable5 = resolveClaudeFable5ModelIdentity(model) !== undefined;
     // Claude classifiers may refuse after partial output. Hold every event until
     // messageStop proves the response is safe to expose.
-    const refusalBuffer = isClaude5BedrockModel(model)
+    const refusalBuffer = usesClaude5RequestContract(model)
       ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
       : undefined;
     const eventSink = refusalBuffer ?? stream;
@@ -359,6 +359,7 @@ function streamBedrock(
     }
 
     let client: BedrockRuntimeClient | undefined;
+    let sentMessages = 0;
     try {
       options.signal?.throwIfAborted();
       client = await createBedrockStreamClient(model, options, transport);
@@ -388,13 +389,14 @@ function streamBedrock(
         },
         toolConfig,
         additionalModelRequestFields,
-        ...(isClaude5BedrockModel(model)
+        ...(usesClaude5RequestContract(model)
           ? { additionalModelResponseFieldPaths: ["/stop_details"] }
           : {}),
         ...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
       };
       const nextCommandInput = await applyProviderPayloadHook(options, commandInput, model);
       commandInput = nextCommandInput as typeof commandInput;
+      sentMessages = commandInput.messages?.length ?? 0;
       const command = new ConverseStreamCommand(commandInput);
 
       const response = await client.send(command, { abortSignal: options.signal });
@@ -512,6 +514,13 @@ function streamBedrock(
           }
           // Keep the name-prefixed message that downstream matchers rely on.
           output.errorMessage = formatBedrockError(error);
+          const rejectedEarlierItem =
+            output.stopReason === "error"
+              ? readBedrockRejectedEarlierItem(output.errorMessage, sentMessages)
+              : undefined;
+          if (rejectedEarlierItem) {
+            output.rejectedEarlierItem = rejectedEarlierItem;
+          }
         },
       });
     } finally {
@@ -521,29 +530,6 @@ function streamBedrock(
   })();
 
   return stream;
-}
-
-/**
- * Human-readable prefixes for Bedrock SDK exception names.
- * The downstream retry logic in agent-session matches patterns like
- * `server.?error` and `service.?unavailable`, so we preserve the legacy
- * prefix format rather than using the raw SDK exception name.
- */
-const BEDROCK_ERROR_PREFIXES: Record<string, string> = {
-  InternalServerException: "Internal server error",
-  ModelStreamErrorException: "Model stream error",
-  ValidationException: "Validation error",
-  ThrottlingException: "Throttling error",
-  ServiceUnavailableException: "Service unavailable",
-};
-
-function formatBedrockError(error: unknown): string {
-  const message = error instanceof Error ? error.message : JSON.stringify(error);
-  if (error instanceof BedrockRuntimeServiceException) {
-    const prefix = BEDROCK_ERROR_PREFIXES[error.name] ?? error.name;
-    return `${prefix}: ${message}`;
-  }
-  return message;
 }
 
 export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", SimpleStreamOptions> = (
@@ -1172,5 +1158,3 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   }
   return bytes;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

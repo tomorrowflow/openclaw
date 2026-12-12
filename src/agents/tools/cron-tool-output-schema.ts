@@ -60,6 +60,7 @@ const CompactCronJobSchema = closedObject({
   lastRunStatus: Type.Union([...job.lastRunStatus.anyOf, Type.Null()]),
   lastRunError: nullableString,
   runningAtMs: job.state.properties.runningAtMs,
+  oneShotEnded: job.state.properties.oneShotEnded,
   lastDurationMs: job.state.properties.lastDurationMs,
   lastTriggerEvalAtMs: job.state.properties.lastTriggerEvalAtMs,
   lastMeaningfulResult: job.state.properties.lastMeaningfulResult,
@@ -106,7 +107,6 @@ const CronStatusOutputSchema = closedObject({
   // Restricted automation runs receive only enabled; ordinary status includes
   // these scheduler-owned fields (older Gateways may omit newer fields).
   triggersEnabled: Type.Optional(Type.Boolean()),
-  fallbackWithoutAccount: Type.Optional(Type.Boolean()),
   storePath: Type.Optional(Type.String()),
   storage: Type.Optional(Type.Literal("sqlite")),
   sqlitePath: Type.Optional(Type.String()),
@@ -240,7 +240,20 @@ export const CronToolOutputSchema = defineToolOutputSchema({
       ok: Type.Literal(true),
       delayMs: Type.Number({ exclusiveMinimum: 0 }),
     }),
-    scratch_get: CronScratchGetResultSchema,
+    scratch_get: closedObject({
+      ...CronScratchGetResultSchema.properties,
+      offset: Type.Optional(Type.Integer({ minimum: 0 })),
+      nextOffset: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+      totalChars: Type.Optional(Type.Integer({ minimum: 0 })),
+      nextRead: Type.Optional(
+        closedObject({
+          action: Type.Literal("scratch_get"),
+          offset: Type.Integer({ minimum: 1 }),
+          expectedRevision: CronScratchGetResultSchema.properties.currentRevision,
+          maxChars: Type.Optional(Type.Integer({ minimum: 1 })),
+        }),
+      ),
+    }),
     scratch_set: CronScratchSetResultSchema,
     record_result: Type.Union(
       AutomationResultSchema.anyOf.map((schema) =>

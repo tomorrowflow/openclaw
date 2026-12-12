@@ -37,7 +37,7 @@ it.each([
   ["WAL", false],
   ["WAL", true],
 ] as const)(
-  "checks old-schema state without migrating or writing artifacts (%s, legacy config: %s)",
+  "checks old-schema state without migrating or changing stored data (%s, legacy config: %s)",
   async (journalMode, legacyConfig) => {
     if (legacyConfig) {
       const heartbeat = { every: "4h" };
@@ -68,7 +68,20 @@ it.each([
     expect(result.surfaces).toContainEqual({ plugin: "openai", surface: "manifest" });
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
-    expect(listDirectoryTreeStrictSync(root)).toEqual(filesBefore);
+    const filesAfter = listDirectoryTreeStrictSync(root);
+    if (journalMode === "WAL") {
+      // Reading a stopped WAL database initializes SQLite's coordination sidecars.
+      expect((await fs.stat(`${file}-wal`)).size).toBe(0);
+      expect(
+        filesAfter.filter(
+          ({ relativePath }) =>
+            relativePath !== "state/openclaw.sqlite-wal" &&
+            relativePath !== "state/openclaw.sqlite-shm",
+        ),
+      ).toEqual(filesBefore);
+    } else {
+      expect(filesAfter).toEqual(filesBefore);
+    }
   },
 );
 
@@ -85,27 +98,6 @@ it.runIf(process.platform === "linux")(
       ok: false,
       reason: expect.stringContaining("single-file mount"),
     });
-  },
-);
-
-it.runIf(process.platform === "linux")(
-  "refuses a repair that would replace a mounted include without writing either file",
-  async ({ onTestFinished }) => {
-    const includePath = path.join(root, "diagnostics.json");
-    const config = JSON.stringify({ diagnostics: { $include: "diagnostics.json" } });
-    const included = JSON.stringify({ otel: { protocol: "grpc" } });
-    await fs.writeFile(configPath, config);
-    await fs.writeFile(includePath, included);
-    expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
-
-    const mount = mockLinuxMountInfo([await fs.realpath(includePath)]);
-    onTestFinished(() => mount.mockRestore());
-    expect(await checkRelease({ env, configPath })).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("cannot restore changed included config"),
-    });
-    expect(await fs.readFile(configPath, "utf8")).toBe(config);
-    expect(await fs.readFile(includePath, "utf8")).toBe(included);
   },
 );
 

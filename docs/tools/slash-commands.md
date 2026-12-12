@@ -16,7 +16,8 @@ A leading directive can still be followed by a task or chained with other direct
 for example `/think high /verbose on explain this code`. Once a message starts
 with `/`, existing chained directive parsing remains; this is not Markdown-aware
 quote parsing.
-Host-only bash commands use `! <cmd>` (with `/bash <cmd>` as an alias).
+Bash commands use `! <cmd>` (with `/bash <cmd>` as an alias). They run on the
+Gateway host, or in the session's sandbox when the session requires one.
 The bang must start the command text, after any required group mention. Bang
 commands still require command authorization and elevated access; text such as
 `hello ! poll` and Markdown images such as `![diagram](image.png)` remain ordinary chat.
@@ -175,8 +176,10 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.bash" type="boolean" default="false">
-  Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists.
+  Enables `! <cmd>` to run shell commands (`/bash <cmd>` alias). Requires
+  `tools.elevated` allowlists. Commands run on the Gateway host; in a session
+  that requires a sandbox they run in that session's sandbox, and `!poll` and
+  `!stop` reach only that session's jobs.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">
@@ -205,6 +208,15 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.ownerAllowFrom" type="string[]">
+  Use `account:<channelId>:<accountId>:<senderId>` to grant ownership through one
+  configured channel account, for example
+  `account:nextcloud-talk:personal:users/alice`. Bare sender IDs and existing
+  channel-prefixed entries intentionally apply across accounts. Account IDs use
+  their normalized config keys; the channel still normalizes the sender ID.
+  A matching listed owner keeps owner authority even when linked to a narrower
+  user profile. A sender excluded by the account selector keeps its linked
+  profile's permissions. Doctor warns about global grants on multi-account
+  server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
   first owner. Control UI pairing has an explicit owner checkbox. Authorized
@@ -225,9 +237,10 @@ Channel plugins can enforce owner-only command access through their
 
 <ParamField path="commands.allowFrom" type="object">
   Per-provider allowlist for command authorization. When configured, it is the
-  **only** authorization source for commands and directives. Use `"*"` for a
-  global default. Provider-specific keys override it. Discord sender entries
-  accept bare user IDs or `user:<id>` and `discord:<id>` aliases.
+  **only** authorization source for commands and directives, except for Gateway
+  clients admitted with `operator.admin`. Use `"*"` for a global default.
+  Provider-specific keys override it. Discord sender entries accept bare user
+  IDs or `user:<id>` and `discord:<id>` aliases.
 </ParamField>
 
 When `commands.allowFrom` is not configured, command authorization follows
@@ -237,18 +250,24 @@ access-group toggle.
 
 For Gateway users with verified login identity, both command allowlists can
 match the user's profile ID. A shared owner profile used only for attribution
-does not grant this access. Internal synthetic callers cannot borrow a human's
-profile. Non-UI Gateway clients also retain application-ID matches such as
-`cli`; operator UI clients do not receive application-ID matches. Existing
-operator scopes and command enablement still apply.
+is not a sender entry and never matches; the client's admitted scopes decide
+instead. Internal synthetic callers cannot borrow a human's profile. Non-UI
+Gateway clients also retain application-ID matches such as `cli`; operator UI
+clients do not receive application-ID matches. Existing operator scopes and
+command enablement still apply.
 
-Control UI and other Gateway clients that sign in with the shared token or
-password have no user identity, so no sender entry under the `"*"` key matches
-them. To keep their commands available, list your channel senders under
-per-channel keys (for example `commands.allowFrom.telegram`) and omit the `"*"`
-key: Gateway clients then use their operator scopes. A denied Gateway client
-gets a refusal that names this policy, a denied native command gets a refusal,
-and a denied text command from a channel sender gets no reply.
+Chat turns from Control UI and WebChat admitted with `operator.admin` pass
+`commands.allowFrom` without a matching entry. Such a client can already edit
+`commands.allowFrom`, so gating its commands protects nothing. Gateway
+admission decides this once, when the turn starts.
+
+Other Gateway clients that sign in with the shared token or password have no
+user identity, so no sender entry under the `"*"` key matches them. To keep
+their commands available, grant `operator.admin`, or list your channel senders
+under per-channel keys (for example `commands.allowFrom.telegram`) and omit the
+`"*"` key: Gateway clients then use their operator scopes. A denied Gateway
+client gets a refusal that names this policy, a denied native command gets a
+refusal, and a denied text command from a channel sender gets no reply.
 
 Session commands `/new` and `/reset` (including `/reset soft`) remain available
 to channel-authorized senders on channels that do not enforce owner-only
@@ -384,7 +403,7 @@ plugins, and installed skills.
     | `/dashboard [request]` | Create or update the current session's dashboard using the Control UI dashboard workflow |
     | `/diagnostics [note]` | Owner-only support-report flow. Asks for exec approval every time |
     | `/openclaw <request>` | Run the OpenClaw setup and repair helper from an owner DM |
-    | `/context [list\|detail\|map\|json]` | Explain how context is assembled |
+    | `/context [list\|detail\|map\|json\|help]` | Prompt budget card (bare), or explain how context is assembled |
     | `/whoami` | Show your sender id. Alias: `/id` |
     | `/usage off\|tokens\|full\|reset\|cost` | Control the per-response usage footer (`reset`/`inherit`/`clear`/`default` clears the session override to re-inherit the configured default) or print a local cost summary |
   </Accordion>
@@ -453,7 +472,7 @@ list of requirements reaches the agent complete.
     | --- | --- |
     | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](/tools/tts) |
     | `/activation mention\|always` | Set group activation mode |
-    | `/bash <command>` | Run a host shell command. Alias: `! <command>`. Requires `commands.bash: true` |
+    | `/bash <command>` | Run a shell command on the host, or in the session's sandbox when the session requires one. Alias: `! <command>`. Requires `commands.bash: true` |
     | `!poll [sessionId]` | Check a background bash job; acknowledge its pending completion notice only after the terminal reply is delivered. Failed or suppressed replies retain the notice |
     | `!stop [sessionId]` | Stop a background bash job |
   </Accordion>

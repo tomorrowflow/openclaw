@@ -7,7 +7,10 @@ import { SessionRunStatusSchema } from "../../../packages/gateway-protocol/src/s
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deriveSessionTitle, prepareSessionTitleRead } from "../../gateway/session-utils-core.js";
-import { createSessionVisibilityDecisionChecker } from "../../plugin-sdk/session-visibility-internal.js";
+import {
+  createSessionVisibilityDecisionChecker,
+  renderCreatorReadAudienceRefusal,
+} from "../../plugin-sdk/session-visibility-internal.js";
 import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
@@ -45,7 +48,7 @@ import {
   deriveChannel,
   resolveDisplaySessionKey,
   resolveInternalSessionKey,
-  resolveSessionToolContext,
+  resolveSessionReadToolContext,
   SESSION_LIST_KINDS,
   SessionListRowSchema,
   type GatewaySessionListRow,
@@ -123,29 +126,33 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 export function createSessionsListTool(opts?: {
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
+  excludeSessionKey?: string;
   requesterAgentIdOverride?: string;
   sandboxed?: boolean;
   config?: OpenClawConfig;
   callGateway?: GatewayCaller;
   sessionLinkBase?: string;
   requesterProfileId?: string;
-  supportsActiveOnly?: boolean;
+  gatewayBacked?: boolean;
   requireSessionReadOwner?: boolean;
 }): AnyAgentTool {
   return {
     label: "Sessions",
     name: "sessions_list",
     displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
-    description: describeSessionsListTool({ sessionLinkBase: opts?.sessionLinkBase }),
+    description: describeSessionsListTool({
+      sessionLinkBase: opts?.sessionLinkBase,
+      gatewayBacked: opts?.gatewayBacked,
+    }),
     parameters:
-      opts?.supportsActiveOnly === false
-        ? Type.Omit(SessionsListToolSchema, ["activeOnly"])
+      opts?.gatewayBacked === false
+        ? Type.Omit(SessionsListToolSchema, ["activeOnly", "pinned"])
         : SessionsListToolSchema,
     outputSchema: SessionsListOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const gatewayContext = getInProcessGatewayToolContext();
-      if (params.activeOnly === true && opts?.supportsActiveOnly === false) {
+      if (params.activeOnly === true && opts?.gatewayBacked === false) {
         throw new Error("activeOnly requires a Gateway-backed inventory with live run state");
       }
       const {
@@ -157,7 +164,11 @@ export function createSessionsListTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReads,
+      } = await resolveSessionReadToolContext(
+        opts,
+        opts?.callGateway ?? callAgentToolGatewayRequest,
+      );
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -223,7 +234,9 @@ export function createSessionsListTool(opts?: {
         sessionReadAgentOnly: opts?.sessionReadAgentOnly,
         visibility,
         a2aPolicy,
+        creatorReads,
       });
+      let creatorReadRefused = false;
       const visibleReference = (key: string, parentSessionKey?: string) => {
         if (isIncognitoSessionKey(key)) {
           return undefined;
@@ -301,7 +314,7 @@ export function createSessionsListTool(opts?: {
           const entry = pageSessions[index]!;
           const key =
             entry && typeof entry === "object" && typeof entry.key === "string" ? entry.key : "";
-          if (!key) {
+          if (!key || key === opts?.excludeSessionKey) {
             continue;
           }
           // Cross-session tool output is copied into durable transcripts, so exposing
@@ -343,7 +356,11 @@ export function createSessionsListTool(opts?: {
             spawnedBy: readStringValue(entry.spawnedBy),
             parentSessionKey: readStringValue(entry.parentSessionKey),
             childOwnerSessionKeys: entry.childOwnerSessionKeys,
+            requesterCreated: entry.sharingRole === "owner",
+            chatType: entry.chatType,
           });
+          creatorReadRefused ||=
+            !access.allowed && access.reasonCode === "creator_read_shared_audience";
           const kind = classifySessionListKind(entry);
           if (
             access.allowed &&
@@ -448,7 +465,7 @@ export function createSessionsListTool(opts?: {
           kind,
           channel: derivedChannel,
           archived: entry.archived === true,
-          pinned: entry.pinned === true,
+          ...(typeof entry.pinned === "boolean" ? { pinned: entry.pinned } : {}),
           sidebarRoot: entry.sidebarRoot === true,
           ...(typeof entry.hasBoard === "boolean" ? { hasBoard: entry.hasBoard } : {}),
           ...(rowLabel ? { label: rowLabel } : {}),
@@ -608,7 +625,7 @@ export function createSessionsListTool(opts?: {
           : {
               mode: visibility,
               restricted: true,
-              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.`,
+              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.${creatorReadRefused ? ` ${renderCreatorReadAudienceRefusal("list")}` : ""}`,
             };
 
       const finalize = (visible: readonly boolean[]) => {

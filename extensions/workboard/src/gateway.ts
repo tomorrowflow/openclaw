@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   WorkboardCard,
   WorkboardSessionsBoardRead,
@@ -25,6 +26,7 @@ import { registerNodeTicketReadMethods } from "./gateway-node-ticket-reads.js";
 import type { WorkboardHealthReader } from "./health.js";
 import type { WorkboardLifecycleSessionReader } from "./lifecycle-sessions.js";
 import { readNodeGrillResult } from "./node-ticket-grill-session.js";
+import { presentWorkboardBoards, sessionReferenceKeys } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { cardRunId, cardSessionKey } from "./store-card-helpers.js";
@@ -477,14 +479,26 @@ export function registerWorkboardGatewayMethods(params: {
     const { sessionKey, after } = cardsListFilterSchema.parse(input);
     const result = await store.listCards(input.boardId, sessionKey, after);
     const since = input.sinceRevision;
+    const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
+    // Session grants can change independently of the card-store revision, so the
+    // revision also includes a hash of the caller's readable board references.
+    const references = boards.some((board) => sessionReferenceKeys(board).length)
+      ? createHash("sha256")
+          .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))
+          .digest("base64url")
+      : undefined;
+    const revision = references ? { ...result.revision, references } : result.revision;
     return after === undefined &&
       isRecord(since) &&
-      since.epoch === result.revision.epoch &&
-      since.revision === result.revision.revision &&
-      since.boardId === result.revision.boardId &&
-      since.sessionKey === result.revision.sessionKey
-      ? { unchanged: true, revision: result.revision }
-      : result;
+      since.epoch === revision.epoch &&
+      since.revision === revision.revision &&
+      since.boardId === revision.boardId &&
+      since.sessionKey === revision.sessionKey &&
+      since.references === references
+      ? { unchanged: true, revision }
+      : boards === result.boards
+        ? result
+        : { ...result, boards, revision };
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
@@ -697,6 +711,7 @@ export function registerWorkboardGatewayMethods(params: {
     store,
     logger: api.logger,
     hasAdmin: callerHasAdmin,
+    gateway: api.runtime.gateway,
     authorizeUpsert: (request) => resolveGatewayWorkspaceMutationAccess(request, request.params),
   });
   const sessionsBoard = () => {

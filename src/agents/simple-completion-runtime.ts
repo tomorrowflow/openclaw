@@ -39,6 +39,7 @@ import {
   getApiKeyForModelCore,
   type ResolvedProviderAuth,
 } from "./model-auth.js";
+import { applyAccountModelServiceTiers } from "./model-catalog-service-tiers.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
@@ -345,7 +346,13 @@ async function prepareModelWithCredentialsCore(
         errorMessage: "Simple completion auth attempts could not be resolved.",
       });
       auth = resolvedAuth.auth;
-      resolvedModel = resolvedAuth.model;
+      resolvedModel = await applyAccountModelServiceTiers({
+        model: resolvedAuth.model,
+        runtime: context.preparedModelRuntime,
+        profileId: auth.profileId,
+        credential: auth.profileId ? authStore?.profiles[auth.profileId] : undefined,
+        route: resolvedAuth.plan.modelRoute,
+      });
       if (authStore) {
         params.onAuthProfiles?.(authStore, [
           ...new Set(
@@ -388,7 +395,10 @@ async function prepareModelWithCredentialsCore(
   params.signal?.throwIfAborted();
   const rawApiKey = auth.apiKey?.trim();
   if (!rawApiKey && !params.allowMissingApiKeyModes?.includes(auth.mode)) {
-    return { error: formatMissingAuthError(auth, resolvedModel.provider), auth };
+    return {
+      error: formatMissingAuthError(auth, resolvedModel.provider),
+      auth,
+    };
   }
 
   resolvedModel = attachProviderAuthAuthority(resolvedModel, getProviderAuthAuthority(auth));
@@ -531,10 +541,9 @@ type SimpleCompletionAcquisitionParams = Omit<
   "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
 > & { agentId?: string; profileFailover?: boolean };
 
-type SimpleCompletionRequestResolver = (manifestPlugins?: PluginMetadataSnapshot) => {
-  selection: Omit<AgentSimpleCompletionSelection, "agentDir">;
-  shorthandModelId?: string;
-} | null;
+type SimpleCompletionRequestResolver = (
+  manifestPlugins?: PluginMetadataSnapshot,
+) => ReturnType<typeof resolveSimpleCompletionSelectionRequest>;
 
 /**
  * Captures metadata before the caller selects the model to materialize.
@@ -667,6 +676,7 @@ async function acquireCommittedSimpleCompletionModel(
       preparedModelRuntime: lease.snapshot,
       workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
       modelResolver,
+      selectedModelStores: !modelResolver,
     });
     const preparationParams: PrepareSimpleCompletionModelParams = {
       ...params,

@@ -3,7 +3,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { sql } from "kysely";
+import { sql, type SqlBool } from "kysely";
 import type { DoctorSessionScanScope } from "../../../config/sessions/session-accessor.sqlite-canonical-inventory.js";
 import { publishSessionEntryCacheInvalidation } from "../../../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { invalidateSessionEntryMaintenanceAgeFact } from "../../../config/sessions/session-accessor.sqlite-maintenance-age.js";
@@ -81,6 +81,7 @@ const DOCTOR_SESSION_REWRITE_BATCH_SIZE = 64;
 
 type StartupSessionRow = Parameters<typeof parseSqliteSessionEntryRecord>[0] & {
   session_key: string;
+  has_cut_leaf: SqlBool;
 };
 
 export function iterateDoctorSessionKeyBatches(sessionKeys: readonly string[]): string[][] {
@@ -153,7 +154,19 @@ export async function scanDoctorSessionEntryRecords(
             database.db,
             query
               .select(["current_session_id", "updated_at"])
-              .select(legacyState.as("legacy_state")),
+              .select(legacyState.as("legacy_state"))
+              // Only cuts append leaf events; one indexed probe spares the rest a per-row query.
+              .select((eb) =>
+                eb
+                  .exists(
+                    eb
+                      .selectFrom("transcript_event_identities as leaf")
+                      .select("leaf.seq")
+                      .whereRef("leaf.session_id", "=", "session_nodes.current_session_id")
+                      .where("leaf.event_type", "=", "leaf"),
+                  )
+                  .as("has_cut_leaf"),
+              ),
           )) {
             visitStartupRow(row, database);
             if (row.legacy_state) {
@@ -309,7 +322,7 @@ export async function repairLegacyStartupSessionEntries(
     (row, database) => {
       const entry = parseSqliteSessionEntryRecord(row);
       visitStartupEntry(entry, row.session_key);
-      if (readUncountedCutWindow(database, entry) !== undefined) {
+      if (row.has_cut_leaf && readUncountedCutWindow(database, entry) !== undefined) {
         cutKeys.add(row.session_key);
       }
     },
@@ -476,6 +489,7 @@ export function rewriteDoctorSessionEntries(
           let numericProjection: ReturnType<typeof bindSessionEntryNumericChanges> | undefined;
           let snapshots: ReturnType<typeof splitSessionEntrySnapshots>["snapshots"] | undefined;
           let entryValid = row.entry_valid;
+          let retiresArchiveUndo: boolean;
           if (params.rawTransform) {
             const entry = safeParseJsonRecord(row.entry_json);
             if (!entry) {
@@ -543,6 +557,9 @@ export function rewriteDoctorSessionEntries(
             if (entryJson === row.entry_json) {
               continue;
             }
+            retiresArchiveUndo = ["pinnedAt", "archivedAt", "lifecycleRevision", "sessionId"].some(
+              (key) => previousFields.get(key) !== JSON.stringify(transformed[key]),
+            );
             if (previousFields.get("status") !== JSON.stringify(transformed.status)) {
               runOutcome = transformed;
             }
@@ -568,10 +585,20 @@ export function rewriteDoctorSessionEntries(
             attachSessionEntrySnapshots(entry, row);
             const previousJson = JSON.stringify(entry);
             const previousStatus = entry.status;
+            const archiveFacts = (candidate: SessionEntry) => [
+              candidate.sessionId,
+              candidate.lifecycleRevision,
+              candidate.archivedAt,
+              candidate.pinnedAt,
+            ];
+            const previousArchive = archiveFacts(entry);
             const transformedEntry = params.transform(entry, sessionKey);
             if (JSON.stringify(transformedEntry) === previousJson) {
               continue;
             }
+            retiresArchiveUndo = archiveFacts(transformedEntry).some(
+              (value, index) => value !== previousArchive[index],
+            );
             nextEntry = stripRuntimeOnlySessionSkillsFields(transformedEntry);
             ({ entryJson, snapshots } = splitSessionEntrySnapshots(nextEntry));
             entryValid = 1;
@@ -595,6 +622,7 @@ export function rewriteDoctorSessionEntries(
               .updateTable("session_nodes")
               .set({
                 entry_json: entryJson,
+                ...(retiresArchiveUndo ? { archive_undo_marker: null } : {}),
                 ...numericProjection?.node,
                 ...predicateColumns,
                 session_started_at: /* kysely-allow-raw: exact int64 bind; generated INTEGER reads are numbers. */ sql<

@@ -134,6 +134,7 @@ export function createWorkboardTestHost() {
       registerAccessory: register("accessory"),
       registerWidget: register("widget"),
       registerInlineView: register("inline"),
+      registerNoticeView: register("notice"),
       registerReplacement: register("replacement"),
       selectReplacement: vi.fn(),
     },

@@ -54,7 +54,7 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
   if (
     failover?.reason === "auth" &&
     params.trigger === "cron" &&
-    params.nativeAuthOnly &&
+    !context.effectiveAuthProfileId &&
     isClaudeCliBackendId(params.provider) &&
     context.executionTarget.kind !== "node"
   ) {

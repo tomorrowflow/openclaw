@@ -96,7 +96,7 @@ it("keeps required beta.1 trust closeout downstream of public activation on both
     assert(closeout, file);
     expect(closeout.needs).toContain(activation);
     expect(closeout.if).toContain("-beta.1");
-    expect(closeout.if).toContain("result == 'success'");
+    expect(closeout.if).toContain(`needs.${activation}.result == 'success'`);
     expect(closeout.uses).toBe("./.github/workflows/plugin-npm-trust-closeout.yml");
     expect(closeout["continue-on-error"]).not.toBe(true);
     for (const [name, job] of Object.entries(jobs)) {
@@ -155,11 +155,13 @@ it.each(["success", "failure"])(
         "const args = process.argv.slice(2);",
         'let body; if (args.includes("POST")) body = fs.readFileSync(0, "utf8");',
         'fs.appendFileSync(process.env.CALLS, JSON.stringify({args, body}) + "\\n");',
+        // Real gh rejects this combination; the fake must too.
+        'if (args.includes("--slurp") && (args.includes("--jq") || args.includes("--template"))) { console.error("the `--slurp` option is not supported with `--jq` or `--template`"); process.exit(1); }',
         "let result;",
         'if (args.some(a => a.includes("/commits/"))) result = process.env.TOOLING_SHA;',
         "else if (body) result = {workflow_run_id: 30};",
         'else if (args.some(a => a.includes("/attempts/"))) result = fixture.parentRun;',
-        'else if (args.some(a => a.includes("/jobs?"))) result = fixture.jobs;',
+        'else if (args.some(a => a.includes("/jobs?"))) result = args.includes("--slurp") ? [fixture.jobs] : fixture.jobs;',
         'else if (args.some(a => a.endsWith("/runs/20"))) result = fixture.pluginRun;',
         'else if (args.includes("headSha,url")) result = {headSha: process.env.TOOLING_SHA, url: "https://example.test/run/30"};',
         'else if (args.includes("status,url,updatedAt")) result = {status: "completed"};',

@@ -32,7 +32,7 @@ import {
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../../state/agent-database-admission-error.js";
 import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
-import { attachAmbientOverflowContext } from "./ambient-context.js";
+import { attachAmbientOverflowContext, attachPendingGroupHistory } from "./ambient-context.js";
 import { collectRuntimeMetadata, resolveFollowupReplyDeliveryKey } from "./delivery-context.js";
 import { runOutsideAdmittedTurnScopes } from "./drain-admission-scope.js";
 import {
@@ -102,6 +102,7 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
   const collected = {
     ...source,
     senderId: undefined,
+    mcpRequesterProfileId: undefined,
     senderName: undefined,
     senderUsername: undefined,
     senderE164: undefined,
@@ -153,6 +154,7 @@ async function executeClaim(
     }
   };
   for (const item of sources) {
+    attachPendingGroupHistory(item);
     attachAmbientOverflowContext(item);
   }
   const settleSources = async (outcome?: "consumed") => {

@@ -112,6 +112,8 @@ export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
 type UserTurnInputResolver = () => UserTurnInput | undefined | Promise<UserTurnInput | undefined>;
 
 export type CreateUserTurnTranscriptRecorderParams = {
+  /** The channel dispatch accepted this input before constructing its recorder. */
+  inputAlreadyAccepted?: boolean;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;
@@ -162,6 +164,10 @@ export type PreparedModelPromptProjection = {
 
 export type UserTurnTranscriptRecorder = {
   readonly message: PersistedUserTurnMessage | undefined;
+  /** Records observed audio authorization failures against their original attachment references. */
+  recordAudioApiKeyFailures?: (
+    failures: readonly { reference: string; provider: string }[],
+  ) => Promise<void>;
   resolveMessage: () => Promise<PersistedUserTurnMessage | undefined>;
   /** Committed or delivered input, accepted pending custody, and blocked notices are exempt. */
   assertOriginalInputCommit?: SessionSourceAssertion;
@@ -243,6 +249,8 @@ export type UserTurnTranscriptRecorder = {
       retryIfUnpersisted?: boolean;
     },
   ) => Promise<UserTurnTranscriptPersistResult | undefined>;
+  /** Save input deferred to a model gate when a plugin answers without running the model. */
+  persistHandledReply?: () => Promise<UserTurnTranscriptPersistResult | undefined>;
   persistBlocked: (
     message: PersistedUserTurnMessage,
     params?: UserTurnPersistenceOptions,

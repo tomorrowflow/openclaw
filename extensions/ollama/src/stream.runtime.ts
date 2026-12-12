@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
+import { shouldUseEnvHttpProxyForUrl } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
   AssistantMessage,
   ModelRequestHeaders,
@@ -31,6 +33,7 @@ import {
   recordSuppressedReasoning,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
   normalizeOptionalString,
@@ -42,6 +45,7 @@ import {
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_BASE_URL,
 } from "./defaults.js";
+import { isLocalOllamaBaseUrl, OLLAMA_PROVIDER_ID } from "./discovery-shared.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { applyOllamaThinkingFloor } from "./model-reasoning.js";
 import { resolveOllamaBaseUrlForRun, resolveOllamaChatUrl } from "./provider-base-url.js";
@@ -70,6 +74,7 @@ import {
   createOllamaStreamCooperativeScheduler,
   throwIfOllamaStreamAborted,
 } from "./stream-scheduler.js";
+import { applyOllamaTerminalTiming } from "./stream-timing.js";
 import { normalizeOllamaToolCallName, wrapOllamaToolNames } from "./tool-name-aliases.js";
 import { normalizeOllamaToolSchema } from "./tool-schema.runtime.js";
 
@@ -278,6 +283,7 @@ function resolveUsageFallback(fallback: OllamaUsageFallback["input"]): number {
 
 type OllamaAssistantMessageBuildOptions = OllamaToolCallNameOptions & {
   sanitizeVisibleContent?: boolean;
+  localGeneration?: boolean;
 };
 
 function buildOllamaToolNameSet(tools: Tool[] | undefined): ReadonlySet<string> | undefined {
@@ -364,18 +370,7 @@ export function buildAssistantMessage(
       contextUsage,
     },
   });
-  const promptNs = asNonNegativeFiniteNumber(response.prompt_eval_duration);
-  const evalNs = asNonNegativeFiniteNumber(response.eval_duration);
-  const processingMs =
-    promptNs !== undefined && evalNs !== undefined
-      ? asNonNegativeFiniteNumber((promptNs + evalNs) / 1e6)
-      : undefined;
-  if (response.done && processingMs !== undefined) {
-    message.diagnostics = [
-      ...(message.diagnostics ?? []),
-      { type: "provider_timing", timestamp: Date.now(), details: { processingMs } },
-    ];
-  }
+  applyOllamaTerminalTiming(message, response, reportedOutputTokens, options.localGeneration);
   return message;
 }
 
@@ -398,10 +393,38 @@ type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   seed?: number;
 };
 
+function refusedConfiguredSocket(error: unknown, url: string): boolean {
+  const endpoint = URL.parse(url);
+  if (!endpoint || !isLoopbackHost(endpoint.hostname)) {
+    return false;
+  }
+  // Even the same loopback address and port can belong to a configured proxy.
+  if (process.env["OPENCLAW_PROXY_ACTIVE"] === "1" && shouldUseEnvHttpProxyForUrl(url)) {
+    return false;
+  }
+  const host = endpoint.hostname.replace(/^\[|\]$/gu, "");
+  const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
+  const cause = error instanceof TypeError ? error.cause : error;
+  const sockets = cause instanceof AggregateError ? cause.errors : [cause];
+  return (
+    sockets.length > 0 &&
+    sockets.every(
+      (socket: unknown) =>
+        isRecord(socket) &&
+        socket.code === "ECONNREFUSED" &&
+        socket.syscall === "connect" &&
+        socket.port === port &&
+        typeof socket.address === "string" &&
+        (isIP(host) ? socket.address === host : isLoopbackHost(socket.address)),
+    )
+  );
+}
+
 function createRawOllamaStreamFn(
   providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
+  allowCloudProviderHint = true,
 ): StreamFn {
   const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
@@ -459,7 +482,12 @@ function createRawOllamaStreamFn(
                 baseUrl,
                 modelId: model.id,
               }) ?? model.params?.format);
-        const think = resolveOllamaThink(model, baseUrl, options?.reasoning);
+        const think = resolveOllamaThink(
+          model,
+          baseUrl,
+          options?.reasoning,
+          allowCloudProviderHint ? model.provider : undefined,
+        );
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.
@@ -489,9 +517,13 @@ function createRawOllamaStreamFn(
               endpoint?.headers,
             ),
           ) ?? {};
+        const endpointHasAuthorization =
+          endpoint?.headers &&
+          Object.keys(endpoint.headers).some((name) => name.toLowerCase() === "authorization");
         if (
           providerOwnsEndpoint &&
           options?.apiKey &&
+          !endpointHasAuthorization &&
           (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
         ) {
           headers.Authorization = `Bearer ${options.apiKey}`;
@@ -519,13 +551,23 @@ function createRawOllamaStreamFn(
           )
           .finally(acquisitionDeadline?.cleanup);
         wait.start();
+        let receivedHeaders = false;
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
           request: {
             url: chatUrl,
             init: { method: "POST", headers },
+            capture: {
+              sensitiveRequestHeaderNames: Object.keys(headers).filter(
+                (name) =>
+                  name.toLowerCase() !== "content-type" || headers[name] !== "application/json",
+              ),
+            },
             policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
+            onResponse: () => {
+              receivedHeaders = true;
+            },
             auditContext: "ollama-stream.chat",
           },
           body: serializedBody,
@@ -535,6 +577,20 @@ function createRawOllamaStreamFn(
             notifyProviderHttpResponse({ options, response: received, model }),
         }).catch((error: unknown) => {
           localServiceLease?.release();
+          if (
+            !receivedHeaders &&
+            !options?.signal?.aborted &&
+            !localServiceLease &&
+            localModel &&
+            !model.remote &&
+            model.provider === OLLAMA_PROVIDER_ID &&
+            refusedConfiguredSocket(error, chatUrl)
+          ) {
+            throw Object.assign(new Error("connect ECONNREFUSED", { cause: error }), {
+              type: "local_daemon_connection_refused",
+              code: "ECONNREFUSED",
+            });
+          }
           throw error;
         });
 
@@ -677,7 +733,7 @@ function createRawOllamaStreamFn(
               : accumulatedRawContent;
           };
 
-          for await (const chunk of parseNdjsonStream(reader)) {
+          for await (const chunk of parseNdjsonStream(reader, headers)) {
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
             notifyLlmRequestActivity(options?.signal);
@@ -775,6 +831,7 @@ function createRawOllamaStreamFn(
           const assistantMessage = buildAssistantMessage(finalResponse, modelInfo, usageFallback, {
             ...toolCallNameOptions,
             sanitizeVisibleContent: false,
+            localGeneration: localModel && !model.remote && isLocalOllamaBaseUrl(baseUrl),
           });
           closeThinkingBlock();
           closeTextBlock();
@@ -878,6 +935,7 @@ export function createConfiguredOllamaStreamFn(params: {
   model: Pick<Partial<ProviderRuntimeModel>, "baseUrl" | "headers">;
   localService?: OllamaLocalService;
   providerBaseUrl?: string;
+  allowCloudProviderHint?: boolean;
 }): StreamFn {
   const modelBaseUrl = readStringValue(params.model.baseUrl)?.trim();
   const baseUrl = resolveOllamaBaseUrlForRun({
@@ -890,8 +948,8 @@ export function createConfiguredOllamaStreamFn(params: {
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,
+        params.allowCloudProviderHint,
       ),
     ),
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

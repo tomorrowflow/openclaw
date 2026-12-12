@@ -149,8 +149,9 @@ suite.define(() => {
       await references.getByRole("option").filter({ hasText: "Alice" }).waitFor();
       await editor.press("Enter");
       await expect.poll(() => composer.inputValue()).toBe(`Use $${alice.entry.name} `);
-      // Skill references do not require the rich editor used for person mentions.
-      await editor.and(page.locator(":focus")).waitFor({ state: "visible" });
+      // The canonical draft updates before focus transfers from the textarea to CodeMirror.
+      const richEditor = editor.and(page.locator("[data-composer-editor]:focus"));
+      await richEditor.waitFor({ state: "visible" });
       await page.keyboard.press("ControlOrMeta+A");
       await page.keyboard.press("Backspace");
       await expect.poll(() => composer.inputValue()).toBe("");
@@ -231,7 +232,9 @@ suite.define(() => {
       const details = panel.locator("details");
       const summary = details.locator("summary");
       await summary.scrollIntoViewIfNeeded();
-      const chevron = await summary.locator("svg").boundingBox();
+      const chevronIcon = summary.locator("svg");
+      await waitForControlUiProofSurface(chevronIcon, []);
+      const chevron = await chevronIcon.boundingBox();
       expect(chevron?.width).toBe(15);
       expect(chevron?.height).toBe(15);
       expect((await summary.boundingBox())?.height).toBe(48);

@@ -19,7 +19,7 @@ import {
   shouldClearFailedCliSessionBinding,
   shouldClearInterruptedCliSessionBinding,
 } from "../cli-session.js";
-import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
@@ -168,6 +168,7 @@ async function settleCliAuthProfile(params: {
         agentDir: params.agentDir,
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
+        message: formatErrorMessage(error),
         retryAfterMs: resolveCliRetryAfterMs(error),
       });
     }
@@ -506,7 +507,7 @@ export function buildCliRunResult(params: {
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
   /** Turn facts settled before the result: context size and the transcript-priced cost. */
-  preparedContextAgentMeta: { contextTokens?: number; costUsd?: number };
+  preparedContextAgentMeta: Pick<EmbeddedAgentMeta, "contextTokens" | "costUsd" | "cliUsageWrite">;
 }): EmbeddedAgentRunResult {
   const {
     assistantTranscriptOwned,
@@ -724,6 +725,9 @@ export function buildCliRunResult(params: {
     ...projectCliMessagingDeliveryEvidence(output),
     ...(output.acceptedSessionSpawns?.length
       ? { acceptedSessionSpawns: output.acceptedSessionSpawns }
+      : {}),
+    ...(output.latestMcpConnectAction
+      ? { latestMcpConnectAction: output.latestMcpConnectAction }
       : {}),
   };
 }

@@ -761,7 +761,7 @@ configured backup schedules with their next run, and the configured storage
 locations. Local archives and SQLite snapshots without a named target use one
 status group per kind, displaying the newest attempt's archive path.
 Listing configuration does not check storage. The Control UI's
-Backups section on the Systems landing and Gateway host views uses this status and provides a **Check** action per location
+**Backups** section in **Settings → Agent Defaults → Session** uses this status and provides a **Check** action per location
 through `storage.locations.probe`.
 Doctor uses the same retained history, so per-target health survives more than
 200 newer outcomes from other jobs.
@@ -918,6 +918,14 @@ existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL
 capture instead of an anchor-only copy. Other filenames under the state directory
 or an agent directory alone do not establish database ownership.
 
+When activated, Codex declares its durable databases in each configured agent's
+`codex-home`: state, goals, both memory stores, the user-message queue, thread
+history, the agent message board, and the Guardian message board. These receive
+consistent snapshots even when Codex checkpoints its WAL during capture. This
+does not extend to a custom Codex `sqlite_home` or databases retained under a
+disabled plugin. Diagnostic log exclusions for local-companion checkpoints are
+unchanged.
+
 Managed SQLite databases are captured with SQLite's online backup API and compacted
 offline with `VACUUM`. Committed write-ahead log (WAL) changes are included,
 deleted-page remnants are removed, and sidecars are omitted. Shared and agent
@@ -992,7 +1000,9 @@ Local edits inside a managed `dev/` checkout are developer source, not OpenClaw 
 
 For SQLite state, discovery reads an online snapshot so concurrent writers do not make a valid config appear invalid. PostgreSQL state uses the configured engine through a discovery worker. If the state cannot be read, resolve the reported error and retry backup.
 
-Local `--only-config` still works when the config is malformed or state discovery fails. It saves the active JSON config file alone, without parsing it or including its dependencies. Uploading it with `--to` additionally requires readable storage configuration.
+Local `--only-config` skips state discovery and saves only the active config file, not its `$include` dependencies. It can preserve a parseable file with an unknown setting, but it does not bypass CLI startup. Malformed JSON5 blocks both archive creation and `--dry-run`.
+
+Before editing, copy the file that failed to parse to a private location outside the state directory. If the error names an `$include` file, copy that file, not the main config shown after `Invalid config at`. Fix the reported error, run `openclaw config validate`, and retry the backup. Uploading with `--to` additionally requires readable storage configuration.
 
 ## Size and performance
 

@@ -5,6 +5,7 @@ import {
 } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { extractErrorCode } from "../infra/errors.js";
+import { readPublicSupportCauses } from "../logging/diagnostic-support-causes.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createCommandError } from "../process/command-error.js";
 import type { BufferedCommandResult } from "../process/exec.js";
@@ -12,6 +13,7 @@ import {
   NodeWorkerWorkspaceTransferError,
   NODE_WORKSPACE_PUBLICATION_CONFLICT_CODE,
 } from "../worker/node-workspace-transfer-protocol.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "./worker-environments/workspace-inventory-limits.js";
 
 type PublicationFailure = Pick<
@@ -174,6 +176,15 @@ export function gitHubPublicationPushFailure(
     nextAction =
       "The remote hook rejected the push. Check the repository’s push requirements before publishing again.";
   } else if (
+    rejection === "reference already exists" ||
+    rejection === "failed to update ref" ||
+    rejection === "failed to update refs"
+  ) {
+    const lock = /^remote: error: [^\r\n]*\bcannot lock ref /mu.test(stderr)
+      ? " (cannot lock ref)"
+      : "";
+    nextAction = `Git rejected the branch update: ${rejection}${lock}. Start a new publication; if it still fails, ask the repository administrator to check for a branch lock.`;
+  } else if (
     rejection === "non-fast-forward" ||
     rejection === "fetch first" ||
     rejection === "stale info"
@@ -202,8 +213,14 @@ export function gitHubPublicationPushFailure(
     nextAction =
       "Git reported an access failure. Verify the connected publishing account and its write access, or publish to a writable fork.";
   } else {
-    nextAction =
-      "Git could not push the branch. Check the target branch and repository access before publishing again.";
+    // Git can print private URLs or credentials alongside a useful transport error.
+    // Extract only closed causes from Git's diagnostics, not remote hook output.
+    const diagnostics = stderr.match(/^(?:fatal|error): [^\r\n]+/gmu) ?? [];
+    const causes = [...new Set(readPublicSupportCauses(diagnostics.join("\n")))].slice(0, 4);
+    const exit = pushed.code === null ? "" : ` (exit code ${pushed.code})`;
+    nextAction = causes.length
+      ? `Git push failed${exit}: ${causes.join("; ")}. Resolve the reported problem, then publish again.`
+      : `Git push failed${exit} without a recognized reason. If it persists, ask the repository administrator to inspect the failed push.`;
   }
   return new GitHubPublicationKnownFailure(
     `Nothing was pushed to ${pushRepository} as @${login}.`,
@@ -226,10 +243,10 @@ export class GitHubPublicationSessionChangedError extends GitHubPublicationKnown
 
 export class GitHubPublicationRequesterUnavailableError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("The original GitHub publication requester is no longer authorized.", {
+    super("This requester is not authorized to publish from this conversation.", {
       code: "identity_changed",
       nextAction:
-        "Review any recorded or unconfirmed GitHub effects, then request publication again from an authorized session. Saved work and existing pull requests are retained.",
+        "Publish from a conversation you started and can write to, or ask a Gateway admin to do it. Review any recorded or unconfirmed GitHub effects first; saved work and existing pull requests are retained.",
     });
   }
 }
@@ -246,10 +263,10 @@ export class GitHubPublicationCreditChangedError extends GitHubPublicationKnownF
 
 export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnownFailure {
   constructor() {
-    super("Publishing GitHub workflow changes requires full operator write permission.", {
+    super(operatorRefusalText("role-denies", "publish these GitHub workflow changes"), {
       code: "github_rejected",
       nextAction:
-        "OpenClaw requires the requester's full operator write authority for these workflow changes; this is not a GitHub token scope failure. Your saved changes are intact. Ask a maintainer with full write access to publish, or remove only unintended workflow edits after reviewing the accepted diff.",
+        "This is not a GitHub token scope failure, and your saved changes are intact. You can also remove only unintended workflow edits after reviewing the accepted diff.",
     });
   }
 }
@@ -315,6 +332,13 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
   if (message && asOptionalRecord(error)?.code === WORKSPACE_RESULT_LIMIT_ERROR_CODE) {
     return { code: "workspace_changed", nextAction: message };
   }
+  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
+    const reason = /[.!?]$/u.test(message) ? message : `${message}.`;
+    return {
+      code: "workspace_changed",
+      nextAction: `${reason} Remove it from the session worktree, then retry.`,
+    };
+  }
   if (message.includes("publication workspace base")) {
     return {
       code: "unavailable",
@@ -339,13 +363,6 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
     return {
       code: "session_changed",
       nextAction: "Open the current session worktree and request publication again.",
-    };
-  }
-  if (message.includes("transport configuration") || message.includes("replacement metadata")) {
-    return {
-      code: "workspace_changed",
-      nextAction:
-        "Remove the unsupported Git transport or replacement configuration from the session worktree, then retry.",
     };
   }
   if (message.includes("workspace") || message.includes("branch changed")) {

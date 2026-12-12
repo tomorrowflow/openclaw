@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { sleepWithAbort } from "../../../infra/backoff.js";
-import { buildChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
+import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import {
   handleAssistantFailureAfterRecovery,
@@ -41,7 +41,7 @@ it.each<[string, TransportDropScenario]>([
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-it("continues settled tool results once without a transport retry or profile rotation", async () => {
+it("continues settled tool results once per model step without a transport retry or profile rotation", async () => {
   const fixture = await recoverAfterTransportDrop({ ...runaway, replaySafe: false });
   expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
@@ -51,6 +51,11 @@ it("continues settled tool results once without a transport retry or profile rot
   });
   expect(await fixture.recover()).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+  fixture.contextRecoveryState
+    .beginAttempt(undefined)
+    .onContextAccountingEvent({ kind: "model", contextTokens: undefined, successful: true });
+  expect(await fixture.recover()).toMatchObject({ action: "retry" });
+  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledTimes(2);
   expect(sleepWithAbort).not.toHaveBeenCalled();
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
   expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
@@ -85,14 +90,14 @@ it.each([
   });
   expect(outcome).toMatchObject({ status: "error" });
   // What the parent model reads about its child.
-  const findings = buildChildCompletionFindings([
+  const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",
       task: "Fix the failing test",
       createdAt: 1,
       execution: { endedAt: 2, outcome: { status: "error", error: outcome.error } },
     },
-  ]);
+  ])?.text;
   expect(findings).toContain("status: error: ⚠️ The model returned only blank output");
   expect(findings).toContain("ask it to continue, or choose another model.");
 });

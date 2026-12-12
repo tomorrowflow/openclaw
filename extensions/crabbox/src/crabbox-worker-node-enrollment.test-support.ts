@@ -1,8 +1,10 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import fs from "node:fs";
+import type { IncomingMessage } from "node:http";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
+import { gzipSync } from "node:zlib";
 import {
   fixtureReceiptClientSource,
   type FixtureReceiptChannel,
@@ -14,172 +16,15 @@ import {
   readCrabboxRuntimeInstallation,
   type CrabboxRuntimeInstallationIdentity,
 } from "../cli-runtime-api.js";
-import {
-  createCrabboxNodeEnrollmentSetup,
-  createCrabboxNodeRuntimeSetup,
-  type CrabboxWorkerNodeEnrollment,
-  type CrabboxWorkerNodeRuntimePreparation,
+import type {
+  CrabboxWorkerNodeEnrollment,
+  CrabboxWorkerNodeRuntimePreparation,
 } from "./crabbox-worker-node-enrollment.js";
 import { createCrabboxNodeResumeScript } from "./crabbox-worker-node-process.js";
-import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 
-export const ENROLLMENT_FIXTURE_LEASE_ID = "cbx_bootstrap_test";
-export const setupCode = "synthetic-enrollment-credential";
-export const loginEnvironment = {
-  DISPLAY: ":0",
-  DBUS_SESSION_BUS_ADDRESS: "wrong-login-session",
-  XDG_RUNTIME_DIR: "/run/wrong",
-};
-
-type DesktopFixture = { enabled: boolean } & Partial<
+export type DesktopFixture = { enabled: boolean } & Partial<
   Record<"setup" | "display" | "dbus" | "runtimeDir", string>
 >;
-
-export async function enroll(
-  home: string,
-  nodeBootstrap: CrabboxWorkerNodeEnrollment["nodeBootstrap"],
-  desktop?: DesktopFixture,
-  runtimeOnly = false,
-  workerBundle?: CrabboxWorkerNodeEnrollment["nodeBootstrap"] & { packageRelativePath: string },
-  options?: {
-    credentials?: string;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    trustBin?: string;
-    target?: CrabboxOperatingSystem;
-  },
-) {
-  const bin = path.join(home, "bin");
-  const proc = path.join(home, "proc");
-  fs.mkdirSync(bin, { recursive: true });
-  // Never update the test host\'s certificate store from a generated guest command.
-  fs.writeFileSync(path.join(bin, "update-ca-certificates"), "#!/bin/sh\nexit 0\n", {
-    mode: 0o700,
-  });
-  fs.writeFileSync(
-    path.join(bin, "sudo"),
-    '#!/bin/sh\nset -eu\ntest "$1" = -n && test "$2" = --\nshift 2\nexec "$@"\n',
-    { mode: 0o700 },
-  );
-  if (desktop) {
-    fs.mkdirSync(bin, { recursive: true });
-    fs.mkdirSync(path.join(proc, "123"), { recursive: true });
-    fs.writeFileSync(path.join(home, "desktop.env"), "CRABBOX_DESKTOP_ENV=xfce\nDISPLAY=:99\n");
-    fs.writeFileSync(
-      path.join(proc, "123", "environ"),
-      [
-        `DISPLAY=${desktop.display ?? ":99"}`,
-        `DBUS_SESSION_BUS_ADDRESS=${desktop.dbus ?? "unix:path=/run/fixture/bus"}`,
-        `XDG_RUNTIME_DIR=${desktop.runtimeDir ?? "/run/fixture"}`,
-        "UNRELATED_DESKTOP_VALUE=do-not-export",
-        "",
-      ].join("\0"),
-    );
-    fs.writeFileSync(
-      path.join(bin, "pgrep"),
-      `#!/bin/sh
-set -eu
-[ "$*" = "-u $(id -u) -x xfce4-session" ]
-[ -z "\${CRABBOX_WORKER_BOOTSTRAP_TOKEN-}" ]
-[ -z "\${CRABBOX_WORKER_SETUP_CODE-}" ]
-echo 123
-`,
-      { mode: 0o700 },
-    );
-  }
-  const setup = runtimeOnly
-    ? createCrabboxNodeRuntimeSetup({
-        leaseId: ENROLLMENT_FIXTURE_LEASE_ID,
-        nodeBootstrap,
-        workerBundle: workerBundle!,
-        target: options?.target,
-      })
-    : createCrabboxNodeEnrollmentSetup({
-        leaseId: ENROLLMENT_FIXTURE_LEASE_ID,
-        target: options?.target,
-        desktop: desktop?.enabled,
-        desktopSetup: desktop?.setup,
-        enrollment: {
-          mode: "connect",
-          setupCode,
-          setupId: "bootstrap-test",
-          openclawVersion: "2026.8.1",
-          nodeBootstrap,
-          displayName: "Bootstrap test",
-          waitForDeviceId: async () => "device-test",
-        },
-      });
-  expect(setup.command).not.toContain(nodeBootstrap.token);
-  expect(setup.command).not.toContain(setupCode);
-  const hooks = path.join(home, "bootstrap-test-hooks.cjs");
-  // Observe real npm launches even when Linux prepends Node's directory to PATH.
-  fs.writeFileSync(
-    hooks,
-    `require("node:timers/promises").setTimeout = async () => {};
-const childProcess = require("node:child_process");
-const spawnSync = childProcess.spawnSync;
-// The desktop OS fixture must precede even a system-wide Node directory (such as /usr/bin).
-childProcess.spawnSync = (command, args, options) => {
-  if (${JSON.stringify(Boolean(desktop))} && command === "bash" && args[0] === "-c") {
-    options = { ...options, env: { ...options.env, PATH: ${JSON.stringify(bin)} + require("node:path").delimiter + options.env.PATH } };
-  }
-  return spawnSync(command, args, options);
-};
-const spawn = childProcess.spawn;
-childProcess.spawn = (command, args, options) => {
-  if (command === "npm") require("node:fs").appendFileSync(${JSON.stringify(path.join(home, "npm-calls"))}, args[0] + "\\n");
-  return spawn(command, args, options);
-};
-`,
-  );
-  const child = spawn("/bin/sh", [], {
-    env: {
-      HOME: home,
-      NODE_OPTIONS: `--require ${JSON.stringify(hooks)}`,
-      PATH: `${options?.trustBin ?? bin}:${process.env.PATH}`,
-      ...(desktop ? loginEnvironment : {}),
-      ...setup.forwardedEnv,
-      ...(options?.credentials ? { CRABBOX_WORKER_BOOTSTRAP_TOKEN: options.credentials } : {}),
-      // Exercise the installer overriding an inherited package-manager default.
-      NPM_CONFIG_IGNORE_SCRIPTS: "true",
-    },
-    detached: true,
-    stdio: "pipe",
-  });
-  const timeout = options?.timeoutMs
-    ? setTimeout(() => {
-        if (child.pid) {
-          process.kill(-child.pid, "SIGKILL");
-        }
-      }, options.timeoutMs)
-    : undefined;
-  const output: Buffer[] = [];
-  child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
-  child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
-  // Replace only OS fixture roots; the generated bootstrap and credential flow execute unchanged.
-  child.stdin.end(
-    setup.command
-      .replaceAll(
-        "/usr/sbin/update-ca-certificates",
-        path.join(options?.trustBin ?? bin, "update-ca-certificates"),
-      )
-      .replaceAll("/var/lib/crabbox/desktop.env", path.join(home, "desktop.env"))
-      .replaceAll("/proc/$process_pid/environ", `${proc}/$process_pid/environ`),
-  );
-  const closed = once(child, "close");
-  try {
-    const [code] = await (options?.signal ? withinTest(closed, options.signal) : closed);
-    return { code, output: Buffer.concat(output).toString("utf8") };
-  } finally {
-    clearTimeout(timeout);
-    const active = child.exitCode === null && child.signalCode === null;
-    if (options?.signal?.aborted && child.pid && active) {
-      // The enrollment shell owns desktop setup; stop its group before releasing the FIFO.
-      process.kill(-child.pid, "SIGKILL");
-    }
-    await closed;
-  }
-}
 
 export const createWorkerArchiveFixture =
   (): CrabboxWorkerNodeRuntimePreparation["workerBundle"] => ({
@@ -229,11 +74,13 @@ export async function createNodePackageFixture(
   receipts: FixtureReceiptChannel,
   postinstall = "",
   install: "bundle" | "npm" = "npm",
+  extraFiles: Record<string, Buffer> = {},
 ): Promise<Buffer> {
   const root = makeTempDir("crabbox-bootstrap-package-");
   const packageRoot = path.join(root, "package");
   fs.mkdirSync(packageRoot);
   const files = {
+    ...extraFiles,
     "package.json": JSON.stringify({
       name: "openclaw",
       version: "2026.8.1",
@@ -311,41 +158,106 @@ if (args[0] === "--version") {
       }),
     );
     fs.writeFileSync(path.join(dependency, "index.js"), 'export const version = "2026.8.1";');
-    fs.writeFileSync(
-      path.join(packageRoot, "node-runtime.json"),
-      JSON.stringify({
-        buildId: "fixture-runtime-build",
-        openclawVersion: "2026.8.1",
-        install,
-        platforms: [{ platform: process.platform, arch: process.arch, prefix: "" }],
-      }),
-    );
-    const inventory: Array<{ path: string; size: number; mode: number; sha256: string }> = [];
-    const visit = (directory: string) => {
-      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        const file = path.join(directory, entry.name);
-        if (entry.isDirectory()) {
-          visit(file);
-        } else {
-          const contents = fs.readFileSync(file);
-          inventory.push({
-            path: "package/" + path.relative(packageRoot, file).split(path.sep).join("/"),
-            size: contents.length,
-            mode: fs.statSync(file).mode & 0o777,
-            sha256: createHash("sha256").update(contents).digest("hex"),
-          });
-        }
-      }
-    };
-    visit(packageRoot);
-    fs.writeFileSync(
-      path.join(packageRoot, "node-runtime.manifest.json"),
-      JSON.stringify(inventory),
-    );
   }
+  fs.writeFileSync(
+    path.join(packageRoot, "node-runtime.json"),
+    JSON.stringify({
+      buildId: "fixture-runtime-build",
+      openclawVersion: "2026.8.1",
+      install,
+      platforms:
+        install === "bundle"
+          ? [{ platform: process.platform, arch: process.arch, prefix: "" }]
+          : [],
+    }),
+  );
+  const inventory: Array<{ path: string; size: number; mode: number; sha256: string }> = [];
+  const visit = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(file);
+      } else {
+        const contents = fs.readFileSync(file);
+        inventory.push({
+          path: "package/" + path.relative(packageRoot, file).split(path.sep).join("/"),
+          size: contents.length,
+          mode: fs.statSync(file).mode & 0o777,
+          sha256: createHash("sha256").update(contents).digest("hex"),
+        });
+      }
+    }
+  };
+  visit(packageRoot);
+  fs.writeFileSync(path.join(packageRoot, "node-runtime.manifest.json"), JSON.stringify(inventory));
   const archive = path.join(root, "package.tgz");
-  await tar.create({ cwd: root, file: archive, gzip: true }, ["package"]);
+  // Match the production producer's regular-file-only archives.
+  const archiveFiles: string[] = [];
+  const collect = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        collect(file);
+      } else {
+        archiveFiles.push(path.relative(root, file).split(path.sep).join("/"));
+      }
+    }
+  };
+  collect(packageRoot);
+  await tar.create({ cwd: root, file: archive, gzip: true, noDirRecurse: true }, archiveFiles);
   return fs.readFileSync(archive);
+}
+
+/** Fixed external HTTP contract for guest-script tests; server-owner tests use its real route. */
+export async function runtimeDeltaFixtureResponse(
+  archive: Buffer,
+  request: IncomingMessage,
+  onSelection: (paths: string[]) => void,
+  corrupt = false,
+) {
+  const files: Array<{ path: string; size: number; mode: number; sha256: string; data: Buffer }> =
+    [];
+  await tar.list({
+    input: archive,
+    async onEntry(entry) {
+      if (entry.type !== "File" || entry.mode === undefined) {
+        throw new Error("Invalid fixture entry");
+      }
+      const data = await buffer(entry.body);
+      files.push({
+        path: entry.path,
+        size: data.length,
+        mode: entry.mode,
+        sha256: createHash("sha256").update(data).digest("hex"),
+        data,
+      });
+    },
+  });
+  if (request.headers["x-openclaw-artifact"] === "manifest") {
+    return gzipSync(JSON.stringify(files.map(({ data: _data, ...entry }) => entry)));
+  }
+  const selection = Buffer.from(
+    JSON.parse((await buffer(request)).toString("utf8")) as string,
+    "base64",
+  );
+  onSelection(
+    files
+      .filter((_entry, index) => selection[index >> 3]! & (1 << (index & 7)))
+      .map((entry) => entry.path),
+  );
+  const pack = new tar.Pack({ gzip: true, noMtime: true, portable: true });
+  const result = buffer(pack);
+  files.forEach((entry, index) => {
+    if (selection[index >> 3]! & (1 << (index & 7))) {
+      const data = Buffer.from(entry.data);
+      if (corrupt && data.length) {
+        data[0]! ^= 1;
+      }
+      pack.add(new tar.WriteEntry({ ...entry, type: "File" }, data));
+    }
+  });
+  pack.end();
+  return result;
 }
 
 export async function expectSetupPhases(

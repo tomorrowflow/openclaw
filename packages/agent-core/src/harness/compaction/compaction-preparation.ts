@@ -33,7 +33,6 @@ import {
   MAX_LATEST_USER_REQUEST_CHARS,
   parseCompactionDetails,
 } from "./compaction-details.js";
-import { stripSummaryFloor } from "./compaction-floor.js";
 import type {
   CompactionPreparation,
   CompactionSettings,
@@ -182,44 +181,7 @@ type PreparationEntry = Pick<SessionContextEntryFact, "id" | "type" | "firstKept
   fromHook?: boolean;
 };
 export type PreparationConstraints = Parameters<typeof findCutPointFromFacts>[4];
-type MeasuredCompactionPrefix = { usageTokens: number; estimatedTokens: number };
-
-function measureCompactionPrefix<M>(
-  messages: M[],
-  usage: ContextUsageEstimate,
-  estimate: (message: M) => number,
-): MeasuredCompactionPrefix | undefined {
-  if (usage.lastUsageIndex === null) {
-    return undefined;
-  }
-  let estimatedTokens = 0;
-  for (const [index, message] of messages.entries()) {
-    if (index > usage.lastUsageIndex) {
-      break;
-    }
-    estimatedTokens += estimate(message);
-  }
-  return { usageTokens: usage.usageTokens, estimatedTokens };
-}
-
-/** @internal Compare the provider measurement to the same prefix, excluding the unmeasured tail. */
-export function estimateMeasuredCompactionPrefix(messages: AgentMessage[]) {
-  return measureCompactionPrefix(messages, estimateContextTokens(messages), estimateTokens);
-}
-
-/** @internal A measurement can tighten the local budget, never expand it. */
-export function resolveColdCompactionInputScale(
-  measured: MeasuredCompactionPrefix | undefined,
-  fixedTokens: number,
-): number {
-  const estimated = fixedTokens + (measured?.estimatedTokens ?? 0);
-  return measured && estimated > 0 && Number.isFinite(measured.usageTokens)
-    ? Math.max(1, measured.usageTokens / estimated)
-    : 1;
-}
-
 type Preparation<M> = Omit<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages"> & {
-  measuredPrefix?: MeasuredCompactionPrefix;
   /** Position in the supplied path, including any reset prefix; not the source locator. */
   firstKeptEntryIndex: number;
   messagesToSummarize: M[];
@@ -241,7 +203,6 @@ type PreparationSource<T, M> = {
   ) => ReturnType<typeof findCutPoint>;
   files: (messages: M[], fileOps: FileOperations) => void;
   observe?: (entry: T, message: M) => void;
-  observeMeasuredPrefix?: boolean;
 };
 
 /** Public arrays retain message aliases, observation timing and opaque estimator call order. */
@@ -259,7 +220,7 @@ export function prepareCompactionEntries(
     previous: (entry) =>
       entry.type === "compaction"
         ? {
-            summary: stripSummaryFloor(entry.summary),
+            summary: entry.summary,
             details: parseCompactionDetails(entry.details),
           }
         : {},
@@ -274,11 +235,7 @@ export function prepareCompactionEntries(
   if (!result.ok || !result.value) {
     return result;
   }
-  const {
-    firstKeptEntryIndex: _index,
-    measuredPrefix: _measuredPrefix,
-    ...preparation
-  } = result.value;
+  const { firstKeptEntryIndex: _index, ...preparation } = result.value;
   return ok(preparation);
 }
 
@@ -334,7 +291,7 @@ export function collectCompactionPreparationEntryFact(
     ...(entry.type === "compaction"
       ? {
           fromHook: entry.fromHook,
-          previousSummary: stripSummaryFloor(entry.summary),
+          previousSummary: entry.summary,
           previousSummaryDetails: parseCompactionDetails(entry.details),
         }
       : {}),
@@ -371,7 +328,6 @@ export function prepareCompactionEntryFacts<T extends CompactionPreparationEntry
     latestRequest: (messages) =>
       messages.findLast((message) => message.latestUserRequest)?.latestUserRequest,
     usage: (message) => message.usage,
-    observeMeasuredPrefix: true,
     estimate: (message) => message.tokens,
     cut: (path, start, end, keepTokens) =>
       findCutPointFromFacts(
@@ -421,7 +377,7 @@ function prepareCompactionSource<
     lastEntry.type === "reset" ||
     (lastEntry.type === "compaction" && lastEntry.fromHook)
   ) {
-    // Safeguard-owned compactions are anti-loop boundaries for the current turn.
+    // Hook-owned compactions are anti-loop boundaries for the current turn.
     return ok(undefined);
   }
 
@@ -611,9 +567,6 @@ function prepareCompactionSource<
     ...(requestSelection ? { requestSelection } : {}),
     ...(selectedRequest ? { latestUnresolvedUserRequest: selectedRequest } : {}),
     tokensBefore,
-    ...(source.observeMeasuredPrefix
-      ? { measuredPrefix: measureCompactionPrefix(contextMessages, contextUsage, source.estimate) }
-      : {}),
     previousSummary,
     previousSummaryDetails,
     fileOps,

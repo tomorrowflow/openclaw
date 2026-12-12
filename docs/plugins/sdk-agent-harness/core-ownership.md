@@ -192,7 +192,7 @@ permission to remove a required sandbox or other configured restrictions.
 
 Set `conversationToolPolicySupport: "exact"` only when `runAttempt` enforces every
 explicit OpenClaw tool-policy layer across native and built-in tools, OpenClaw
-tools, requester and configured MCP servers, apps, delegation, and resumed
+tools, requester, configured and plugin bundle MCP servers, apps, delegation, and resumed
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 
@@ -477,6 +477,15 @@ Two secret-free provider-owned facts describe the selected route:
   override must be reproduced. `"present"` means authored headers, auth
   transport, proxy, TLS, local-service, private-network behavior, or request
   parameters exist. The fact does not expose those values.
+
+Harnesses with declarative transport rules can publish `routeSupport` during
+registration. Include executable or connection availability for the current
+activation. Read-only projections can then match routes without entering the
+plugin. Recompute these facts when the plugin owner activates a replacement.
+`resolveAgentHarnessRouteRejection` from
+`openclaw/plugin-sdk/agent-harness-registration` applies the same route rules
+inside `supports(ctx)`. Execution still calls that scoped callback to check
+prepared authentication and other execution requirements.
 
 Return `{ supported: false, reason }` when the harness cannot reproduce the
 prepared transport. Do not infer support by reading raw config after selection.

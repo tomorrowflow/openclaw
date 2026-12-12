@@ -10,7 +10,7 @@ import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recover
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 
 describe("resolveSettledTurnFinalizationRequest with a content-less post-tool stop", () => {
   // Observed on a heartbeat poll: the model settles its tool batch, then ends

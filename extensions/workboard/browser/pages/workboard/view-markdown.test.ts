@@ -40,7 +40,7 @@ function renderColumn(
     connected: true,
     canWrite: true,
     agentsList: null,
-    sessions: [],
+    sessions: new Map(),
     onOpenSession: vi.fn(),
   };
   // Card faces read their action menu from the board-owned menu provider.
@@ -49,8 +49,15 @@ function renderColumn(
       createComponent(WorkboardCardMenus, {
         workboard,
         cards,
+        archiveFocusTarget: () => undefined,
         children: (panel) => [
-          createComponent(WorkboardColumn, { workboard, status, cards, options: { surface } }),
+          createComponent(WorkboardColumn, {
+            workboard,
+            status,
+            cards,
+            unfilteredCards: cards,
+            options: { surface },
+          }),
           panel,
         ],
       }),

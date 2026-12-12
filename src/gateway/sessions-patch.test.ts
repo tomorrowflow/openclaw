@@ -1,7 +1,7 @@
 // Session patch tests cover model/provider edits, subagent patching, provider
 // aliases, model catalog validation, and rejected invalid patch payloads.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import * as authStore from "../agents/auth-profiles/store-runtime.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import * as modelSelection from "../agents/model-selection.js";
@@ -1114,6 +1114,33 @@ describe("gateway sessions patch", () => {
     expect(entry.thinkingLevel).toBe("xhigh");
   });
 
+  test.each(["codex", "openclaw"] as const)(
+    "saves Persistent only on an eligible %s route",
+    async (id) => {
+      const ref = "openai/gpt-6.3-astra";
+      const cfg = modelConfig(ref, { models: { [ref]: { agentRuntime: { id } } } });
+      const row = catalogEntry(ref, {
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        reasoning: true,
+        compat:
+          id === "codex"
+            ? { supportedReasoningEfforts: ["medium", "persistent"] }
+            : { thinkingLevels: ["medium", "persistent"] },
+      });
+      const patch = { cfg, thinkingLevel: "PERSISTENT" };
+      const entry = await patchOk({ ...patch, loadGatewayModelCatalog: async () => [row] });
+      expect(entry.thinkingLevel).toBe("persistent");
+      const rejected = await runPatch({
+        ...patch,
+        loadGatewayModelCatalog: async () => [
+          { ...row, compat: { supportedReasoningEfforts: ["medium"] } },
+        ],
+      });
+      expectPatchError(rejected, 'thinkingLevel "persistent" is not supported');
+    },
+  );
+
   test.each(["configured", "session"] as const)(
     "validates Ultra with the %s runtime override",
     async (source) => {
@@ -1447,5 +1474,3 @@ describe("gateway sessions patch", () => {
     expect(entry.authProfileOverride).toBe("work");
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
