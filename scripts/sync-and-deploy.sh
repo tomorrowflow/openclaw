@@ -191,16 +191,18 @@ step() { echo ""; echo "── $1 ───────────────�
 
 # Prints the node tickets a build or restart would hurt, one per line: running,
 # or verifying in review (the board counts both against the node's slot).
-# Read the derived `stage`: the operator card list leaves a rung-a round's
-# verification record out until the round is decided (2026-12-13 deploy cut
-# off GLB-1.70 and GLB-1.75 verifier runs it could not see).
+# Read `sessions[].state`: the operator card list leaves a rung-a round's
+# verification record out until the round is decided, and `stage` reads
+# `review_incomplete` for a re-verify past the readiness deadline (the
+# 2026-12-13 deploy cut off GLB-1.70 and GLB-1.75 verifier runs it could not see).
 # Empty when there are none; fails when the board cannot be read.
 list_busy_node_tickets() {
   local cards
   cards="$(list_all_workboard_cards)" || return 1
   printf '%s' "$cards" | jq -er '[.cards[]
       | select(.metadata.automation.target.kind == "node-claude")
-      | select(.status == "running" or .stage.kind == "verifying")
+      | select(.metadata.archivedAt == null)
+      | select(.status == "running" or any(.sessions[]?; .state == "running"))
       | "    \(.id)  \(.title)"] | join("\n")' 2>/dev/null
 }
 
