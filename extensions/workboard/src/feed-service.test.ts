@@ -342,7 +342,7 @@ describe("workboard board feed", () => {
     expect(fake.posts().at(-1)).toBe(`thread-1 Workboard: ${ref} is done.`);
     expect(closed()).toEqual(["thread-1"]);
     expect(feed.health()).toMatchObject({ failures: 1, lastError: "Missing Permissions" });
-    expect(state.rows.get(card.id)?.closed).toBe(true);
+    expect(state.rows.get(card.id)?.threadArchived).toBe(true);
 
     await store.archive(card.id, true);
     await feed.sync();
@@ -352,8 +352,37 @@ describe("workboard board feed", () => {
     await store.archive(card.id, false);
     await store.update(card.id, { status: "todo" });
     await feed.sync();
-    expect(state.rows.get(card.id)?.closed).toBeUndefined();
+    expect(state.rows.get(card.id)?.threadArchived).toBeUndefined();
     expect(closed()).toHaveLength(2);
+  });
+
+  it("asks again on the next pass while the channel did not archive the thread", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({
+      id: "factory",
+      orchestration: { feed: { channel: "discord", to: "chan-1", operatorId: "op-1" } },
+    });
+    const card = await store.create({ title: "Fix login", status: "todo", boardId: "factory" });
+    const fake = fakeChannel();
+    const state = fakeState();
+    const feed = createWorkboardFeedService({
+      store,
+      openState: () => state,
+      channel: fake.channel,
+      github: { token: () => undefined },
+      config: () => ({}),
+    });
+    await feed.sync();
+    fake.archiveOwned.mockResolvedValueOnce({ archived: false });
+    await store.update(card.id, { status: "done" });
+    await feed.sync();
+    expect(state.rows.get(card.id)?.threadArchived).toBeUndefined();
+
+    await feed.sync();
+    await feed.sync();
+    expect(fake.archiveOwned).toHaveBeenCalledTimes(2);
+    expect(state.rows.get(card.id)?.threadArchived).toBe(true);
+    expect(feed.health()).toMatchObject({ failures: 0 });
   });
 
   it("tries a thread that failed to open again after ten minutes, without a card change", async () => {

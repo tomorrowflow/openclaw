@@ -75,8 +75,12 @@ export type WorkboardCardFeed = {
   openFailedAt?: number;
   /** The feed's agent has a session for this card, deleted when the card is archived. */
   answerSession?: true;
-  /** The thread was archived once the card was done or archived; a post reopens it. */
-  closed?: true;
+  /**
+   * The channel archived the thread once the card was done or archived; a post
+   * reopens it. Rows from before this field carry `closed`, set even when the
+   * channel could not archive, which the next write drops.
+   */
+  threadArchived?: true;
 };
 
 const NEEDS_USER_LABEL = "needs:user";
