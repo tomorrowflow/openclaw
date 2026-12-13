@@ -342,12 +342,13 @@ describe("workboard board feed", () => {
     expect(fake.posts().at(-1)).toBe(`thread-1 Workboard: ${ref} is done.`);
     expect(closed()).toEqual(["thread-1"]);
     expect(feed.health()).toMatchObject({ failures: 1, lastError: "Missing Permissions" });
-    expect(state.rows.get(card.id)?.threadArchived).toBe(true);
+    expect(state.rows.get(card.id)?.threadArchived).toBeUndefined();
 
     await store.archive(card.id, true);
     await feed.sync();
     expect(fake.posts().at(-1)).toBe(`thread-1 Workboard: ${ref} was archived.`);
     expect(closed()).toEqual(["thread-1", "thread-1"]);
+    expect(state.rows.get(card.id)?.threadArchived).toBe(true);
 
     await store.archive(card.id, false);
     await store.update(card.id, { status: "todo" });
@@ -383,6 +384,43 @@ describe("workboard board feed", () => {
     expect(fake.archiveOwned).toHaveBeenCalledTimes(2);
     expect(state.rows.get(card.id)?.threadArchived).toBe(true);
     expect(feed.health()).toMatchObject({ failures: 0 });
+  });
+
+  it("archives a finished card's thread again ten minutes after a failed try", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({
+      id: "factory",
+      orchestration: { feed: { channel: "discord", to: "chan-1", operatorId: "op-1" } },
+    });
+    const card = await store.create({ title: "Fix login", status: "todo", boardId: "factory" });
+    const fake = fakeChannel();
+    const state = fakeState();
+    const clock = { at: 1_000 };
+    const { jobs, scheduler, runJob } = fakeScheduler(clock);
+    const feed = createWorkboardFeedService({
+      store,
+      openState: () => state,
+      channel: fake.channel,
+      github: { token: () => undefined },
+      config: () => ({}),
+      now: () => clock.at,
+    });
+    await feed.start({ ...nudgeContext(vi.fn()), scheduler });
+    try {
+      await runJob("workboard-feed");
+      fake.archiveOwned.mockRejectedValueOnce(new Error("The operation was aborted"));
+      await store.update(card.id, { status: "done" });
+      await runJob("workboard-feed");
+      expect(feed.health()).toMatchObject({ failures: 1 });
+      expect(jobs.get("workboard-feed-retry")?.delayMs).toBe(10 * 60_000);
+
+      await runJob("workboard-feed-retry");
+      expect(fake.archiveOwned).toHaveBeenCalledTimes(2);
+      expect(state.rows.get(card.id)?.threadArchived).toBe(true);
+      expect(jobs.has("workboard-feed-retry")).toBe(false);
+    } finally {
+      await feed.stop();
+    }
   });
 
   it("tries a thread that failed to open again after ten minutes, without a card change", async () => {

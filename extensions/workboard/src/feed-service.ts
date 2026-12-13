@@ -46,7 +46,7 @@ import type { WorkboardStore } from "./store.js";
 
 const FEED_DEBOUNCE_MS = 2_000;
 // A thread that failed to open is tried again on a pass after this long.
-const FEED_OPEN_RETRY_MS = 10 * 60_000;
+const FEED_RETRY_MS = 10 * 60_000;
 
 type FeedStore = Pick<
   WorkboardStore,
@@ -148,7 +148,7 @@ export function createWorkboardFeedService(params: {
   let health: WorkboardHealthFeed | undefined;
   // Set by a pass that left a card waiting to retry its thread open, so the
   // retry runs on a timer and not only on the next card change.
-  let openRetryPending = false;
+  let retryPending = false;
   let scheduler: Scheduler | undefined;
   // Cards with an answer turn in flight; `again` asks for one more turn after
   // it, and `throughId` is the last operator comment a turn already included.
@@ -320,11 +320,12 @@ export function createWorkboardFeedService(params: {
     }
   };
 
-  // Whether the thread counts as archived. A thrown failure counts, so it is
-  // tried once and shows in the feed's health; the thread then stays open until
-  // the next post there. Accepted, as an open thread is only clutter. A channel
-  // or binding that cannot archive is asked again on the next pass.
-  const archiveThread = async (feed: WorkboardBoardFeed, threadId: string) => {
+  // A channel or binding that cannot archive is asked again on the next pass;
+  // a thrown failure shows in the feed's health and is tried again after a while.
+  const archiveThread = async (
+    feed: WorkboardBoardFeed,
+    threadId: string,
+  ): Promise<"archived" | "unsupported" | "failed"> => {
     try {
       const { archived } = await channel.bindings.archiveOwned({
         conversation: {
@@ -333,10 +334,10 @@ export function createWorkboardFeedService(params: {
           parentConversationId: feed.to,
         },
       });
-      return archived;
+      return archived ? "archived" : "unsupported";
     } catch (error) {
       counted(error);
-      return true;
+      return "failed";
     }
   };
 
@@ -493,12 +494,12 @@ export function createWorkboardFeedService(params: {
     // No backfill: a card the feed has not seen gets one opening line once it
     // is active, and its later steps from then on.
     if (!state?.threadId) {
-      const retryDue = now() - (state?.openFailedAt ?? 0) >= FEED_OPEN_RETRY_MS;
+      const retryDue = now() - (state?.openFailedAt ?? 0) >= FEED_RETRY_MS;
       if (!active) {
         return;
       }
       if (state && !retryDue && diffFeedFacts(state.seen, next).length === 0) {
-        openRetryPending = true;
+        retryPending = true;
         return;
       }
       const threadId = await openThread(card, board);
@@ -509,7 +510,7 @@ export function createWorkboardFeedService(params: {
         card.id,
         threadId ? { threadId, seen: next } : { seen: next, openFailedAt: now() },
       );
-      openRetryPending ||= !threadId;
+      retryPending ||= !threadId;
       return;
     }
     const comments = feedCommentEvents(card, view, state);
@@ -522,16 +523,29 @@ export function createWorkboardFeedService(params: {
       : undefined;
     // A finished card's thread is archived; each later post reopens it, so it is archived again.
     let threadArchived: true | undefined;
-    if (!active) {
-      const stillArchived = state.threadArchived && events.length === 0;
-      threadArchived =
-        stillArchived || (await archiveThread(board.feed, state.threadId)) || undefined;
+    let archiveFailedAt: number | undefined;
+    if (!active && state.threadArchived && events.length === 0) {
+      threadArchived = true;
+    } else if (
+      !active &&
+      events.length === 0 &&
+      state.archiveFailedAt !== undefined &&
+      now() - state.archiveFailedAt < FEED_RETRY_MS
+    ) {
+      archiveFailedAt = state.archiveFailedAt;
+      retryPending = true;
+    } else if (!active) {
+      const outcome = await archiveThread(board.feed, state.threadId);
+      threadArchived = outcome === "archived" ? true : undefined;
+      archiveFailedAt = outcome === "failed" ? now() : undefined;
+      retryPending ||= outcome === "failed";
     }
     if (
       JSON.stringify(state.seen) === JSON.stringify(next) &&
       !state.claimedCommentIds?.length &&
       JSON.stringify(state.hiddenCommentIds) === JSON.stringify(hiddenCommentIds) &&
-      state.threadArchived === threadArchived
+      state.threadArchived === threadArchived &&
+      state.archiveFailedAt === archiveFailedAt
     ) {
       return;
     }
@@ -543,12 +557,13 @@ export function createWorkboardFeedService(params: {
       ...(hiddenCommentIds ? { hiddenCommentIds } : {}),
       ...(state.answerSession ? { answerSession: true } : {}),
       ...(threadArchived ? { threadArchived } : {}),
+      ...(archiveFailedAt ? { archiveFailedAt } : {}),
     };
     await record(card.id, recorded);
   };
 
   const pass = async () => {
-    openRetryPending = false;
+    retryPending = false;
     const boards = new Map<string, FeedBoard>();
     for (const board of (await store.listBoards()).boards) {
       const feed = board.orchestration?.feed;
@@ -672,8 +687,8 @@ export function createWorkboardFeedService(params: {
             run: () =>
               sync().then(
                 () => {
-                  if (openRetryPending) {
-                    schedule("workboard-feed-retry", FEED_OPEN_RETRY_MS);
+                  if (retryPending) {
+                    schedule("workboard-feed-retry", FEED_RETRY_MS);
                   }
                 },
                 (error: unknown) => {
