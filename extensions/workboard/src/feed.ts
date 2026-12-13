@@ -81,6 +81,8 @@ export type WorkboardCardFeed = {
    * channel could not archive, which the next write drops.
    */
   threadArchived?: true;
+  /** When archiving the thread last failed; it is tried again after a while. */
+  archiveFailedAt?: number;
 };
 
 const NEEDS_USER_LABEL = "needs:user";
