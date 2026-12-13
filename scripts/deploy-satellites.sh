@@ -148,6 +148,14 @@ prepare-source_one() {
     trap 'node scripts/prepare-global-install-package-json.mjs --restore' EXIT
     rm -rf \$HOME/.local/openclaw.next
     npm i -g . --install-links --prefix \$HOME/.local/openclaw.next --silent
+    # npm on macOS leaves the dependencies of upstream's bundled @homebridge/ciao
+    # (debug, ms, fast-deep-equal) as empty folders; Linux installs of the same
+    # commit are complete. Fill them from this checkout's tree, the versions the
+    # build used, and refuse a build that still has an empty package.
+    N=\$HOME/.local/openclaw.next/lib/node_modules/openclaw/node_modules
+    empty_packages() { find \$N -mindepth 1 -maxdepth 1 -type d -empty ! -name '.*'; find \$N/@* -mindepth 1 -maxdepth 1 -type d -empty 2>/dev/null; }
+    for d in \$(empty_packages); do cp -RL node_modules/.pnpm/node_modules/\${d#\$N/}/. \$d/; done
+    if [ -n \"\$(empty_packages)\" ]; then echo \"empty packages in the staged install: \$(empty_packages)\" >&2; exit 1; fi
     echo $SHA > \$HOME/.local/openclaw.next/lib/node_modules/openclaw/.satellite-sha"
   echo "built ${SHA:0:12} on ${target#*@}"
 }
@@ -191,11 +199,16 @@ check_node() {
     openclaw --version | grep -q '($SHA)'"
 }
 
-# The macOS node has no unit to query; its KeepAlive brings the process back.
+# The macOS node has no unit to query, and its KeepAlive restarts a node that
+# crashes at startup, so a live process proves nothing: require the node user's
+# own process to keep its pid for 15s. Other users run nodes on the same Mac.
 check_mac_node() {
   as_mac "$1" "
     sleep 5
-    pgrep -f 'openclaw node run' >/dev/null
+    pid=\$(pgrep -u \$(id -u) -f 'openclaw node run' | head -1)
+    [ -n \"\$pid\" ]
+    sleep 15
+    kill -0 \$pid
     openclaw --version | grep -q '($SHA)'"
 }
 
