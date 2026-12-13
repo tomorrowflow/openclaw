@@ -230,8 +230,8 @@ list_busy_node_tickets() {
   jq -er --arg id "$node_id" '[.cards[]
       | select(.metadata.automation.target.kind == "node-claude")
       | select(.metadata.automation.target.nodeId == $id)
-      | select(.status == "running"
-          or .metadata.automation.target.worktree.verification.phase == "running")
+      | select(.metadata.archivedAt == null)
+      | select(.status == "running" or any(.sessions[]?; .state == "running"))
       | "    \(.id)  \(.title)"] | join("\n")' <<<"$cards"
 }
 
