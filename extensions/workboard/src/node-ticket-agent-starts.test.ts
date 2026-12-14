@@ -38,8 +38,11 @@ describe("agent starts", () => {
           options: { cardId, maxStarts: 1, ...(queue ? { queue } : {}) },
         }),
     });
-    const create = async (title: string, label = "class:server-fix") =>
-      await store.create({ title, boardId: "app", status: "todo", labels: [label] });
+    const create = async (
+      title: string,
+      label = "class:server-fix",
+      status: "todo" | "backlog" = "todo",
+    ) => await store.create({ title, boardId: "app", status, labels: [label] });
     const startAs = async (agentId: string, id: string) => {
       const tool = expectDefined(
         createWorkboardTools({ store, context: { agentId } }).find(
@@ -92,5 +95,15 @@ describe("agent starts", () => {
     await expect(startAs("dev", (await create("Four")).id)).rejects.toThrow(
       "does not let dev start node tickets",
     );
+  });
+
+  it("refuses to start a backlog card and leaves it in backlog", async () => {
+    const { store, create, startAs } = await board();
+    const idea = await create("Fix the upload retry", "class:server-fix", "backlog");
+
+    await expect(startAs("chef", idea.id)).rejects.toThrow("This card is in backlog");
+    const after = await store.get(idea.id);
+    expect(after?.status).toBe("backlog");
+    expect(after?.startRequest).toBeUndefined();
   });
 });

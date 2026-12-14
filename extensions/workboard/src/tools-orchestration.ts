@@ -532,7 +532,7 @@ export function createWorkboardOrchestrationTools(params: {
       name: "workboard_start",
       label: "Workboard Start",
       description:
-        "Start a node ticket's first round through the start queue, as the operator's Start does. Only on a board whose orchestration.agentStarts names you, for a class at one of its rungs, and within its starts per 24 hours; a refusal names which limit it hit. The ticket starts when its parents' PRs are merged and a node-ticket slot is free.",
+        "Start a node ticket's first round through the start queue, as the operator's Start does. Only on a board whose orchestration.agentStarts names you, for a todo or ready card whose class is at one of its rungs, and within its starts per 24 hours; a refusal names which limit it hit. The ticket starts when its parents' PRs are merged and a node-ticket slot is free.",
       parameters: toolSchemas.start,
       execute: async (_toolCallId, rawParams) => {
         const id = readStringParam(asNonArrayRecord(rawParams), "id", { required: true });
