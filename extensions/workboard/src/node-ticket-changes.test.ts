@@ -5,6 +5,7 @@ import type { WorkboardCard, WorkboardNodeRound } from "@openclaw/workboard-cont
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { readNodeTicketChangeDiff } from "./node-ticket-changes.js";
+import { roundReviewFrom } from "./node-ticket-handoff.js";
 import { parseNumstat } from "./node-ticket-rounds.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -143,4 +144,34 @@ it("reads the newest round with recorded changes when no round is named", async 
   await expect(readNodeTicketChangeDiff(nodeCard([]), undefined, "src/a.ts")).rejects.toThrow(
     "has no node ticket round with recorded changes",
   );
+});
+
+it("records a round that merged main as its own commits and conflict resolution only", async () => {
+  commit({ "shared.md": "base\n", "parser.py": "a\n" });
+  git("branch", "-M", "main");
+  git("checkout", "-q", "-b", "ticket");
+  const from = commit({ "shared.md": "ticket\n" });
+  git("checkout", "-q", "main");
+  commit({ "shared.md": "main\n", "other.py": "from main\n" });
+  git("checkout", "-q", "ticket");
+  expect(() => git("merge", "-q", "main")).toThrow();
+  fs.writeFileSync(path.join(repo, "shared.md"), "ticket and main\n");
+  git("commit", "-q", "-am", "merge main");
+  const head = commit({ "parser.py": "b\n" });
+
+  const reviewFrom = await roundReviewFrom(repo, from, head);
+  const round = importedRound(1, reviewFrom, head);
+  expect(round.changes?.files.map((file) => file.path).toSorted()).toEqual([
+    "parser.py",
+    "shared.md",
+  ]);
+  const { diff } = await readNodeTicketChangeDiff(nodeCard([round]), 1, "shared.md");
+  expect(diff).toContain("+ticket and main");
+  expect(diff).toContain("->>>>>>> ");
+});
+
+it("records a round without a merge from where it started", async () => {
+  const from = commit({ "parser.py": "a\n" });
+  const head = commit({ "parser.py": "b\n" });
+  expect(await roundReviewFrom(repo, from, head)).toBe(from);
 });
