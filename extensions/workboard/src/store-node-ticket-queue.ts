@@ -67,6 +67,12 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
       if (card.startRequest) {
         return card;
       }
+      // Backlog is the operator's: an agent starts only a card the operator moved to todo or ready.
+      if (card.status === "backlog") {
+        throw new Error(
+          "This card is in backlog; an agent starts only cards the operator moved to todo or ready.",
+        );
+      }
       const target = nodeTicketTarget(card);
       if (!target) {
         throw new Error("Only node tickets start through the start queue.");
@@ -101,7 +107,6 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
           // The patch carries the card's automation, so the queued card brings agentStart along.
           const queued: WorkboardCard = {
             ...current,
-            status: current.status === "backlog" ? "todo" : current.status,
             metadata: {
               ...current.metadata,
               automation: {
@@ -122,7 +127,7 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
       );
       if (!result.card.startRequest) {
         throw new Error(
-          `Card cannot start from ${result.card.status}; it needs to be in backlog, todo or ready, unclaimed.`,
+          `Card cannot start from ${result.card.status}; it needs to be in todo or ready, unclaimed.`,
         );
       }
       return result.card;
