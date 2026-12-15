@@ -136,6 +136,12 @@ function normalizePullRequestState(value: unknown): PullRequestFacts | undefined
   const mergeCommit = normalizeBoundedString(value.mergeCommit, undefined, 64, "merge commit");
   const regression = normalizeMergeRegression(value.regression);
   const autoMergeWait = normalizeAutoMergeWait(value.autoMergeWait);
+  const checksRerunHead = normalizeBoundedString(
+    value.checksRerunHead,
+    undefined,
+    64,
+    "re-run head",
+  );
   return {
     state,
     checkedAt,
@@ -144,6 +150,7 @@ function normalizePullRequestState(value: unknown): PullRequestFacts | undefined
     ...(regression ? { regression } : {}),
     ...(value.autoMerged === true ? { autoMerged: true as const } : {}),
     ...(autoMergeWait ? { autoMergeWait } : {}),
+    ...(checksRerunHead ? { checksRerunHead } : {}),
   };
 }
 
@@ -159,7 +166,9 @@ function normalizeAutoMergeWait(value: unknown): WorkboardAutoMergeWaitRecord | 
     case "base_red":
     case "checks_failed":
     case "checks_missing":
+    case "conflict":
     case "head_moved":
+    case "operator_merge":
       return { reason: value.reason, since };
     case "checks_rerun": {
       const headCommit = normalizeBoundedString(value.headCommit, undefined, 64, "re-run head");

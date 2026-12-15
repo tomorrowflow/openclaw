@@ -121,6 +121,20 @@ describe("node ticket PR state sync", () => {
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("done");
   });
 
+  it("fetches the base to name conflicting files only for a ticket the sync reopens", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.store.move(ticket.card.id, "backlog", undefined);
+    const remote = vi.spyOn(ticket.github.access, "remoteUrl");
+
+    await ticket.syncPass();
+    await ticket.syncPass();
+
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("backlog");
+    expect(remote).not.toHaveBeenCalled();
+  });
+
   it("briefs an operator-reopened rework to merge the base its PR branch conflicts with", async () => {
     const ticket = await publishedTicket();
     // A sibling PR changed the same file on main after the publish.

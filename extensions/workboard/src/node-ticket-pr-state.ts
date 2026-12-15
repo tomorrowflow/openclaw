@@ -275,16 +275,18 @@ export async function syncPullRequestStates(params: {
         if (item.conflictReopened) {
           continue;
         }
-        const files = baseRefName
-          ? await conflictingFiles({
-              github: params.github,
-              token,
-              repo,
-              hostRepoPath: item.hostRepoPath,
-              baseRefName,
-              headCommit: item.headCommit,
-            })
-          : undefined;
+        // Only a done card is reopened; naming the files of any other costs a fetch for nothing.
+        const files =
+          baseRefName && item.card.status === "done" && !item.card.metadata?.archivedAt
+            ? await conflictingFiles({
+                github: params.github,
+                token,
+                repo,
+                hostRepoPath: item.hostRepoPath,
+                baseRefName,
+                headCommit: item.headCommit,
+              })
+            : undefined;
         await params.store.reopenConflictingPullRequest(item.card.id, {
           worktreePath: item.worktreePath,
           pullRequestUrl: item.url,

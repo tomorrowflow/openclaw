@@ -11,7 +11,10 @@ import { workboardTaskClass } from "./store-constants.js";
 /** How far back a digest reaches when the caller names no start: one daily packet. */
 export const MERGE_DIGEST_DEFAULT_WINDOW_MS = 24 * 60 * 60_000;
 
-/** A card's merge in the window when an agent accepted its merged (last) round at rung c. */
+/**
+ * A card's merge in the window when an agent accepted its merged (last) round
+ * at rung c, or Workboard merged it on a `mergeAccepted` board.
+ */
 function digestEntry(
   card: WorkboardCard,
   since: number,
@@ -30,9 +33,11 @@ function digestEntry(
     pullRequest.mergedAt === undefined ||
     pullRequest.mergedAt < since ||
     !pullRequest.mergeCommit ||
-    merged?.decidedBy !== "agent" ||
-    merged.verdict !== "accept" ||
-    merged.rung !== "c"
+    !merged ||
+    !(
+      (merged.decidedBy === "agent" && merged.verdict === "accept" && merged.rung === "c") ||
+      pullRequest.autoMerged
+    )
   ) {
     return undefined;
   }
@@ -79,7 +84,8 @@ function entryLine(entry: WorkboardMergeDigestEntry): string {
 
 /**
  * The merge digest (D37): every PR merged since `since` whose last round an
- * agent accepted at rung c, per task class, oldest merge first, with the
+ * agent accepted at rung c, or that the merge step of a `mergeAccepted` board
+ * merged, per task class, oldest merge first, with the
  * command that reverts it. A merge carries the last published round, so a
  * ticket counts by that round's rung, wherever its class stands now.
  */
@@ -106,9 +112,9 @@ export function projectWorkboardMergeDigest(
   const count = classes.reduce((sum, entry) => sum + entry.merges.length, 0);
   const text =
     count === 0
-      ? `Nothing merged at rung c since ${minuteUtc(since)}.`
+      ? `Nothing merged at rung c or by the board's merge step since ${minuteUtc(since)}.`
       : [
-          `**Merged at rung c** since ${minuteUtc(since)}: ${count} PR${count === 1 ? "" : "s"}`,
+          `**Merged at rung c or by the board's merge step** since ${minuteUtc(since)}: ${count} PR${count === 1 ? "" : "s"}`,
           ...classes.flatMap(({ taskClass, merges }) => [
             "",
             `**${taskClass}**`,

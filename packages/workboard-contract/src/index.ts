@@ -430,6 +430,11 @@ export type WorkboardNodeHandoff =
          * posted once per reason and head.
          */
         autoMergeWait?: WorkboardAutoMergeWaitRecord;
+        /**
+         * The head whose failed workflow runs the merge step of a
+         * `mergeAccepted` board re-ran; each head is re-run at most once.
+         */
+        checksRerunHead?: string;
       };
       /**
        * When the PR state sync found the PR in conflict with its base and
@@ -443,16 +448,21 @@ export type WorkboardNodeHandoff =
  * Why the auto-merge does not merge an accepted PR: the base branch is red
  * (the whole queue halts), the PR's checks failed or never reported, its head
  * is no longer the accepted commit, or its diff touches one of the board's
- * `heldPaths`, which only the operator merges. `checks_rerun`: on a
- * `mergeAccepted` board, the failed jobs were re-run once at this head.
+ * `heldPaths`, which only the operator merges. On a `mergeAccepted` board:
+ * `checks_rerun`, the failed jobs were re-run once at this head;
+ * `operator_merge`, the accept was not the operator's own and the round's
+ * verdict or verification did not pass; `conflict`, the PR conflicts with its
+ * base after its one conflict round.
  */
 export type WorkboardAutoMergeWait =
   | "base_red"
   | "checks_failed"
   | "checks_rerun"
   | "checks_missing"
+  | "conflict"
   | "head_moved"
-  | "held_path";
+  | "held_path"
+  | "operator_merge";
 
 /**
  * A held-path wait names the PR files that matched the board's `heldPaths`
@@ -696,13 +706,17 @@ export type WorkboardOrchestrationSettings = {
    */
   heldPaths?: string[];
   /**
-   * FAC-79: Workboard merges the PR of every round accepted on this board,
-   * whoever accepted it, the way it merges a rung c accept: it marks a draft
-   * ready, waits for the PR's checks, re-runs failed GitHub Actions jobs once,
-   * and leaves a base conflict to the conflict rework round. `heldPaths` still
-   * hold. Absent = only rung c accepts merge. Operator-set only.
+   * FAC-79: Workboard merges the PR of every round accepted on this board
+   * since `mergeAcceptedSince`, the way it merges a rung c accept: it marks a
+   * draft ready, waits for the PR's checks, re-runs failed GitHub Actions runs
+   * once, and leaves a base conflict to the conflict rework round. An accept
+   * that is not the operator's own merges only when the round's verdict was
+   * accept and its verification passed. `heldPaths` still hold. Absent = only
+   * rung c accepts merge. Operator-set only.
    */
   mergeAccepted?: true;
+  /** When the operator turned `mergeAccepted` on; set by Workboard, not by a caller. */
+  mergeAcceptedSince?: number;
   /**
    * The independent verification run on each imported round: a session of
    * `agentId` on `model` (`provider/model`) that re-runs the ticket's proof on

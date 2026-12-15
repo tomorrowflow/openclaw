@@ -171,6 +171,12 @@ function normalizeOrchestration(
   const mergeAccepted = Object.hasOwn(record, "mergeAccepted")
     ? normalizeMergeAccepted(record.mergeAccepted)
     : fallback?.mergeAccepted;
+  // Accepts made before the operator turned it on are not merged.
+  const mergeAcceptedSince = mergeAccepted
+    ? fallback?.mergeAccepted
+      ? (fallback.mergeAcceptedSince ?? now)
+      : now
+    : undefined;
   const verifier = Object.hasOwn(record, "verifier")
     ? normalizeVerifier(record.verifier, "verifier")
     : fallback?.verifier;
@@ -210,7 +216,7 @@ function normalizeOrchestration(
     ...(targetRoutes?.length ? { targetRoutes } : {}),
     ...(classRungs && Object.keys(classRungs).length ? { classRungs } : {}),
     ...(heldPaths?.length ? { heldPaths } : {}),
-    ...(mergeAccepted ? { mergeAccepted } : {}),
+    ...(mergeAccepted ? { mergeAccepted, mergeAcceptedSince } : {}),
     ...(verifier ? { verifier } : {}),
     ...(crossVerifier ? { crossVerifier } : {}),
     ...(preview ? { preview } : {}),

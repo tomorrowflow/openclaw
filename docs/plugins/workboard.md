@@ -1806,7 +1806,11 @@ rework verdict, and rounds at a or b never merge here, unless the board sets
 set only through `workboard.boards.upsert`, has the same queue merge every
 round accepted on the board: by you, by the board's `operatorDelegate`, or
 by an agent at any rung. It is off by default; `mergeAccepted: false` or
-`null` turns it off again.
+`null` turns it off again. Turning it on stamps `mergeAcceptedSince` (epoch
+ms, set by Workboard; a value you send is ignored, and later board edits keep
+it): only accepts decided at or after it merge, so PRs accepted and parked
+before you turned it on stay yours to merge. Turning it off clears it, and
+turning it on again stamps a new one.
 
 ```json5
 {
@@ -1815,8 +1819,16 @@ by an agent at any rung. It is off by default; `mergeAccepted: false` or
 }
 ```
 
-A candidate is a done ticket whose last decision was a published accept,
-with its PR open or still a draft. The base-branch halt, the one merge per
+A candidate is a done ticket whose last decision was a published accept made
+since `mergeAcceptedSince`, with its PR open or still a draft. Your own accept
+merges as is. An accept that is not yours (the `operatorDelegate`'s, or an
+agent's) merges only when the round earned it the way an agent's rung b or c
+accept must: the board automation's `Verdict: accept` on the round, a
+verification with verdict `pass` when the board has a `verifier`, and a pass
+on any cross-verification the round recorded. A verification that failed,
+errored, did not run, or recorded no report does not pass. Otherwise the PR
+is passed over with one notice (`autoMergeWait: {reason: "operator_merge"}`)
+naming why, and stays open for you to merge on GitHub. The base-branch halt, the one merge per
 repository per pass, the moved-head check, and `heldPaths` apply as above.
 "Checks" are the head's combined checks, as for rung c: Workboard does not
 read branch protection, so a repository without required checks still waits
@@ -1825,27 +1837,38 @@ over for you (`checks_missing`). On such a board:
 
 - A draft PR is marked ready for review, and the queue waits for the next pass,
   since that can start more checks.
-- Failed checks get one re-run: Workboard re-runs the failed GitHub Actions
-  jobs of the accepted head (`POST /repos/{repo}/actions/jobs/{id}/rerun`,
-  which needs the token's Actions write permission) and records
+- Failed checks get one re-run per head. Workboard waits until every GitHub
+  Actions workflow run at the accepted head completed (GitHub refuses to
+  re-run a run that is still in progress), then re-runs each failed run's
+  failed jobs (`POST /repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs`,
+  which needs the token's Actions write permission). It records the head as
+  `pullRequest.checksRerunHead`, apart from the wait, so a later wait such as
+  a red base branch does not lead to a second re-run, and posts
   `autoMergeWait: {reason: "checks_rerun", headCommit}` with a notice naming
-  them. If they fail again, or nothing failed was an Actions job, or GitHub
+  the failed checks. If they fail again, or no workflow run failed, or GitHub
   refuses the re-run, the PR is passed over as `checks_failed` with a notice
-  naming the failed checks and their links.
+  naming the failed checks and their links. Accepted edge case: a workflow run
+  that never completes (for example one waiting for an approval) keeps the PR
+  waiting without a notice.
 - A PR that conflicts with its base is passed over instead of holding the
   queue. The PR state sync's [conflict rework](#pr-state-sync) reopens it for
   a rework round that merges the base, once per publish; that round's accept
-  is merged like any other.
+  is merged like any other. When that round was already spent, for example
+  because you sent the reopened card back to done, the PR is passed over with
+  one notice (`autoMergeWait: {reason: "conflict"}`): move the card to todo to
+  run another merge round.
 
 On every board, the conflict rework's comment names the conflicting files
 (`Conflicting files: ...`, at most 20): the sync fetches the PR's base branch
 into the host clone with the repository's token and runs
-`git merge-tree --write-tree --name-only` against the published head. When git
-cannot tell, the comment names none.
+`git merge-tree --write-tree --name-only` against the published head, only for
+a done ticket it is about to reopen. When git cannot tell, the comment names
+none.
 
 **Merge digest:** `workboard.cards.mergeDigest {boardId, since}` lists every PR
 merged at or after `since` (epoch ms; default the last 24 hours) whose last
-round an agent accepted at rung c, per task class and oldest merge first. Each
+round an agent accepted at rung c, or that the queue merged on a
+`mergeAccepted` board, per task class and oldest merge first. Each
 entry carries the PR link and repository, `mergedAt`, `mergeCommit`,
 `autoMerged` (false when someone merged it by hand), the sample flags
 `sampled` and `readAt`, any recorded `regression`, and `revertCommand`

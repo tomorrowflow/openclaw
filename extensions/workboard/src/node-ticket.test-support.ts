@@ -267,7 +267,8 @@ export function createFakeGitHub(remote: string) {
   // `checkOutcomes` lists each of the commit's own checks as GitHub reports it;
   // null is a check run the token may not read, which GitHub reports as FORBIDDEN.
   const baseHistory: Array<BaseBranchCommit & { checkOutcomes?: Array<string | null> }> = [];
-  // Each commit's Actions workflow run conclusions, by commit.
+  // Each commit's Actions workflow run conclusions, by commit; null is a run
+  // still in progress. A run's id is its 1-based position.
   const actionsRuns = new Map<string, Array<string | null>>();
   // The rung c merge queue's view: the base branch head's checks, and each open
   // PR's head, checks, and changed files. `pullChangedFiles` overrides the count
@@ -279,9 +280,8 @@ export function createFakeGitHub(remote: string) {
     pullFiles: new Map<string, Array<{ filename: string; previous_filename?: string }>>(),
     pullChangedFiles: new Map<string, number>(),
     failFiles: false,
-    // Each head's failed check runs; `actions` runs can be re-run by job id.
-    failedChecks: new Map<string, Array<{ id: number; name: string; actions?: boolean }>>(),
-    reruns: [] as number[],
+    // Each head's failed check runs, named in notices.
+    failedChecks: new Map<string, Array<{ id: number; name: string }>>(),
     failRerun: false,
   };
   const merges: Array<{ url: string; sha: string }> = [];
@@ -465,30 +465,25 @@ export function createFakeGitHub(remote: string) {
     }
     const checksFor = /\/commits\/([^/]+)\/check-runs\?/.exec(url)?.[1];
     if (checksFor) {
-      const check_runs = (queue.failedChecks.get(checksFor) ?? []).map(({ id, name, actions }) => ({
+      const check_runs = (queue.failedChecks.get(checksFor) ?? []).map(({ id, name }) => ({
         id,
         name,
         conclusion: "failure",
         html_url: `https://github.com/acme/app/runs/${id}`,
-        app: { slug: actions ? "github-actions" : "other-ci" },
       }));
       return new Response(JSON.stringify({ total_count: check_runs.length, check_runs }), {
         status: 200,
       });
     }
-    const rerun = /\/actions\/jobs\/(\d+)\/rerun$/.exec(url)?.[1];
-    if (rerun && method === "POST") {
-      if (queue.failRerun) {
-        return new Response(JSON.stringify({ message: "Resource not accessible" }), {
-          status: 403,
-        });
-      }
-      queue.reruns.push(Number(rerun));
-      return new Response(JSON.stringify({}), { status: 201 });
+    if (/\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(url) && method === "POST") {
+      return queue.failRerun
+        ? new Response(JSON.stringify({ message: "Resource not accessible" }), { status: 403 })
+        : new Response(JSON.stringify({}), { status: 201 });
     }
-    const runsFor = /\/actions\/runs\?head_sha=([0-9a-z]+)/.exec(url)?.[1];
+    const runsFor = /\/actions\/runs\?head_sha=([^&]+)/.exec(url)?.[1];
     if (runsFor) {
-      const runs = (actionsRuns.get(runsFor) ?? []).map((conclusion) => ({
+      const runs = (actionsRuns.get(runsFor) ?? []).map((conclusion, index) => ({
+        id: index + 1,
         status: conclusion ? "completed" : "in_progress",
         conclusion,
       }));

@@ -17,7 +17,7 @@ import {
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
 import { nodeTicketTarget } from "./node-ticket.js";
-import { publishedReviewRounds } from "./review-decisions.js";
+import { type PublishedReviewRound, publishedReviewRounds } from "./review-decisions.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import type { WorkboardStore } from "./store.js";
 
@@ -43,20 +43,56 @@ type AutoMergeCandidate = {
   heldPaths: readonly string[];
   /**
    * The board merges every accepted round (`mergeAccepted`): a draft is
-   * marked ready, failed jobs are re-run once, and a conflict passes over.
+   * marked ready, failed runs are re-run once, and a conflict passes over.
    */
   mergeAccepted: boolean;
+  /** Why an accept that is not the operator's own waits for the operator's merge. */
+  operatorMerge?: string;
+  checksRerunHead?: string;
+  /** The PR state sync already reopened this publish for a conflict round. */
+  conflictReworked: boolean;
   wait?: WorkboardAutoMergeWaitRecord;
 };
 
-type BoardMergePolicy = Pick<WorkboardOrchestrationSettings, "heldPaths" | "mergeAccepted">;
+type BoardMergePolicy = Pick<
+  WorkboardOrchestrationSettings,
+  "heldPaths" | "mergeAccepted" | "mergeAcceptedSince" | "verifier"
+>;
+
+/**
+ * Why a published round whose accept was not the operator's own did not earn
+ * a merge, the way an agent's accept at rung b or c must: an accept verdict
+ * and, on a board with a verifier, a passed verification. A cross-verification
+ * the round recorded must have passed too.
+ */
+function unpassedRound(
+  round: PublishedReviewRound | undefined,
+  board: BoardMergePolicy,
+): string | undefined {
+  if (round?.verdict !== "accept") {
+    return round?.verdict === "rework"
+      ? "the board automation's verdict was rework"
+      : "the board automation posted no verdict";
+  }
+  if (board.verifier && round.verification?.verdict !== "pass") {
+    return round.verification
+      ? `the round's verification did not pass (${round.verification.verdict})`
+      : "the round has no verification";
+  }
+  if (round.crossVerification && round.crossVerification.verdict !== "pass") {
+    return `the round's cross-verification did not pass (${round.crossVerification.verdict})`;
+  }
+  return undefined;
+}
 
 /**
  * A done ticket whose published PR is open and whose last round an agent
  * accepted at rung c, or, on a `mergeAccepted` board, whose last decision
- * was an accept, with its PR open or a draft. Otherwise an operator's
- * decision, a rework verdict, a round at a or b, a draft, and an archived
- * card never merge here.
+ * was an accept made since the board turned it on, with its PR open or a
+ * draft. Such an accept that is not the operator's own carries
+ * `operatorMerge` unless its round passed {@link unpassedRound}. Otherwise an
+ * operator's decision, a rework verdict, a round at a or b, a draft, and an
+ * archived card never merge here.
  */
 function autoMergeCandidate(
   card: WorkboardCard,
@@ -69,9 +105,18 @@ function autoMergeCandidate(
   const decision = card.reviewDecisions?.findLast((row) => row.kind === "operator_decision");
   const mergeAccepted = board?.mergeAccepted === true;
   const state = handoff?.phase === "published" ? handoff.pullRequest?.state : undefined;
-  const accepted = mergeAccepted
-    ? decision?.kind === "operator_decision" && decision.outcome === "accept" && decision.published
-    : latest?.decidedBy === "agent" && latest.verdict === "accept" && latest.rung === "c";
+  const rungC = latest?.decidedBy === "agent" && latest.verdict === "accept" && latest.rung === "c";
+  const boardAccepted =
+    mergeAccepted &&
+    decision?.kind === "operator_decision" &&
+    decision.outcome === "accept" &&
+    decision.published &&
+    decision.decidedAt !== undefined &&
+    decision.decidedAt >= (board.mergeAcceptedSince ?? Number.POSITIVE_INFINITY);
+  const operatorOwn = decision?.actor === "operator" && decision.delegate === undefined;
+  const operatorMerge =
+    boardAccepted && !rungC && !operatorOwn ? unpassedRound(latest, board) : undefined;
+  const accepted = rungC || boardAccepted;
   if (
     !target ||
     handoff?.phase !== "published" ||
@@ -95,6 +140,11 @@ function autoMergeCandidate(
         publishedAt: handoff.publishedAt,
         heldPaths: board?.heldPaths ?? [],
         mergeAccepted,
+        ...(operatorMerge ? { operatorMerge } : {}),
+        ...(handoff.pullRequest?.checksRerunHead
+          ? { checksRerunHead: handoff.pullRequest.checksRerunHead }
+          : {}),
+        conflictReworked: handoff.conflictReworkAt !== undefined,
         ...(wait ? { wait } : {}),
       }
     : undefined;
@@ -243,14 +293,11 @@ async function readHeldPaths(
   return paths.length ? { kind: "held", paths } : { kind: "clear" };
 }
 
-type FailedCheck = { name: string; url?: string; job?: number };
+type FailedCheck = { name: string; url?: string };
 
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "cancelled", "startup_failure"]);
 
-/**
- * The head's failed check runs, newest run per check. `job` is set on a
- * GitHub Actions run, whose check run id is its job id, so it can be re-run.
- */
+/** The head's failed check runs, newest run per check. */
 async function readFailedChecks(
   github: WorkboardGitHubAccess,
   token: string,
@@ -273,15 +320,37 @@ async function readFailedChecks(
     ) {
       return [];
     }
-    const actions = isRecord(run.app) && run.app.slug === "github-actions";
-    return [
-      {
-        name: run.name,
-        ...(typeof run.html_url === "string" ? { url: run.html_url } : {}),
-        ...(actions && typeof run.id === "number" ? { job: run.id } : {}),
-      },
-    ];
+    return [{ name: run.name, ...(typeof run.html_url === "string" ? { url: run.html_url } : {}) }];
   });
+}
+
+type WorkflowRun = { id: number; completed: boolean; failed: boolean };
+
+/** The head's GitHub Actions workflow runs. */
+async function readWorkflowRuns(
+  github: WorkboardGitHubAccess,
+  token: string,
+  repo: string,
+  headCommit: string,
+): Promise<WorkflowRun[]> {
+  const reply = await githubApi(
+    github,
+    token,
+    "GET",
+    `/repos/${repo}/actions/runs?head_sha=${headCommit}&per_page=100`,
+  );
+  const runs = isRecord(reply) && Array.isArray(reply.workflow_runs) ? reply.workflow_runs : [];
+  return runs.flatMap((run) =>
+    isRecord(run) && typeof run.id === "number"
+      ? [
+          {
+            id: run.id,
+            completed: run.status === "completed",
+            failed: typeof run.conclusion === "string" && FAILED_CONCLUSIONS.has(run.conclusion),
+          },
+        ]
+      : [],
+  );
 }
 
 function namedChecks(checks: readonly FailedCheck[]): string {
@@ -304,6 +373,10 @@ const WAIT_NOTICES: Record<
     "this PR's head has no checks, and Workboard merges only a PR whose checks passed. It stays open for the operator.",
   head_moved:
     "the PR's head is no longer the accepted commit, so Workboard will not merge it. It stays open for the operator.",
+  operator_merge:
+    "this round needs the operator's merge. The accept was not the operator's own, and the round did not pass review and verification. Merge the PR on GitHub once it is ready.",
+  conflict:
+    "the PR conflicts with its base branch, and its one conflict round already ran, so move the card to todo to run another merge round. It merges once that round is accepted.",
 };
 
 function waitNotice(wait: WorkboardAutoMergeWaitCause): string {
@@ -332,11 +405,13 @@ function waitNotice(wait: WorkboardAutoMergeWaitCause): string {
  * Failed or missing checks, a moved head, and a held path pass the PR over
  * with a notice, once per cause; a file list GitHub did not give whole holds
  * the PR with a warning until a later pass reads it. On a `mergeAccepted`
- * board a draft is marked ready and merges on a later pass, failed checks are
- * re-run once, and a conflict passes over to the PR state sync's reopen
- * instead of holding the queue. The merge is recorded
- * with the merge facts the regression watch reads. A failure warns, and the
- * next pass retries.
+ * board an accept that is not the operator's own and did not pass review and
+ * verification is passed over with a notice; a draft is marked ready and
+ * merges on a later pass; failed workflow runs are re-run once per head, once
+ * every run at the head completed; and a conflict passes over to the PR state
+ * sync's reopen instead of holding the queue, with a notice once that reopen
+ * was spent. The merge is recorded with the merge facts the regression watch
+ * reads. A failure warns, and the next pass retries.
  */
 export async function runAutoMergeQueue(params: {
   store: Pick<WorkboardStore, "recordMerge" | "setAutoMergeWait">;
@@ -350,9 +425,28 @@ export async function runAutoMergeQueue(params: {
   const candidates = params.cards
     .flatMap((card) => autoMergeCandidate(card, boards.get(cardBoardId(card))) ?? [])
     .toSorted((a, b) => a.publishedAt - b.publishedAt);
+  const wait = async (
+    candidate: AutoMergeCandidate,
+    cause: WorkboardAutoMergeWaitCause,
+    detail?: string,
+    checksRerunHead?: string,
+  ) =>
+    await params.store.setAutoMergeWait(candidate.card.id, {
+      pullRequestUrl: candidate.url,
+      at: params.now(),
+      wait: cause,
+      notice: `**Auto-merge waits:** ${waitNotice(cause)}${detail ? ` ${detail}` : ""}`,
+      ...(checksRerunHead ? { checksRerunHead } : {}),
+    });
   const byRepo = new Map<string, { token: string; queue: AutoMergeCandidate[] }>();
   const hosts = new Map<string, Promise<{ repo: string; token: string }>>();
   for (const candidate of candidates) {
+    if (candidate.operatorMerge) {
+      if (candidate.wait?.reason !== "operator_merge") {
+        await wait(candidate, { reason: "operator_merge" }, `Why: ${candidate.operatorMerge}.`);
+      }
+      continue;
+    }
     const host =
       hosts.get(candidate.hostRepoPath) ?? githubRepo(params.github, candidate.hostRepoPath);
     hosts.set(candidate.hostRepoPath, host);
@@ -371,43 +465,43 @@ export async function runAutoMergeQueue(params: {
       );
     }
   }
-  const wait = async (
-    candidate: AutoMergeCandidate,
-    cause: WorkboardAutoMergeWaitCause,
-    detail?: string,
-  ) =>
-    await params.store.setAutoMergeWait(candidate.card.id, {
-      pullRequestUrl: candidate.url,
-      at: params.now(),
-      wait: cause,
-      notice: `**Auto-merge waits:** ${waitNotice(cause)}${detail ? ` ${detail}` : ""}`,
-    });
   /**
-   * A `mergeAccepted` PR's failed checks: its GitHub Actions jobs are re-run
-   * once per head; a failure after that, or one with nothing to re-run, is
-   * passed over with the failed checks named.
+   * A `mergeAccepted` PR's failed checks: once every workflow run at the head
+   * completed, each failed run's failed jobs are re-run, once per head (GitHub
+   * refuses a re-run while its run is in progress). A failure after that, or
+   * one with no failed workflow run, is passed over with the checks named.
    */
   const checksFailed = async (candidate: AutoMergeCandidate, token: string, repo: string) => {
     if (candidate.wait?.reason === "checks_failed") {
       return;
     }
-    const reran =
-      candidate.wait?.reason === "checks_rerun" &&
-      candidate.wait.headCommit === candidate.headCommit;
     const failed = await readFailedChecks(params.github, token, repo, candidate.headCommit);
     const named = failed.length ? namedChecks(failed) : "see the PR's checks";
-    const jobs = reran ? [] : failed.flatMap((check) => check.job ?? []);
-    if (jobs.length === 0) {
+    if (candidate.checksRerunHead === candidate.headCommit) {
       await wait(
         candidate,
         { reason: "checks_failed" },
-        reran ? `Failed again after one re-run: ${named}.` : `Failed: ${named}.`,
+        `Failed again after one re-run: ${named}.`,
       );
       return;
     }
+    const runs = await readWorkflowRuns(params.github, token, repo, candidate.headCommit);
+    if (runs.some((run) => !run.completed)) {
+      return;
+    }
+    const rerun = runs.filter((run) => run.failed);
+    if (rerun.length === 0) {
+      await wait(candidate, { reason: "checks_failed" }, `Failed: ${named}.`);
+      return;
+    }
     try {
-      for (const job of jobs) {
-        await githubApi(params.github, token, "POST", `/repos/${repo}/actions/jobs/${job}/rerun`);
+      for (const run of rerun) {
+        await githubApi(
+          params.github,
+          token,
+          "POST",
+          `/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`,
+        );
       }
     } catch (error) {
       await wait(
@@ -421,6 +515,7 @@ export async function runAutoMergeQueue(params: {
       candidate,
       { reason: "checks_rerun", headCommit: candidate.headCommit },
       `Re-ran: ${named}.`,
+      candidate.headCommit,
     );
   };
   for (const [repo, { token, queue }] of byRepo) {
@@ -450,6 +545,13 @@ export async function runAutoMergeQueue(params: {
         }
         if (pull.headCommit !== candidate.headCommit) {
           await wait(candidate, { reason: "head_moved" });
+          continue;
+        }
+        // The PR state sync reopens it once per publish for a round that merges the base.
+        if (candidate.mergeAccepted && pull.mergeable === "CONFLICTING") {
+          if (candidate.conflictReworked) {
+            await wait(candidate, { reason: "conflict" });
+          }
           continue;
         }
         // Marking it ready can start more checks, so it merges on a later pass.
@@ -502,10 +604,6 @@ export async function runAutoMergeQueue(params: {
         }
         if (pull.checks !== "SUCCESS") {
           break;
-        }
-        // The PR state sync reopens it for a rework round that merges the base.
-        if (candidate.mergeAccepted && pull.mergeable === "CONFLICTING") {
-          continue;
         }
         if (pull.mergeable !== "MERGEABLE") {
           break;

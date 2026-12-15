@@ -3,7 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import type { WorkboardAutoMergeWaitRecord, WorkboardCard } from "@openclaw/workboard-contract";
+import type {
+  WorkboardAutoMergeWaitRecord,
+  WorkboardCard,
+  WorkboardVerifierSettings,
+} from "@openclaw/workboard-contract";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { redactOperatorCard } from "./card-redaction.js";
@@ -20,6 +24,7 @@ import {
   removeTempRoots,
 } from "./node-ticket.test-support.js";
 import { projectWorkboardOverview } from "./overview.js";
+import type { PublishedReviewRound } from "./review-decisions.js";
 import { createWorkboardTools } from "./tools.js";
 
 const roots: string[] = [];
@@ -182,7 +187,16 @@ function acmeQueue() {
   /** An agent-accepted rung c card whose open PR `number` is on GitHub with green checks. */
   const candidate = (
     number: number,
-    options: { publishedAt?: number; checks?: string; wait?: WorkboardAutoMergeWaitRecord } = {},
+    options: {
+      publishedAt?: number;
+      checks?: string;
+      wait?: WorkboardAutoMergeWaitRecord;
+      checksRerunHead?: string;
+      conflictReworkAt?: number;
+      /** The published round, decided by the operator or the board's delegate when not the agent. */
+      round?: Partial<PublishedReviewRound>;
+      delegate?: `agent:${string}`;
+    } = {},
   ): WorkboardCard => {
     const url = `https://github.com/acme/app/pull/${number}`;
     github.openPulls.push(url);
@@ -220,18 +234,38 @@ function acmeQueue() {
                   state: "open",
                   checkedAt: 0,
                   ...(options.wait ? { autoMergeWait: options.wait } : {}),
+                  ...(options.checksRerunHead ? { checksRerunHead: options.checksRerunHead } : {}),
                 },
+                ...(options.conflictReworkAt === undefined
+                  ? {}
+                  : { conflictReworkAt: options.conflictReworkAt }),
               },
             },
           },
         },
       },
       reviewDecisions: publishedRounds([
-        { round: 0, verdict: "accept", decidedBy: "agent", rung: "c" },
-      ]),
+        {
+          round: 0,
+          verdict: "accept",
+          decidedBy: "agent",
+          rung: "c",
+          publishedAt: options.publishedAt ?? number,
+          ...options.round,
+        },
+      ]).map((row) =>
+        row.kind === "operator_decision" && options.delegate
+          ? Object.assign(row, { delegate: options.delegate })
+          : row,
+      ),
     };
   };
-  const run = (cards: WorkboardCard[], heldPaths?: string[], mergeAccepted?: true) =>
+  const run = (
+    cards: WorkboardCard[],
+    heldPaths?: string[],
+    mergeAccepted?: true,
+    verifier?: WorkboardVerifierSettings,
+  ) =>
     runAutoMergeQueue({
       store,
       github: github.access,
@@ -241,7 +275,8 @@ function acmeQueue() {
           id: "default",
           orchestration: {
             ...(heldPaths ? { heldPaths } : {}),
-            ...(mergeAccepted ? { mergeAccepted } : {}),
+            ...(mergeAccepted ? { mergeAccepted, mergeAcceptedSince: 0 } : {}),
+            ...(verifier ? { verifier } : {}),
           },
         },
       ],
@@ -277,16 +312,24 @@ describe("runAutoMergeQueue order", () => {
 describe("runAutoMergeQueue on a mergeAccepted board", () => {
   const waits = (queue: ReturnType<typeof acmeQueue>) =>
     queue.store.setAutoMergeWait.mock.calls.map(([id, input]) => [id, input.wait, input.notice]);
+  const reruns = (queue: ReturnType<typeof acmeQueue>) =>
+    queue.github.requests
+      .filter((request) => request.method === "POST" && request.url.includes("/rerun"))
+      .map((request) => request.url.replace("https://api.github.com/repos/acme/app", ""));
 
-  it("re-runs a failed Actions job once per head, then names the checks that failed again", async () => {
+  it("re-runs each failed workflow run once per head, then names the checks that failed again", async () => {
     const first = acmeQueue();
     const failing = first.candidate(5, { checks: "FAILURE" });
     first.github.queue.failedChecks.set("head-5", [
-      { id: 11, name: "check", actions: true },
+      { id: 11, name: "check" },
       { id: 12, name: "lint" },
     ]);
+    first.github.actionsRuns.set("head-5", ["failure", "success", "failure"]);
     await first.run([failing], undefined, true);
-    expect(first.github.queue.reruns).toEqual([11]);
+    expect(reruns(first)).toEqual([
+      "/actions/runs/1/rerun-failed-jobs",
+      "/actions/runs/3/rerun-failed-jobs",
+    ]);
     expect(waits(first)).toEqual([
       [
         "card-5",
@@ -296,15 +339,21 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
         ),
       ],
     ]);
+    expect(first.store.setAutoMergeWait.mock.calls[0]?.[1]).toMatchObject({
+      checksRerunHead: "head-5",
+    });
 
+    // The re-run head outlives a later wait, such as a red base branch.
     const again = acmeQueue();
     const reran = again.candidate(5, {
       checks: "FAILURE",
-      wait: { reason: "checks_rerun", headCommit: "head-5", since: 1 },
+      wait: { reason: "base_red", since: 1 },
+      checksRerunHead: "head-5",
     });
-    again.github.queue.failedChecks.set("head-5", [{ id: 13, name: "check", actions: true }]);
+    again.github.queue.failedChecks.set("head-5", [{ id: 13, name: "check" }]);
+    again.github.actionsRuns.set("head-5", ["failure"]);
     await again.run([reran], undefined, true);
-    expect(again.github.queue.reruns).toEqual([]);
+    expect(reruns(again)).toEqual([]);
     expect(waits(again)).toEqual([
       [
         "card-5",
@@ -317,16 +366,28 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
 
     // Without the board setting a failure is passed over unread, as before.
     const plain = acmeQueue();
-    plain.github.queue.failedChecks.set("head-5", [{ id: 11, name: "check", actions: true }]);
+    plain.github.actionsRuns.set("head-5", ["failure"]);
     await plain.run([plain.candidate(5, { checks: "FAILURE" })]);
-    expect(plain.github.queue.reruns).toEqual([]);
+    expect(reruns(plain)).toEqual([]);
     expect(waits(plain)).toEqual([["card-5", { reason: "checks_failed" }, expect.any(String)]]);
+  });
+
+  it("waits for a failed check's workflow runs to complete before re-running them", async () => {
+    const queue = acmeQueue();
+    queue.github.queue.failedChecks.set("head-5", [{ id: 11, name: "check" }]);
+    queue.github.actionsRuns.set("head-5", ["failure", null]);
+
+    await queue.run([queue.candidate(5, { checks: "FAILURE" })], undefined, true);
+
+    expect(reruns(queue)).toEqual([]);
+    expect(waits(queue)).toEqual([]);
   });
 
   it("names the failed checks on the card when GitHub refuses the re-run", async () => {
     const queue = acmeQueue();
     const failing = queue.candidate(5, { checks: "FAILURE" });
-    queue.github.queue.failedChecks.set("head-5", [{ id: 11, name: "check", actions: true }]);
+    queue.github.queue.failedChecks.set("head-5", [{ id: 11, name: "check" }]);
+    queue.github.actionsRuns.set("head-5", ["failure"]);
     queue.github.queue.failRerun = true;
 
     await queue.run([failing], undefined, true);
@@ -355,7 +416,83 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
       expect(queue.github.merges.map((merge) => merge.url)).toEqual(
         mergeAccepted ? ["https://github.com/acme/app/pull/8"] : [],
       );
+      // The PR state sync reopens it for a merge round; no notice comes first.
+      expect(waits(queue)).toEqual([]);
     }
+  });
+
+  it("tells the operator about a conflict the sync already reopened once", async () => {
+    const queue = acmeQueue();
+    const conflicting = queue.candidate(9, { conflictReworkAt: 1 });
+    queue.github.conflictingPulls.add("https://github.com/acme/app/pull/9");
+
+    await queue.run([conflicting], undefined, true);
+
+    expect(waits(queue)).toEqual([
+      ["card-9", { reason: "conflict" }, expect.stringContaining("move the card to todo")],
+    ]);
+  });
+
+  it("merges a delegate's accept only after an accept verdict and a passed verification", async () => {
+    const verifier = { agentId: "verifier", model: "openai/gpt-5.5" };
+    const delegate = "agent:chef" as const;
+    const unverified = [
+      [
+        { verdict: "rework" as const, decidedBy: undefined },
+        "the board automation's verdict was rework",
+      ],
+      [
+        { verdict: "missed" as const, decidedBy: undefined },
+        "the board automation posted no verdict",
+      ],
+      [{ decidedBy: undefined }, "the round has no verification"],
+      [
+        { decidedBy: undefined, verification: { verdict: "error" as const } },
+        "the round's verification did not pass (error)",
+      ],
+    ] as const;
+    for (const [round, why] of unverified) {
+      const queue = acmeQueue();
+      await queue.run([queue.candidate(5, { round, delegate })], undefined, true, verifier);
+      expect(queue.github.merges).toEqual([]);
+      expect(waits(queue)).toEqual([
+        [
+          "card-5",
+          { reason: "operator_merge" },
+          expect.stringMatching(
+            new RegExp(`needs the operator's merge.*${why.replace(/[()]/g, "\\$&")}`),
+          ),
+        ],
+      ]);
+    }
+
+    const passed = acmeQueue();
+    await passed.run(
+      [
+        passed.candidate(5, {
+          round: { decidedBy: undefined, verification: { verdict: "pass" } },
+          delegate,
+        }),
+      ],
+      undefined,
+      true,
+      verifier,
+    );
+    expect(passed.github.merges.map((merge) => merge.url)).toEqual([
+      "https://github.com/acme/app/pull/5",
+    ]);
+
+    // The operator's own accept merges whatever the automation said.
+    const own = acmeQueue();
+    await own.run(
+      [own.candidate(5, { round: { verdict: "rework", decidedBy: undefined } })],
+      undefined,
+      true,
+      verifier,
+    );
+    expect(own.github.merges.map((merge) => merge.url)).toEqual([
+      "https://github.com/acme/app/pull/5",
+    ]);
   });
 });
 
