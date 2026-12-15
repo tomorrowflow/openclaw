@@ -319,6 +319,38 @@ describe("projectWorkboardOverview", () => {
     expect(result.shipped.map((row) => row.cardId)).toEqual(["merged-by-hand", "checks-wait"]);
   });
 
+  it("puts a PR the merge step leaves to the operator in front of the operator until it is merged or closed", () => {
+    const accept = { round: 0, verdict: "accept" as const, decidedBy: "operator" as const };
+    const waits = (reason: "operator_merge" | "conflict", state: WorkboardPullRequestState) => ({
+      status: "done" as const,
+      worktree: published(NOW - DAY, accept, {
+        state,
+        checkedAt: NOW - HOUR,
+        autoMergeWait: { reason, since: NOW - 2 * HOUR },
+      }),
+    });
+    const result = overview([
+      card("delegate-accept", waits("operator_merge", "open")),
+      card("conflict", waits("conflict", "open")),
+      card("merged-on-github", waits("operator_merge", "merged")),
+    ]);
+
+    expect(result.needsYou).toEqual([
+      expect.objectContaining({
+        cardId: "delegate-accept",
+        reason: "operator_merge",
+        waitingSince: NOW - 2 * HOUR,
+        pullRequestUrl: PR,
+      }),
+      expect.objectContaining({
+        cardId: "conflict",
+        reason: "conflict",
+        waitingSince: NOW - 2 * HOUR,
+        pullRequestUrl: PR,
+      }),
+    ]);
+  });
+
   it("keeps a draft an agent published to rework in flight until it reopens", () => {
     const result = overview([
       card("agent-rework", {

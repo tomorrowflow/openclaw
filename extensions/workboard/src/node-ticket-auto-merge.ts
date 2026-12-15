@@ -30,6 +30,9 @@ const PULL_FILES_PER_PAGE = 30;
 const MAX_PULL_FILE_PAGES = 100;
 // A failure notice names this many failed checks.
 const MAX_NAMED_CHECKS = 5;
+// GitHub cancels an Actions job after 6 hours (its default timeout), so checks
+// still unfinished after that are queued, waiting for approval, or paused.
+const CHECKS_STUCK_MS = 6 * 60 * 60_000;
 
 type AutoMergeCandidate = {
   card: WorkboardCard;
@@ -376,8 +379,11 @@ function namedChecks(checks: readonly FailedCheck[]): string {
   return `${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
+/** A wait the operator is told about; `checks_pending` is recorded without a notice. */
+type NoticedWait = Exclude<WorkboardAutoMergeWaitCause, { reason: "checks_pending" }>;
+
 const WAIT_NOTICES: Record<
-  Exclude<WorkboardAutoMergeWait, "held_path" | "checks_rerun">,
+  Exclude<WorkboardAutoMergeWait, "held_path" | "checks_rerun" | "checks_pending" | "checks_stuck">,
   string
 > = {
   base_red:
@@ -394,12 +400,14 @@ const WAIT_NOTICES: Record<
     "the PR conflicts with its base branch, and its one conflict round already ran, so move the card to todo to run another merge round. It merges once that round is accepted.",
 };
 
-function waitNotice(wait: WorkboardAutoMergeWaitCause): string {
+function waitNotice(wait: NoticedWait): string {
   switch (wait.reason) {
     case "held_path":
       return `the PR touches a held path (${wait.paths.map((path) => `\`${path}\``).join(", ")}), which only the operator merges. It stays open for the operator; the PRs behind it merge meanwhile.`;
     case "checks_rerun":
       return "this PR's checks failed, so Workboard re-ran the failed jobs once. It merges if they pass.";
+    case "checks_stuck":
+      return "this PR's checks have not finished 6 hours after Workboard first saw them unfinished, and the merge waits for them. A queued, paused, or approval-waiting workflow does not finish on its own; check the PR's runs on GitHub.";
     default:
       return WAIT_NOTICES[wait.reason];
   }
@@ -417,7 +425,9 @@ function waitNotice(wait: WorkboardAutoMergeWaitCause): string {
  * accepted commit, its own checks passed, and, on a board with `heldPaths`,
  * its diff touches none of them; the merge names that commit, so a push that
  * lands meanwhile makes GitHub refuse it. Pending checks or an unknown
- * mergeability hold the queue; a conflict is the PR state sync's to reopen.
+ * mergeability hold the queue, and checks still pending 6 hours after the
+ * queue first saw them get one notice per head; a conflict is the PR state
+ * sync's to reopen.
  * Failed or missing checks, a moved head, and a held path pass the PR over
  * with a notice, once per cause; a file list GitHub did not give whole holds
  * the PR with a warning until a later pass reads it. On a `mergeAccepted`
@@ -443,7 +453,7 @@ export async function runAutoMergeQueue(params: {
     .toSorted((a, b) => a.publishedAt - b.publishedAt);
   const wait = async (
     candidate: AutoMergeCandidate,
-    cause: WorkboardAutoMergeWaitCause,
+    cause: NoticedWait,
     detail?: string,
     checksRerunHead?: string,
   ) =>
@@ -482,6 +492,30 @@ export async function runAutoMergeQueue(params: {
     }
   }
   /**
+   * Unfinished checks at the accepted head: the first sight is recorded
+   * without a notice, and the operator is told once per head when they are
+   * still unfinished {@link CHECKS_STUCK_MS} later.
+   */
+  const checksPending = async (candidate: AutoMergeCandidate) => {
+    const current = candidate.wait;
+    const atHead =
+      current && "headCommit" in current && current.headCommit === candidate.headCommit;
+    if (atHead && current.reason === "checks_stuck") {
+      return;
+    }
+    if (!atHead || current.reason !== "checks_pending") {
+      await params.store.setAutoMergeWait(candidate.card.id, {
+        pullRequestUrl: candidate.url,
+        at: params.now(),
+        wait: { reason: "checks_pending", headCommit: candidate.headCommit },
+      });
+      return;
+    }
+    if (params.now() - current.since >= CHECKS_STUCK_MS) {
+      await wait(candidate, { reason: "checks_stuck", headCommit: candidate.headCommit });
+    }
+  };
+  /**
    * A `mergeAccepted` PR's failed checks: once every workflow run at the head
    * completed, each failed run's failed jobs are re-run, once per head (GitHub
    * refuses a re-run while its run is in progress). A failure after that, or
@@ -503,6 +537,7 @@ export async function runAutoMergeQueue(params: {
     }
     const runs = await readWorkflowRuns(params.github, token, repo, candidate.headCommit);
     if (runs.some((run) => !run.completed)) {
+      await checksPending(candidate);
       return;
     }
     const rerun = runs.filter((run) => run.failed);
@@ -619,6 +654,7 @@ export async function runAutoMergeQueue(params: {
           }
         }
         if (pull.checks !== "SUCCESS") {
+          await checksPending(candidate);
           break;
         }
         if (pull.mergeable !== "MERGEABLE") {
