@@ -200,9 +200,22 @@ export async function nodeVerificationStep(
     : undefined;
 }
 
-/** The card's verify worktree name for a round: `verify-<card8>-r<round>`. */
+/** The card's verify name for a round: `verify-<card8>-r<round>`, the session key's stem. */
 function verificationName(card: WorkboardCard, round: number): string {
   return `verify-${sanitizeSessionSegment(card.id.slice(0, 8), "card")}-r${round}`;
+}
+
+/**
+ * The verify worktree folder: the cross-verifier gets its own (`xverify-...`) so a reset or
+ * removal in one slot never takes the folder the other slot's session works in. Records written
+ * before the split keep their stored `path`, which settle and cleanup read.
+ */
+function verificationWorktreeName(
+  card: WorkboardCard,
+  round: number,
+  slot: VerificationSlot,
+): string {
+  return `${slot === "crossVerification" ? "x" : ""}${verificationName(card, round)}`;
 }
 
 /**
@@ -620,7 +633,7 @@ async function startNodeVerification(
   const key = verificationSessionKey(card, round, slot, verifier, failedModels.length, reportRetry);
   const verifyPath = path.posix.join(
     round.target.worktreesRoot,
-    verificationName(card, round.round),
+    verificationWorktreeName(card, round.round, slot),
   );
   const startedAt = fallthrough?.startedAt ?? params.now();
   const facts = { round: round.round, headCommit: round.handoff.headCommit, startedAt };
