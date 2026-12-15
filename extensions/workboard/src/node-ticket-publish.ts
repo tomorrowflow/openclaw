@@ -410,51 +410,113 @@ function withoutReworkMarker(pull: { title: string; body: string }): {
   };
 }
 
+/** A published PR as GitHub reports it when its rework round is about to start. */
+export type ReworkPullRequest = {
+  url: string;
+  token: string;
+  path: string;
+  title: string;
+  body: string;
+  /** Whether it conflicts with its base now; absent while GitHub still computes it. */
+  conflicts?: boolean;
+  head?: string;
+};
+
 /**
- * Marks the card's open PR as not accepted when a published round goes back
- * for rework, so the PR alone tells nobody should merge it. Returns what
- * failed instead of throwing, so the rework round starts regardless.
+ * Reads the card's open published PR once before its rework round starts.
+ * Undefined when it is not open or the host clone's origin names another
+ * repository, whose PR of the same number is unrelated.
  */
-export async function markPullRequestRework(params: {
-  github: WorkboardGitHubAccess;
-  card: WorkboardCard;
-  round: number;
-}): Promise<string | undefined> {
-  const { card, round } = params;
+export async function readReworkPullRequest(
+  github: WorkboardGitHubAccess,
+  card: WorkboardCard,
+): Promise<ReworkPullRequest | { url: string; error: string } | undefined> {
   const target = nodeTicketTarget(card);
   const handoff = target?.worktree?.handoff;
   if (!target || handoff?.phase !== "published") {
     return undefined;
   }
-  const url = GITHUB_PULL_URL_PATTERN.exec(handoff.pullRequestUrl);
+  const url = handoff.pullRequestUrl;
+  const match = GITHUB_PULL_URL_PATTERN.exec(url);
   try {
-    const { repo, token } = await githubRepo(params.github, target.hostRepoPath);
-    // A re-pointed origin must not retitle an unrelated PR with the same number.
-    if (url?.[1]?.toLowerCase() !== repo.toLowerCase()) {
+    const { repo, token } = await githubRepo(github, target.hostRepoPath);
+    if (match?.[1]?.toLowerCase() !== repo.toLowerCase()) {
       return undefined;
     }
-    const path = `/repos/${repo}/pulls/${url[2]}`;
-    const pull = await githubApi(params.github, token, "GET", path);
+    const path = `/repos/${repo}/pulls/${match[2]}`;
+    const pull = await githubApi(github, token, "GET", path);
     if (!isRecord(pull) || pull.state !== "open") {
       return undefined;
     }
-    const clean = withoutReworkMarker({
+    return {
+      url,
+      token,
+      path,
       title: typeof pull.title === "string" ? pull.title : card.title,
       body: typeof pull.body === "string" ? pull.body : "",
-    });
-    const title = `[not accepted, rework round ${round}] ${clean.title}`;
-    const body = [
-      `**Not accepted.** The Workboard sent round ${round - 1} back for rework; don't merge until the card is done again.`,
-      clean.body,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    if (title !== pull.title || body !== pull.body) {
-      await githubApi(params.github, token, "PATCH", path, { title, body });
-    }
+      ...(typeof pull.mergeable === "boolean" ? { conflicts: !pull.mergeable } : {}),
+      ...(isRecord(pull.head) && typeof pull.head.sha === "string" ? { head: pull.head.sha } : {}),
+    };
+  } catch (error) {
+    return { url, error: formatErrorMessage(error) };
+  }
+}
+
+/**
+ * Takes the not-accepted marker off the read PR when its accepted round goes
+ * back to done without running. Returns what failed instead of throwing.
+ */
+export async function unmarkPullRequestRework(
+  github: WorkboardGitHubAccess,
+  pull: ReworkPullRequest,
+): Promise<string | undefined> {
+  const clean = withoutReworkMarker(pull);
+  if (clean.title === pull.title && clean.body === pull.body) {
+    return undefined;
+  }
+  try {
+    await githubApi(github, pull.token, "PATCH", pull.path, clean);
     return undefined;
   } catch (error) {
-    return `Rework round ${round} goes ahead, but ${handoff.pullRequestUrl} could not be marked as not accepted: ${formatErrorMessage(error)}. Don't merge it until the card is done again.`;
+    return `Its title still says it is not accepted: ${formatErrorMessage(error)}. Remove the marker on GitHub.`;
+  }
+}
+
+/**
+ * Marks the read PR as not accepted when a published round goes back for
+ * rework, so the PR alone tells nobody should merge it. Returns what failed
+ * instead of throwing, so the rework round starts regardless.
+ */
+export async function markPullRequestRework(params: {
+  github: WorkboardGitHubAccess;
+  pull: ReworkPullRequest | { url: string; error: string } | undefined;
+  round: number;
+}): Promise<string | undefined> {
+  const { pull, round } = params;
+  const failed = (error: string) =>
+    `Rework round ${round} goes ahead, but ${pull?.url} could not be marked as not accepted: ${error}. Don't merge it until the card is done again.`;
+  if (!pull) {
+    return undefined;
+  }
+  if ("error" in pull) {
+    return failed(pull.error);
+  }
+  const clean = withoutReworkMarker(pull);
+  const title = `[not accepted, rework round ${round}] ${clean.title}`;
+  const body = [
+    `**Not accepted.** The Workboard sent round ${round - 1} back for rework; don't merge until the card is done again.`,
+    clean.body,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  if (title === pull.title && body === pull.body) {
+    return undefined;
+  }
+  try {
+    await githubApi(params.github, pull.token, "PATCH", pull.path, { title, body });
+    return undefined;
+  } catch (error) {
+    return failed(formatErrorMessage(error));
   }
 }
 

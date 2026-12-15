@@ -113,6 +113,9 @@ function normalizeNodeHandoff(value: unknown): WorkboardNodeHandoff | undefined 
     ...(slotWaitNotedAt !== undefined ? { slotWaitNotedAt } : {}),
     ...(pullRequest ? { pullRequest } : {}),
     ...(conflictReworkAt !== undefined ? { conflictReworkAt } : {}),
+    ...(conflictReworkAt !== undefined && value.conflictReworkFromDone === true
+      ? { conflictReworkFromDone: true as const }
+      : {}),
   };
 }
 

@@ -445,7 +445,9 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       worktreePath: string;
       body: string;
       applies: (card: WorkboardCard) => boolean;
-      status?: "backlog" | "review";
+      status?: "backlog" | "review" | "done";
+      /** The notice ends a conflict round before it ran, so the next conflict reopens the publish. */
+      endsConflictRound?: true;
     },
     scope?: WorkboardMutationScope,
   ): Promise<void> {
@@ -467,15 +469,24 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             return undefined;
           }
           const roundStart = handoff.phase === "published" ? handoff.publishedAt : handoff.askedAt;
-          const posted = card.metadata?.comments?.some(
-            (comment) => comment.createdAt > roundStart && comment.body === input.body,
-          );
+          // Ending a conflict round must move reviewFrom past its conflict
+          // comment, even when an earlier round posted the same notice.
+          const posted =
+            !input.endsConflictRound &&
+            card.metadata?.comments?.some(
+              (comment) => comment.createdAt > roundStart && comment.body === input.body,
+            );
           if (posted) {
             return input.status && card.status !== input.status
               ? { status: input.status }
               : undefined;
           }
           const now = Date.now();
+          let kept = handoff;
+          if (handoff.phase === "published" && input.endsConflictRound) {
+            const { conflictReworkAt: _at, conflictReworkFromDone: _fromDone, ...rest } = handoff;
+            kept = rest;
+          }
           return {
             ...(input.status ? { status: input.status } : {}),
             metadata: {
@@ -491,8 +502,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
                   worktree: {
                     ...target.worktree,
                     // Comments never answer a grilling question, so it keeps no cutoff.
-                    handoff:
-                      handoff.phase === "grilling" ? handoff : { ...handoff, reviewFrom: now },
+                    handoff: handoff.phase === "grilling" ? handoff : { ...kept, reviewFrom: now },
                   },
                 },
               },
