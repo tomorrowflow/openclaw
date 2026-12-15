@@ -1797,7 +1797,51 @@ fixed.
 passed over or the queue halts, so each notice is posted once; a `held_path`
 wait also carries the matched `paths` and the `headCommit` they were read at.
 A failure warns, and the next pass retries. An operator's decision at c, a
-rework verdict, and rounds at a or b never merge here.
+rework verdict, and rounds at a or b never merge here, unless the board sets
+`mergeAccepted`.
+
+<a id="merge-accepted-rounds" />
+
+**Merge accepted rounds (FAC-79):** a board's `orchestration.mergeAccepted`,
+set only through `workboard.boards.upsert`, has the same queue merge every
+round accepted on the board: by you, by the board's `operatorDelegate`, or
+by an agent at any rung. It is off by default; `mergeAccepted: false` or
+`null` turns it off again.
+
+```json5
+{
+  id: "glovebox",
+  orchestration: { mergeAccepted: true },
+}
+```
+
+A candidate is a done ticket whose last decision was a published accept,
+with its PR open or still a draft. The base-branch halt, the one merge per
+repository per pass, the moved-head check, and `heldPaths` apply as above.
+"Checks" are the head's combined checks, as for rung c: Workboard does not
+read branch protection, so a repository without required checks still waits
+for every check on the PR, and a PR whose head has no checks at all is passed
+over for you (`checks_missing`). On such a board:
+
+- A draft PR is marked ready for review, and the queue waits for the next pass,
+  since that can start more checks.
+- Failed checks get one re-run: Workboard re-runs the failed GitHub Actions
+  jobs of the accepted head (`POST /repos/{repo}/actions/jobs/{id}/rerun`,
+  which needs the token's Actions write permission) and records
+  `autoMergeWait: {reason: "checks_rerun", headCommit}` with a notice naming
+  them. If they fail again, or nothing failed was an Actions job, or GitHub
+  refuses the re-run, the PR is passed over as `checks_failed` with a notice
+  naming the failed checks and their links.
+- A PR that conflicts with its base is passed over instead of holding the
+  queue. The PR state sync's [conflict rework](#pr-state-sync) reopens it for
+  a rework round that merges the base, once per publish; that round's accept
+  is merged like any other.
+
+On every board, the conflict rework's comment names the conflicting files
+(`Conflicting files: ...`, at most 20): the sync fetches the PR's base branch
+into the host clone with the repository's token and runs
+`git merge-tree --write-tree --name-only` against the published head. When git
+cannot tell, the comment names none.
 
 **Merge digest:** `workboard.cards.mergeDigest {boardId, since}` lists every PR
 merged at or after `since` (epoch ms; default the last 24 hours) whose last

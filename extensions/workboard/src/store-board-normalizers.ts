@@ -168,6 +168,9 @@ function normalizeOrchestration(
   const heldPaths = Object.hasOwn(record, "heldPaths")
     ? normalizeHeldPaths(record.heldPaths)
     : fallback?.heldPaths;
+  const mergeAccepted = Object.hasOwn(record, "mergeAccepted")
+    ? normalizeMergeAccepted(record.mergeAccepted)
+    : fallback?.mergeAccepted;
   const verifier = Object.hasOwn(record, "verifier")
     ? normalizeVerifier(record.verifier, "verifier")
     : fallback?.verifier;
@@ -207,6 +210,7 @@ function normalizeOrchestration(
     ...(targetRoutes?.length ? { targetRoutes } : {}),
     ...(classRungs && Object.keys(classRungs).length ? { classRungs } : {}),
     ...(heldPaths?.length ? { heldPaths } : {}),
+    ...(mergeAccepted ? { mergeAccepted } : {}),
     ...(verifier ? { verifier } : {}),
     ...(crossVerifier ? { crossVerifier } : {}),
     ...(preview ? { preview } : {}),
@@ -218,6 +222,17 @@ function normalizeOrchestration(
     ...(secrets ? { secrets } : {}),
   };
   return Object.keys(next).length ? next : undefined;
+}
+
+// `false` or `null` turns it off.
+function normalizeMergeAccepted(value: unknown): true | undefined {
+  if (value === true) {
+    return true;
+  }
+  if (value === false || value === null) {
+    return undefined;
+  }
+  throw new Error("mergeAccepted must be true, false, or null.");
 }
 
 // `feed: null` turns the feed off.

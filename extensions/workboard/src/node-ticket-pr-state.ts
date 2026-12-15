@@ -5,11 +5,13 @@ import { runAutoMergeQueue } from "./node-ticket-auto-merge.js";
 import {
   GITHUB_PULL_URL_PATTERN,
   githubApi,
+  githubGitEnv,
+  githubRemote,
   githubRepo,
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
 import { watchMergeRegressions } from "./node-ticket-regressions.js";
-import { nodeTicketTarget } from "./node-ticket.js";
+import { hostGit, nodeTicketTarget } from "./node-ticket.js";
 import type { WorkboardStore } from "./store.js";
 
 export const PULL_REQUEST_SYNC_INTERVAL_MS = 10 * 60_000;
@@ -24,6 +26,9 @@ type TrackedPullRequest = {
   url: string;
   repo: string;
   number: number;
+  headCommit: string;
+  /** A conflict already reopened this publish; its files are not read again. */
+  conflictReopened: boolean;
 };
 
 /** A published PR whose state can still change: not yet seen merged or closed. */
@@ -51,6 +56,8 @@ function trackedPullRequest(card: WorkboardCard): TrackedPullRequest | undefined
         url: handoff.pullRequestUrl,
         repo: match[1].toLowerCase(),
         number: Number(match[2]),
+        headCommit: handoff.headCommit,
+        conflictReopened: handoff.conflictReworkAt !== undefined,
       }
     : undefined;
 }
@@ -74,7 +81,7 @@ function groupBy<K, T>(items: readonly T[], key: (item: T) => K): Map<K, T[]> {
 const PULL_STATES_QUERY = `query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(first: ${PULLS_PER_PAGE}, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes { number state isDraft mergeable mergedAt mergeCommit { oid } }
+      nodes { number state isDraft mergeable baseRefName mergedAt mergeCommit { oid } }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -140,10 +147,59 @@ async function pullStatesPage(
 }
 
 /**
+ * The files that conflict when `headCommit` merges into the base branch: the
+ * base is fetched into the host clone, which holds the published head, and
+ * `git merge-tree` names them. Undefined when git cannot tell, so the
+ * conflict comment names none.
+ */
+async function conflictingFiles(params: {
+  github: WorkboardGitHubAccess;
+  token: string;
+  repo: string;
+  hostRepoPath: string;
+  baseRefName: string;
+  headCommit: string;
+}): Promise<string[] | undefined> {
+  const base = `refs/remotes/origin/${params.baseRefName}`;
+  const fetched = await hostGit(
+    params.hostRepoPath,
+    [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      githubRemote(params.github, params.repo),
+      `+refs/heads/${params.baseRefName}:${base}`,
+    ],
+    githubGitEnv(params.token),
+  );
+  if (fetched.code !== 0) {
+    return undefined;
+  }
+  const merged = await hostGit(params.hostRepoPath, [
+    "merge-tree",
+    "--write-tree",
+    "--name-only",
+    "--no-messages",
+    base,
+    params.headCommit,
+  ]);
+  // Exit 1 is a merge with conflicts; the first line is the tree written.
+  if (merged.code !== 1) {
+    return undefined;
+  }
+  const files = merged.stdout
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim());
+  return [...new Set(files.filter(Boolean))];
+}
+
+/**
  * Reads the GitHub state of every published node ticket PR not yet seen
  * merged or closed, with one paged GraphQL query per repository, and records the
  * changed ones. A done ticket whose open PR conflicts with its base is reopened
- * for a rework round that merges the base. Repositories and tokens come from
+ * for a rework round that merges the base, with the conflicting files named
+ * when git can tell. Repositories and tokens come from
  * the host clones' origins, as for the publish. A failure leaves the last known
  * state and warns.
  */
@@ -174,7 +230,7 @@ export async function syncPullRequestStates(params: {
   for (const [repo, { token, items }] of byRepo) {
     const wanted = groupBy(items, (item) => item.number);
     const found = new Map<number, PullRequestRead>();
-    const conflicting = new Set<number>();
+    const conflicting = new Map<number, string | undefined>();
     try {
       let after: string | undefined;
       for (let page = 1; page <= MAX_PAGES_PER_REPO && found.size < wanted.size; page += 1) {
@@ -189,7 +245,10 @@ export async function syncPullRequestStates(params: {
           }
           // GitHub computes mergeability lazily: UNKNOWN now resolves by a later sync.
           if (pull.state === "OPEN" && pull.mergeable === "CONFLICTING") {
-            conflicting.add(pull.number);
+            conflicting.set(
+              pull.number,
+              typeof pull.baseRefName === "string" ? pull.baseRefName : undefined,
+            );
           }
         }
         if (!next) {
@@ -211,12 +270,26 @@ export async function syncPullRequestStates(params: {
         });
       }
     }
-    for (const number of conflicting) {
+    for (const [number, baseRefName] of conflicting) {
       for (const item of wanted.get(number) ?? []) {
+        if (item.conflictReopened) {
+          continue;
+        }
+        const files = baseRefName
+          ? await conflictingFiles({
+              github: params.github,
+              token,
+              repo,
+              hostRepoPath: item.hostRepoPath,
+              baseRefName,
+              headCommit: item.headCommit,
+            })
+          : undefined;
         await params.store.reopenConflictingPullRequest(item.card.id, {
           worktreePath: item.worktreePath,
           pullRequestUrl: item.url,
           now: checkedAt,
+          ...(files?.length ? { files } : {}),
         });
       }
     }

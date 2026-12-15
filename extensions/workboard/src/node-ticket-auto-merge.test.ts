@@ -159,7 +159,7 @@ describe("rung c auto-merge", () => {
     moved.github.queue.pullHeads.set(PR, "f".repeat(40));
     await moved.syncPass();
     expect(moved.github.merges).toEqual([]);
-    expect(await moved.lastComment()).toContain("no longer the commit the agent accepted");
+    expect(await moved.lastComment()).toContain("no longer the accepted commit");
 
     const atB = await acceptedTicket("b");
     atB.github.queue.pullChecks.set(PR, "SUCCESS");
@@ -231,12 +231,20 @@ function acmeQueue() {
       ]),
     };
   };
-  const run = (cards: WorkboardCard[], heldPaths?: string[]) =>
+  const run = (cards: WorkboardCard[], heldPaths?: string[], mergeAccepted?: true) =>
     runAutoMergeQueue({
       store,
       github: github.access,
       cards,
-      boards: [{ id: "default", ...(heldPaths ? { orchestration: { heldPaths } } : {}) }],
+      boards: [
+        {
+          id: "default",
+          orchestration: {
+            ...(heldPaths ? { heldPaths } : {}),
+            ...(mergeAccepted ? { mergeAccepted } : {}),
+          },
+        },
+      ],
       now: () => 1,
       warn,
     });
@@ -263,6 +271,91 @@ describe("runAutoMergeQueue order", () => {
     expect(queue.github.merges.map((merge) => merge.url)).toEqual([
       "https://github.com/acme/app/pull/8",
     ]);
+  });
+});
+
+describe("runAutoMergeQueue on a mergeAccepted board", () => {
+  const waits = (queue: ReturnType<typeof acmeQueue>) =>
+    queue.store.setAutoMergeWait.mock.calls.map(([id, input]) => [id, input.wait, input.notice]);
+
+  it("re-runs a failed Actions job once per head, then names the checks that failed again", async () => {
+    const first = acmeQueue();
+    const failing = first.candidate(5, { checks: "FAILURE" });
+    first.github.queue.failedChecks.set("head-5", [
+      { id: 11, name: "check", actions: true },
+      { id: 12, name: "lint" },
+    ]);
+    await first.run([failing], undefined, true);
+    expect(first.github.queue.reruns).toEqual([11]);
+    expect(waits(first)).toEqual([
+      [
+        "card-5",
+        { reason: "checks_rerun", headCommit: "head-5" },
+        expect.stringContaining(
+          "Re-ran: [check](https://github.com/acme/app/runs/11), [lint](https://github.com/acme/app/runs/12).",
+        ),
+      ],
+    ]);
+
+    const again = acmeQueue();
+    const reran = again.candidate(5, {
+      checks: "FAILURE",
+      wait: { reason: "checks_rerun", headCommit: "head-5", since: 1 },
+    });
+    again.github.queue.failedChecks.set("head-5", [{ id: 13, name: "check", actions: true }]);
+    await again.run([reran], undefined, true);
+    expect(again.github.queue.reruns).toEqual([]);
+    expect(waits(again)).toEqual([
+      [
+        "card-5",
+        { reason: "checks_failed" },
+        expect.stringContaining(
+          "Failed again after one re-run: [check](https://github.com/acme/app/runs/13).",
+        ),
+      ],
+    ]);
+
+    // Without the board setting a failure is passed over unread, as before.
+    const plain = acmeQueue();
+    plain.github.queue.failedChecks.set("head-5", [{ id: 11, name: "check", actions: true }]);
+    await plain.run([plain.candidate(5, { checks: "FAILURE" })]);
+    expect(plain.github.queue.reruns).toEqual([]);
+    expect(waits(plain)).toEqual([["card-5", { reason: "checks_failed" }, expect.any(String)]]);
+  });
+
+  it("names the failed checks on the card when GitHub refuses the re-run", async () => {
+    const queue = acmeQueue();
+    const failing = queue.candidate(5, { checks: "FAILURE" });
+    queue.github.queue.failedChecks.set("head-5", [{ id: 11, name: "check", actions: true }]);
+    queue.github.queue.failRerun = true;
+
+    await queue.run([failing], undefined, true);
+
+    expect(queue.warn).not.toHaveBeenCalled();
+    expect(waits(queue)).toEqual([
+      [
+        "card-5",
+        { reason: "checks_failed" },
+        expect.stringContaining(
+          "Failed: [check](https://github.com/acme/app/runs/11). Workboard could not re-run them:",
+        ),
+      ],
+    ]);
+  });
+
+  it("passes over a conflicting PR to merge the next one, where rung c alone holds the queue", async () => {
+    for (const mergeAccepted of [true, undefined] as const) {
+      const queue = acmeQueue();
+      const conflicting = queue.candidate(9, { publishedAt: 0 });
+      queue.github.conflictingPulls.add("https://github.com/acme/app/pull/9");
+      const next = queue.candidate(8, { publishedAt: 1 });
+
+      await queue.run([conflicting, next], undefined, mergeAccepted);
+
+      expect(queue.github.merges.map((merge) => merge.url)).toEqual(
+        mergeAccepted ? ["https://github.com/acme/app/pull/8"] : [],
+      );
+    }
   });
 });
 

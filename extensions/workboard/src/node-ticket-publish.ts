@@ -228,7 +228,7 @@ type DraftPullRequest = {
  * REST cannot take a PR out of draft; only the GraphQL mutation can. GraphQL
  * answers 200 with `errors` on failure, so they are checked here.
  */
-async function markReadyForReview(
+export async function markReadyForReview(
   access: WorkboardGitHubAccess,
   token: string,
   pullRequestId: string,
@@ -244,6 +244,22 @@ async function markReadyForReview(
       `GitHub could not mark the PR ready for review: ${JSON.stringify(errors[0]).slice(0, 300)}`,
     );
   }
+}
+
+export function githubRemote(access: WorkboardGitHubAccess, repo: string): string {
+  return access.remoteUrl?.(repo) ?? `https://github.com/${repo}.git`;
+}
+
+/** The token travels as an environment-only header, never in argv or the clone's config. */
+export function githubGitEnv(token: string): NodeJS.ProcessEnv {
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+  };
 }
 
 /** The host clone's GitHub repository and the operator's token for it. */
@@ -331,23 +347,10 @@ async function pushAndOpenDraft(
   if (mergedUrl && isRecord(merged) && isRecord(merged.head)) {
     return { url: mergedUrl, mergedHead: String(merged.head.sha) };
   }
-  // The token travels as an environment-only header, never in argv or the clone's config.
-  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
   await requireHostGit(
     hostRepoPath,
-    [
-      "push",
-      "--quiet",
-      access.remoteUrl?.(repo) ?? `https://github.com/${repo}.git`,
-      `${headCommit}:refs/heads/${branch}`,
-    ],
-    {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-      GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
-    },
+    ["push", "--quiet", githubRemote(access, repo), `${headCommit}:refs/heads/${branch}`],
+    githubGitEnv(token),
   );
   if (existing) {
     const number = isRecord(first) ? first.number : undefined;
