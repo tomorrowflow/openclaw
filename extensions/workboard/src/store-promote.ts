@@ -1,4 +1,5 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
+import { importedAcceptBaseCheck } from "./node-ticket-acceptance.js";
 import { appendComment, assertCanMutateClaimedCard } from "./store-card-helpers.js";
 import { WorkboardEnrichmentStore } from "./store-enrichment.js";
 import type {
@@ -41,6 +42,10 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
     const addLabels = normalizeLabelChange(options.addLabels, "addLabels");
     const removeLabels = normalizeLabelChange(options.removeLabels, "removeLabels");
     const changesLabels = options.addLabels !== undefined || options.removeLabels !== undefined;
+    const baseCheck =
+      options.actor && status === "done"
+        ? await importedAcceptBaseCheck(await this.requireCard(id))
+        : undefined;
     return await this.enqueueMutation(async () => {
       const result = await this.updateLatestCard(
         id,
@@ -62,6 +67,7 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
           enforceStatusHolds: true,
           expectedUpdatedAt: options.expectedUpdatedAt,
           actor: options.actor,
+          baseCheck,
         },
       );
       return result.card;

@@ -207,6 +207,28 @@ async function baseMerge(
   return { kind: "unchecked", base, reason: gitFailure(merge) };
 }
 
+/** An imported round's base merge, checked for the head it names before the move's queued write. */
+export type ImportedAcceptBaseCheck = { headCommit: string; merge: BaseMerge };
+
+/**
+ * Checks an imported round's head against its base branch for an agent's move
+ * to done. It runs before the store's write queue, which serves every board,
+ * so the fetch holds up only the agent that moves.
+ */
+export async function importedAcceptBaseCheck(
+  card: WorkboardCard,
+): Promise<ImportedAcceptBaseCheck | undefined> {
+  const target = nodeTicketTarget(card);
+  const handoff = target?.worktree?.handoff;
+  if (!target || handoff?.phase !== "imported" || card.status === "done") {
+    return undefined;
+  }
+  return {
+    headCommit: handoff.headCommit,
+    merge: await baseMerge(target.hostRepoPath, nodeTicketBaseRef(target), handoff.headCommit),
+  };
+}
+
 /**
  * The `docs/flows/` files the ticket's pull request adds, changes, or removes:
  * everything on its branch since it left the default branch, so a flow report
@@ -262,6 +284,7 @@ export async function withImportedNodeTicketMove(params: {
   existing: WorkboardCard;
   next: WorkboardCard;
   actor?: WorkboardAgentActor;
+  baseCheck?: ImportedAcceptBaseCheck;
   now: number;
   board: () => Promise<
     | Pick<
@@ -338,11 +361,13 @@ export async function withImportedNodeTicketMove(params: {
         "This round added no commit to its PR head, which conflicts with its base branch. Post `Verdict: rework: merge the base branch` and rework it, or leave the card in review for the operator.",
       );
     }
-    const merge = await baseMerge(
-      target.hostRepoPath,
-      nodeTicketBaseRef(target),
-      handoff.headCommit,
-    );
+    // Only a re-import between the check and this write changes the head, and its new round has no verdict yet.
+    if (params.baseCheck?.headCommit !== handoff.headCommit) {
+      throw new Error(
+        "The Gateway has not checked this round's head against its base branch. Move the card to done again with workboard_move.",
+      );
+    }
+    const { merge } = params.baseCheck;
     const stale =
       merge.kind !== "unchecked" && merge.staleBecause
         ? `The Gateway could not fetch ${merge.base} (${merge.staleBecause}), so it checked the last fetched ${merge.base}.`
@@ -380,15 +405,17 @@ export async function withImportedNodeTicketMove(params: {
       );
     }
   }
+  // The decision row names the note, which keeps it out of the next round's review feedback.
+  const note = baseNote && !delegatedTo ? { id: randomUUID(), body: baseNote } : undefined;
   const decided = {
     ...next,
     metadata: {
       ...next.metadata,
-      ...(baseNote
+      ...(note
         ? {
             comments: [
               ...(next.metadata?.comments ?? []),
-              { id: randomUUID(), body: baseNote, createdAt: params.now },
+              { ...note, createdAt: params.now },
             ].slice(-MAX_CARD_COMMENTS),
           }
         : {}),
@@ -403,11 +430,14 @@ export async function withImportedNodeTicketMove(params: {
     return decided;
   }
   if (!delegatedTo) {
-    return { ...decided, reviewDecisions: withMoveDecision(decided, params.now) };
+    return { ...decided, reviewDecisions: withMoveDecision(decided, params.now, note?.id) };
   }
   const notice = {
     id: randomUUID(),
-    body: `${rework ? "Sent back for rework" : "Accepted"} by ${delegatedTo.slice("agent:".length)} for the operator (board delegation).`,
+    body: [
+      `${rework ? "Sent back for rework" : "Accepted"} by ${delegatedTo.slice("agent:".length)} for the operator (board delegation).`,
+      ...(baseNote ? [baseNote] : []),
+    ].join(" "),
     createdAt: params.now,
   };
   const withNotice = {

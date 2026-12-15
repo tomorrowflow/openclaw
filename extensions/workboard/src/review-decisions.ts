@@ -374,7 +374,8 @@ function reworkDecided(card: WorkboardCard): boolean {
  * `card` being the card as moved. A repeat of the round's pending decision,
  * such as the retry after a failed publish, replaces it at the end, so a
  * verdict posted in between counts for the round. `commentId` is the notice
- * of a delegated decision.
+ * of a delegated decision, or the note on an agent's accept whose base merge
+ * check was degraded.
  */
 export function withMoveDecision(
   card: WorkboardCard,

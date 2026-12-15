@@ -1610,14 +1610,19 @@ model on its own, so a verdict always comes from a model the board names
    accept: it fetches the base branch into the private ref
    `refs/workboard/base/<branch>` (no `FETCH_HEAD`, no remote-tracking update,
    so it cannot collide with the bundle import's `git fetch origin`) and runs
-   `git merge-tree --write-tree` (git 2.38 or newer). A conflict refuses the
+   `git merge-tree --write-tree` (git 2.38 or newer). The check runs before
+   the move's write joins the store's write queue, so a slow fetch holds up
+   only the agent that moves, not other cards' writes. A conflict refuses the
    accept and names up to 10 files ("This round's head conflicts with
    origin/main in parser.py. …"). Each git call of the check is bounded to
    30 seconds. When the fetch fails, the check runs against the last fetched
    `origin/<branch>` and says so, in the refusal or in a card comment on the
    accept. A base ref that names no `origin/` branch, such as a pinned commit
    or a local branch, is used as is, unfetched. When merge-tree cannot run,
-   the accept goes through with a card comment saying it was not checked. A
+   the accept goes through with a card comment saying it was not checked.
+   The accept's decision names that comment, so a later reopen does not take
+   it for review feedback. A delegate's accept adds the sentence to its
+   notice instead. A
    base that moves after the accept is not seen before the publish: the
    [PR state sync](#pr-state-sync) reopens it. A rework verdict and
    an operator's move are never gated by these checks; the operator's move waits for the

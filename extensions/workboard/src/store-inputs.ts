@@ -11,6 +11,7 @@ import type {
   WorkboardWorkspace,
   WorkboardWorkspaceAccess,
 } from "@openclaw/workboard-contract";
+import type { ImportedAcceptBaseCheck } from "./node-ticket-acceptance.js";
 import type { WorkboardClaimSlot } from "./store-constants.js";
 
 type WorkboardCardInput = {
@@ -74,6 +75,8 @@ export type WorkboardAgentActor = `agent:${string}`;
 
 export type WorkboardUpdateCardOptions = {
   actor?: WorkboardAgentActor;
+  /** The agent's move to done checked the imported round's base merge before the queued write. */
+  baseCheck?: ImportedAcceptBaseCheck;
   /** Trusted host writes may record host-owned automation state (node worktree, probe). */
   allowAutomationLaunch?: boolean;
   /** Queues the card's start; built only by Workboard's start paths. */
