@@ -44,7 +44,38 @@ async function publishedTicket() {
     clock += PULL_REQUEST_SYNC_INTERVAL_MS;
     await ticket.handoffs.resume(ticket.warn);
   };
-  return { ...ticket, pullRequest, listCalls, syncPass, now: () => clock };
+  /** The message the newest session started with. */
+  const brief = () =>
+    String(
+      ticket.gateway.respond.mock.calls.findLast(([method]) => method === "sessions.create")?.[1]
+        ?.message,
+    );
+  return { ...ticket, pullRequest, listCalls, syncPass, brief, now: () => clock };
+}
+
+/**
+ * The PR state sync reopens the done ticket for its base conflict, then GitHub
+ * reports the PR mergeable again at the accepted head, or at a new head
+ * someone pushed, before the round starts.
+ */
+async function conflictClearedBeforeStart(params: { pushed: boolean }) {
+  const ticket = await publishedTicket();
+  ticket.github.openPulls.push(PR);
+  ticket.github.conflictingPulls.add(PR);
+  await ticket.syncPass();
+  expect((await ticket.store.get(ticket.card.id))?.status).toBe("todo");
+  const handoff = await ticket.pullRequest();
+  const accepted = handoff?.phase === "published" ? handoff.headCommit : "";
+  let head = accepted;
+  if (params.pushed) {
+    head = git(ticket.repos.origin, "commit-tree", `${accepted}^{tree}`, "-p", accepted, "-m", "x");
+    git(ticket.repos.origin, "update-ref", `refs/heads/factory/${ticket.card.id}`, head);
+  }
+  ticket.github.conflictingPulls.delete(PR);
+  ticket.github.queue.pullHeads.set(PR, head);
+  const sessions = ticket.gateway.respond.mock.calls.length;
+  await ticket.handoffs.resume(ticket.warn);
+  return { ticket, accepted, head, sessions, stored: await ticket.store.get(ticket.card.id) };
 }
 
 describe("node ticket PR state sync", () => {
@@ -159,6 +190,7 @@ describe("node ticket PR state sync", () => {
     await ticket.handoffs.resume(ticket.warn);
     const reopened = await ticket.store.get(ticket.card.id);
     expect(reopened?.status).toBe("running");
+    expect(ticket.brief()).toContain(`The draft PR ${PR} no longer merges into its base branch.`);
     const runId = reopened?.runId;
     const sessionKey = reopened?.sessionKey;
     const reworkTree = reopened?.metadata?.automation?.target?.worktree?.path;
@@ -181,6 +213,63 @@ describe("node ticket PR state sync", () => {
       reworkRounds: 0,
       cleanAccepted: 1,
     });
+  });
+
+  it("starts the merge round when an operator reopens a conflicting PR without a comment", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    // The operator sees the conflict on GitHub before the PR state sync does (GLB-1.32).
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+
+    const started = await ticket.store.get(ticket.card.id);
+    expect(started?.status).toBe("running");
+    expect(started?.metadata?.automation?.target?.worktree?.rework).toMatchObject({
+      round: 1,
+      unchangedRounds: [1],
+    });
+    expect(ticket.brief()).toContain(
+      `The draft PR ${PR} no longer merges into its base branch. Merge the base branch`,
+    );
+  });
+
+  it("skips a conflict round whose conflict cleared while the PR head stayed the accepted one", async () => {
+    const { ticket, accepted, sessions, stored } = await conflictClearedBeforeStart({
+      pushed: false,
+    });
+
+    expect(stored?.status).toBe("done");
+    expect(stored?.metadata?.comments?.at(-1)?.body).toContain(
+      `${PR} merges into its base branch again at the accepted head ${accepted.slice(0, 12)}`,
+    );
+    expect(ticket.gateway.respond.mock.calls.slice(sessions)).toEqual([]);
+    // The PR is not retitled as not accepted.
+    expect(ticket.github.pullTexts.get(PR)).toBeUndefined();
+  });
+
+  it("asks a conflict round for fresh proof when the PR head changed and the conflict cleared", async () => {
+    const { ticket, accepted, head, stored } = await conflictClearedBeforeStart({ pushed: true });
+
+    expect(stored?.status).toBe("running");
+    expect(stored?.metadata?.automation?.target?.worktree?.rework?.startCommit).toBe(head);
+    expect(ticket.brief()).toContain(
+      `moved from the accepted ${accepted.slice(0, 12)} to ${head.slice(0, 12)}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head.slice(0, 12)}`,
+    );
+  });
+
+  it("asks a rework round for a commit naming the ticket ID when no commit on the branch does", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    await ticket.store.update(ticket.card.id, { title: "[APP-1.02] Fix the parser" });
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("running");
+    expect(ticket.brief()).toContain(
+      `No commit on factory/${ticket.card.id} names the ticket ID APP-1.02. Add a new commit whose message names it`,
+    );
   });
 
   it("pages back through the repository's PRs to find an old one", async () => {
