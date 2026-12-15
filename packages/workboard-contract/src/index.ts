@@ -381,6 +381,13 @@ export type WorkboardNodeHandoff =
        */
       crossVerify?: true;
       /**
+       * The head did not merge into its base branch's tip, fetched at import,
+       * so an agent or delegate cannot accept the round. `files` lists the
+       * conflicting paths; it is empty when the check could not run and the
+       * round added no commit to a rework start that already conflicted.
+       */
+      baseConflict?: { files: string[] };
+      /**
        * The agent whose move to done accepted the round at rung b; absent when
        * an operator did. `sampled` is set when that agent's verdict was
        * accept: whether the PR is in the human review sample.

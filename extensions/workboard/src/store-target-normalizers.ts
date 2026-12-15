@@ -83,6 +83,15 @@ function normalizeNodeHandoff(value: unknown): WorkboardNodeHandoff | undefined 
       importedAt,
       ...(value.verify === true ? { verify: true as const } : {}),
       ...(value.crossVerify === true ? { crossVerify: true as const } : {}),
+      ...(isRecord(value.baseConflict) && Array.isArray(value.baseConflict.files)
+        ? {
+            baseConflict: {
+              files: value.baseConflict.files.filter(
+                (file): file is string => typeof file === "string",
+              ),
+            },
+          }
+        : {}),
       ...(decidedBy && decidedBy !== "operator" ? { decidedBy } : {}),
       ...(typeof value.sampled === "boolean" ? { sampled: value.sampled } : {}),
       ...(delegatedTo && delegatedTo !== "operator" ? { delegatedTo } : {}),

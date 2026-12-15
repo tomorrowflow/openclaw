@@ -1601,12 +1601,18 @@ model on its own, so a verdict always comes from a model the board names
    review."). The check covers everything on the ticket's branch since it left
    the default branch, so a flow report from an earlier round still counts
    after a rework round that left it alone; a pull request that cannot be
-   checked is refused the same way. An accept of a rework round that added no
-   commit to a PR head that conflicted with its base when the round started
-   (`rework.baseConflict`) is refused too ("This round added no commit to its
-   PR head, which conflicts with its base branch. …"); its import already
-   left a comment saying so for the operator. A round that merged an older
-   base and conflicts again is not caught before its publish: the
+   checked is refused the same way. An accept of a round whose head does not
+   merge into its base branch is refused too ("This round's head conflicts
+   with its base branch (see the import comment). …"). The import fetches
+   `origin` into the host clone and runs `git merge-tree --write-tree` (git
+   2.38 or newer) of the base ref against the imported head, on the Gateway
+   host. A conflict is recorded on the imported handoff (`baseConflict`) and
+   posted as a comment naming the conflicting files, so a round that merged
+   an older base and conflicts with the base's current tip is caught too.
+   When the fetch or merge-tree fails, the Gateway logs a warning and only a
+   rework round that added no commit to a PR head that already conflicted
+   when the round started (`rework.baseConflict`) counts as conflicting. A
+   base that moves after the import is not seen before the publish: the
    [PR state sync](#pr-state-sync) reopens it. A rework verdict and
    an operator's move are never gated by these checks; the operator's move waits for the
    cross-verification as it waits for the verification. Otherwise the move fails and

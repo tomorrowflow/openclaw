@@ -42,7 +42,6 @@ import {
   runNodeCommand,
   type WorkboardNodeTicketRuntime,
 } from "./node-ticket.js";
-import { unchangedConflictingHead } from "./review-readiness.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import {
   MAX_BLOCK_REASON_CHARS,
@@ -135,6 +134,47 @@ export async function roundReviewFrom(
   ]);
   const id = tree.code <= 1 ? tree.stdout.split("\n")[0]?.trim() : undefined;
   return id && COMMIT_ID.test(id) ? id : from;
+}
+
+const MAX_NAMED_CONFLICT_FILES = 10;
+
+/**
+ * The files where the imported head conflicts with the tip of its base
+ * branch, freshly fetched into the host clone; undefined when it merges. A base that moves
+ * after the import is not seen; the publish and the PR state sync catch it.
+ * When the fetch or merge-tree cannot run, only a rework round that added no
+ * commit to a start that already conflicted (`rework.baseConflict`) counts.
+ */
+async function importedBaseConflict(
+  item: HandoffCard,
+  headCommit: string,
+  warn: (message: string) => void,
+): Promise<{ files: string[] } | undefined> {
+  const { hostRepoPath, worktree } = item;
+  const baseRef = nodeTicketBaseRef(nodeTicketTarget(item.card) ?? {});
+  const fetched = await hostGit(hostRepoPath, ["fetch", "--quiet", "origin"]);
+  // merge-tree exits 1 for a conflict and for a ref it cannot read; only a conflict prints the tree.
+  const merge =
+    fetched.code === 0
+      ? await hostGit(hostRepoPath, [
+          "merge-tree",
+          "--write-tree",
+          "--name-only",
+          "--no-messages",
+          baseRef,
+          headCommit,
+        ])
+      : fetched;
+  const [tree = "", ...files] = merge.stdout.split("\n").filter(Boolean);
+  if (merge.code === 0 || (merge.code === 1 && COMMIT_ID.test(tree))) {
+    return merge.code === 1 ? { files: [...new Set(files)] } : undefined;
+  }
+  warn(
+    `workboard could not check whether card ${item.card.id}'s head ${headCommit.slice(0, 12)} merges into ${baseRef}: ${(merge.stderr || merge.stdout).trim() || `exit ${merge.code}`}`,
+  );
+  return worktree.rework?.baseConflict === true && worktree.rework.startCommit === headCommit
+    ? { files: [] }
+    : undefined;
 }
 
 /** The imported range fails `git diff --check`, a mechanical check review should not have to catch. */
@@ -438,6 +478,9 @@ async function runNodeTicketHandoff(params: {
           `workboard could not record the changed files of card ${card.id}: ${numstat.stderr.trim() || `exit ${numstat.code}`}`,
         );
       }
+      const baseConflict = card.metadata?.automation?.probe
+        ? undefined
+        : await importedBaseConflict(item, headCommit, params.warn);
       const orchestration = await store.boardOrchestration(cardBoardId(card));
       const verifier = orchestration?.verifier;
       const crossVerify = crossVerifies(card, worktree, orchestration);
@@ -451,16 +494,22 @@ async function runNodeTicketHandoff(params: {
             importedAt: params.now(),
             ...(verifier ? { verify: true as const } : {}),
             ...(crossVerify ? { crossVerify: true as const } : {}),
+            ...(baseConflict ? { baseConflict } : {}),
           },
           ...(imported.reworkUnchanged ? { reworkUnchanged: true } : {}),
         },
         scope,
       );
-      if (unchangedConflictingHead(worktree, headCommit)) {
+      if (baseConflict) {
+        const named = baseConflict.files.slice(0, MAX_NAMED_CONFLICT_FILES).join(", ");
+        const more = baseConflict.files.length - MAX_NAMED_CONFLICT_FILES;
+        const cause = named
+          ? `conflicts in ${named}${more > 0 ? ` and ${more} more` : ""}`
+          : `this round added no commit to ${headCommit.slice(0, 12)}, the PR head it started from, which already conflicted`;
         await store.addComment(
           card.id,
           {
-            body: `This round added no commit to ${headCommit.slice(0, 12)}, the PR head it started from, which conflicts with its base branch, so the PR still conflicts. An agent cannot accept it; rework it to merge the base branch, or accept it and resolve the conflict on GitHub.`,
+            body: `The imported head ${headCommit.slice(0, 12)} does not merge into its base branch ${nodeTicketBaseRef(nodeTicketTarget(card) ?? {})}: ${cause}. An agent cannot accept it; rework it to merge the base branch, or accept it and resolve the conflict on GitHub.`,
           },
           scope,
         );
