@@ -482,6 +482,27 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
       "https://github.com/acme/app/pull/5",
     ]);
 
+    // A verification the round recorded counts after the verifier left the board.
+    const removed = acmeQueue();
+    await removed.run(
+      [
+        removed.candidate(5, {
+          round: { decidedBy: undefined, verification: { verdict: "fail" } },
+          delegate,
+        }),
+      ],
+      undefined,
+      true,
+    );
+    expect(removed.github.merges).toEqual([]);
+    expect(waits(removed)).toEqual([
+      [
+        "card-5",
+        { reason: "operator_merge" },
+        expect.stringContaining("the round's verification did not pass (fail)"),
+      ],
+    ]);
+
     // The operator's own accept merges whatever the automation said.
     const own = acmeQueue();
     await own.run(

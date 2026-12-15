@@ -1803,7 +1803,8 @@ rework verdict, and rounds at a or b never merge here, unless the board sets
 <a id="merge-accepted-rounds" />
 
 **Merge accepted rounds (FAC-79):** a board's `orchestration.mergeAccepted`,
-set only through `workboard.boards.upsert`, has the same queue merge every
+set only through `workboard.boards.upsert` by a client with `operator.admin`
+(Workboard refuses any other caller that turns it on or off), has the same queue merge every
 round accepted on the board: by you, by the board's `operatorDelegate`, or
 by an agent at any rung. It is off by default; `mergeAccepted: false` or
 `null` turns it off again. Turning it on stamps `mergeAcceptedSince` (epoch
@@ -1823,8 +1824,9 @@ A candidate is a done ticket whose last decision was a published accept made
 since `mergeAcceptedSince`, with its PR open or still a draft. Your own accept
 merges as is. An accept that is not yours (the `operatorDelegate`'s, or an
 agent's) merges only when the round earned it the way an agent's rung b or c
-accept must: the board automation's `Verdict: accept` on the round, a
-verification with verdict `pass` when the board has a `verifier`, and a pass
+accept must: the board automation's `Verdict: accept` on the round, posted by
+someone other than the agent that accepted it, a verification with verdict
+`pass` when the round recorded one or the board has a `verifier`, and a pass
 on any cross-verification the round recorded. A verification that failed,
 errored, did not run, or recorded no report does not pass. Otherwise the PR
 is passed over with one notice (`autoMergeWait: {reason: "operator_merge"}`)

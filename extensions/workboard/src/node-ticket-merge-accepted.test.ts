@@ -42,19 +42,29 @@ async function chefMovesDone(store: WorkboardStore, id: string) {
  * automation's `verdict`, published as a draft PR whose checks passed, on a
  * board with or without `mergeAccepted`.
  */
-async function delegateAccepted(mergeAccepted: boolean, verdict = "Verdict: accept") {
+async function delegateAccepted(
+  mergeAccepted: boolean,
+  verdict = "Verdict: accept",
+  delegateVerdict?: string,
+) {
   // Only the clock is fake, so a sync pass can skip its interval.
   vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
   const ticket = await finishNodeTicket({});
   const { store, card, github } = ticket;
   await ticket.handoffs.resume(ticket.warn);
-  await store.upsertBoard({
-    id: "default",
-    orchestration: { operatorDelegate: CHEF, ...(mergeAccepted ? { mergeAccepted } : {}) },
-  });
+  await store.upsertBoard(
+    {
+      id: "default",
+      orchestration: { operatorDelegate: CHEF, ...(mergeAccepted ? { mergeAccepted } : {}) },
+    },
+    { admin: true },
+  );
   git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
   github.tokens.set("acme/app", "token-app");
   await postVerdict(store, card.id, verdict);
+  if (delegateVerdict) {
+    await store.addComment(card.id, { body: delegateVerdict }, undefined, "agent:chef");
+  }
   await chefMovesDone(store, card.id);
   await ticket.handoffs.resume(ticket.warn);
   const handoff = async () => {
@@ -86,20 +96,21 @@ describe("merging accepted rounds on a mergeAccepted board", () => {
       )?.orchestration;
       return [orchestration?.mergeAccepted, orchestration?.mergeAcceptedSince];
     };
-    await store.upsertBoard({
-      id: "app",
-      orchestration: { mergeAccepted: true, mergeAcceptedSince: 5 },
-    });
+    const admin = { admin: true };
+    await store.upsertBoard(
+      { id: "app", orchestration: { mergeAccepted: true, mergeAcceptedSince: 5 } },
+      admin,
+    );
     vi.setSystemTime(2_000);
     await store.upsertBoard({ id: "app", orchestration: { operatorDelegate: CHEF } });
-    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: true } });
+    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: true } }, admin);
     await expect(setting()).resolves.toEqual([true, 1_000]);
     await expect(
-      store.upsertBoard({ id: "app", orchestration: { mergeAccepted: "yes" } }),
+      store.upsertBoard({ id: "app", orchestration: { mergeAccepted: "yes" } }, admin),
     ).rejects.toThrow("mergeAccepted must be true, false, or null.");
-    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: false } });
+    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: false } }, admin);
     await expect(setting()).resolves.toEqual([undefined, undefined]);
-    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: true } });
+    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: true } }, admin);
     await expect(setting()).resolves.toEqual([true, 2_000]);
   });
 
@@ -114,9 +125,21 @@ describe("merging accepted rounds on a mergeAccepted board", () => {
     expect(
       Value.Check(boardCreate.parameters, { id: "app", orchestration: { mergeAccepted: true } }),
     ).toBe(false);
+    await expect(
+      boardCreate.execute("call-on", { id: "app", orchestration: { mergeAccepted: true } }),
+    ).rejects.toThrow("needs operator.admin");
     await boardCreate.execute("call-board", { id: "app", orchestration: { autoDecompose: true } });
     const board = (await store.listBoards()).boards.find((entry) => entry.id === "app");
     expect(board?.orchestration?.mergeAccepted).toBeUndefined();
+
+    // The operator turned it on; an agent can neither turn it off nor keep it from carrying.
+    await store.upsertBoard({ id: "app", orchestration: { mergeAccepted: true } }, { admin: true });
+    await expect(
+      boardCreate.execute("call-off", { id: "app", orchestration: { mergeAccepted: false } }),
+    ).rejects.toThrow("needs operator.admin");
+    await boardCreate.execute("call-edit", { id: "app", orchestration: { maxActivePerOwner: 2 } });
+    const kept = (await store.listBoards()).boards.find((entry) => entry.id === "app");
+    expect(kept?.orchestration?.mergeAccepted).toBe(true);
   });
 
   it("leaves a delegate's accept of a reworked round to the operator, with one notice saying why", async () => {
@@ -134,9 +157,29 @@ describe("merging accepted rounds on a mergeAccepted board", () => {
     expect(notices).toEqual([expect.stringContaining("the board automation's verdict was rework")]);
   });
 
+  it("leaves an accept to the operator when the delegate posted the round's verdict itself", async () => {
+    const ticket = await delegateAccepted(
+      true,
+      "Verdict: rework: tests are broken",
+      "Verdict: accept",
+    );
+
+    await ticket.syncPass();
+    await ticket.syncPass();
+
+    expect(ticket.warn).not.toHaveBeenCalled();
+    expect(ticket.github.merges).toEqual([]);
+    expect(
+      (await ticket.comments()).filter((body) => body.includes("needs the operator's merge")),
+    ).toEqual([expect.stringContaining("the accepting agent posted the round's verdict itself")]);
+  });
+
   it("merges no accept made before the board turned mergeAccepted on", async () => {
     const ticket = await delegateAccepted(false);
-    await ticket.store.upsertBoard({ id: "default", orchestration: { mergeAccepted: true } });
+    await ticket.store.upsertBoard(
+      { id: "default", orchestration: { mergeAccepted: true } },
+      { admin: true },
+    );
 
     await ticket.syncPass();
     await ticket.syncPass();

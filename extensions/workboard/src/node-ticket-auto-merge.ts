@@ -5,6 +5,7 @@ import type {
   WorkboardBoardSummary,
   WorkboardCard,
   WorkboardOrchestrationSettings,
+  WorkboardReviewDecision,
 } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -62,19 +63,28 @@ type BoardMergePolicy = Pick<
 /**
  * Why a published round whose accept was not the operator's own did not earn
  * a merge, the way an agent's accept at rung b or c must: an accept verdict
- * and, on a board with a verifier, a passed verification. A cross-verification
- * the round recorded must have passed too.
+ * posted by someone other than the agent that made `decision`, and a
+ * passed verification when the round recorded one or the board has a
+ * verifier. A cross-verification the round recorded must have passed too.
  */
 function unpassedRound(
   round: PublishedReviewRound | undefined,
   board: BoardMergePolicy,
+  rows: readonly WorkboardReviewDecision[],
+  decision: Extract<WorkboardReviewDecision, { kind: "operator_decision" }>,
 ): string | undefined {
   if (round?.verdict !== "accept") {
     return round?.verdict === "rework"
       ? "the board automation's verdict was rework"
       : "the board automation posted no verdict";
   }
-  if (board.verifier && round.verification?.verdict !== "pass") {
+  const verdictBy = rows
+    .slice(0, rows.indexOf(decision))
+    .findLast((row) => row.kind === "verdict" && row.round === decision.round)?.actor;
+  if (verdictBy === (decision.delegate ?? decision.actor)) {
+    return "the accepting agent posted the round's verdict itself";
+  }
+  if (round.verification ? round.verification.verdict !== "pass" : board.verifier) {
     return round.verification
       ? `the round's verification did not pass (${round.verification.verdict})`
       : "the round has no verification";
@@ -115,7 +125,9 @@ function autoMergeCandidate(
     decision.decidedAt >= (board.mergeAcceptedSince ?? Number.POSITIVE_INFINITY);
   const operatorOwn = decision?.actor === "operator" && decision.delegate === undefined;
   const operatorMerge =
-    boardAccepted && !rungC && !operatorOwn ? unpassedRound(latest, board) : undefined;
+    boardAccepted && !rungC && !operatorOwn
+      ? unpassedRound(latest, board, card.reviewDecisions ?? [], decision)
+      : undefined;
   const accepted = rungC || boardAccepted;
   if (
     !target ||
