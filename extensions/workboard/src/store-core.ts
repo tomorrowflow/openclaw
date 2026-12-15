@@ -550,6 +550,7 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
       existing,
       next: moved,
       actor: options.actor,
+      baseCheck: options.baseCheck,
       now,
       board: async () => await this.boardOrchestration(cardBoardId(moved)),
     });
@@ -814,11 +815,14 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
     return parentIds.every((id) => statusById.get(id) === "done");
   }
 
-  private async dependencyTargetStatus(
+  protected async dependencyTargetStatus(
     card: WorkboardCard,
     now: number,
     promoteBacklog: boolean,
   ): Promise<WorkboardStatus> {
+    if (card.metadata?.archivedAt) {
+      return card.status;
+    }
     const scheduledAt = card.metadata?.automation?.scheduledAt;
     const parents = cardParentIds(card);
     if (card.status === "scheduled" && !scheduledAt) {
@@ -893,9 +897,6 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
     now = Date.now(),
     options: { promoteBacklog?: boolean } = {},
   ): Promise<WorkboardCard> {
-    if (card.metadata?.archivedAt) {
-      return card;
-    }
     const target = await this.dependencyTargetStatus(card, now, options.promoteBacklog === true);
     if (target === card.status) {
       return card;

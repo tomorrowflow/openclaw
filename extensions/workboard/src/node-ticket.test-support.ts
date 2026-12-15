@@ -121,6 +121,9 @@ export function createNodeRepos(root: string) {
   git(origin, "commit", "-q", "--allow-empty", "-m", "base");
   spawnSync("git", ["clone", "-q", origin, nodeRepo]);
   spawnSync("git", ["clone", "-q", origin, hostRepo]);
+  // Tests point the host clone's origin at a github.com SSH URL; its fetches read the local origin.
+  git(hostRepo, "config", "ssh.variant", "simple");
+  git(hostRepo, "config", "core.sshCommand", `sh -c 'exec git-upload-pack "${origin}"'`);
   const { baseRef: _baseRef, ...target } = NODE_TARGET;
   return {
     origin,

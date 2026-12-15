@@ -453,6 +453,23 @@ describe("workboard tools", () => {
     );
   });
 
+  it("attributes comments and recovery reasons to the calling agent, unknown without an agent id", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const card = await store.create({ title: "Recover me", status: "blocked" });
+    const named = toolSet(store);
+    const anonymous = toolsByName(createWorkboardTools({ store, context: {} }));
+
+    await executeTool(named, "reassign", { id: card.id, status: "todo", reason: "route it" });
+    await executeTool(named, "reclaim", { id: card.id, reason: "stale session" });
+    await executeTool(anonymous, "comment", { id: card.id, body: "no agent id" });
+
+    expect((await store.get(card.id))?.metadata?.comments).toEqual([
+      expect.objectContaining({ body: "route it", source: "agent:main" }),
+      expect.objectContaining({ body: "stale session", source: "agent:main" }),
+      expect.objectContaining({ body: "no agent id", source: "agent:unknown" }),
+    ]);
+  });
+
   it("returns an actionable tool input error when claiming a blocked dependent card", async () => {
     const store = createWorkboardSqliteTestStore();
     const parent = await store.create({ title: "Completed parent", status: "done" });

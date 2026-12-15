@@ -1593,9 +1593,10 @@ model on its own, so a verdict always comes from a model the board names
    the reason, including GitHub's validation errors; move it to `done` again
    to retry, or to `todo` to rework the round instead. Archive a card instead of
    moving it to `done` to close it without a PR.
-   **Agent acceptance at rung b:** an agent's Workboard tools (every one that
-   can set `done`, such as `workboard_move`, `workboard_release` with a
-   status, and `workboard_complete`) can move an imported ticket to `done` only when the
+   **Agent acceptance at rung b:** an agent moves an imported ticket to `done`
+   with `workboard_move`; an accept through `workboard_release` with a status
+   or `workboard_complete` is refused, because only `workboard_move` runs the
+   base branch check first. The move succeeds only when the
    card's class is at rung b on the board at that moment, the round itself
    ran at rung b, and an agent posted `Verdict: accept` or
    `Verdict: rework: <finding>` since the import. On a board with a
@@ -1616,7 +1617,30 @@ model on its own, so a verdict always comes from a model the board names
    review."). The check covers everything on the ticket's branch since it left
    the default branch, so a flow report from an earlier round still counts
    after a rework round that left it alone; a pull request that cannot be
-   checked is refused the same way. A rework verdict and
+   checked is refused the same way. An accept of a rework round that added no
+   commit to a PR head that conflicted with its base when the round started
+   (`rework.baseConflict`) is refused too ("This round added no commit to its
+   PR head, which conflicts with its base branch. …"); its import already
+   left a comment saying so for the operator. Any other accept checks the
+   head against its base branch's current tip, on the Gateway host at the
+   accept: it fetches the base branch into the private ref
+   `refs/workboard/base/<branch>` (no `FETCH_HEAD`, no remote-tracking update,
+   so it cannot collide with the bundle import's `git fetch origin`) and runs
+   `git merge-tree --write-tree` (git 2.38 or newer). The check runs before
+   the move's write joins the store's write queue, so a slow fetch holds up
+   only the agent that moves, not other cards' writes. A conflict refuses the
+   accept and names up to 10 files ("This round's head conflicts with
+   origin/main in parser.py. …"). Each git call of the check is bounded to
+   30 seconds. When the fetch fails, the check runs against the last fetched
+   `origin/<branch>` and says so, in the refusal or in a card comment on the
+   accept. A base ref that names no `origin/` branch, such as a pinned commit
+   or a local branch, is used as is, unfetched. When merge-tree cannot run,
+   the accept goes through with a card comment saying it was not checked.
+   The accept's decision names that comment, so a later reopen does not take
+   it for review feedback. A delegate's accept adds the sentence to its
+   notice instead. A
+   base that moves after the accept is not seen before the publish: the
+   [PR state sync](#pr-state-sync) reopens it. A rework verdict and
    an operator's move are never gated by these checks; the operator's move waits for the
    cross-verification as it waits for the verification. Otherwise the move fails and
    names the next step: at rung a, post the verdict and let the operator
@@ -1929,14 +1953,19 @@ moved, or one sent back to done with the conflict unresolved, is left to the
 operator. GitHub computes mergeability lazily, so an `UNKNOWN` PR waits for a
 later read. A card an operator moves to `todo` without a review comment while
 its PR conflicts gets the same comment and round when the move is handled,
-without waiting for the sync. Before such a round starts, Workboard reads the
-PR again. If it no longer conflicts and its head is still the published
-commit, no round runs: a card reopened from `done` goes back to `done` with a
-comment, and its PR loses the not-accepted marker; a card reopened from
-`backlog` or `review`, whose round was never accepted, goes to `backlog` with
-the no-comment notice. Either way the next conflict reopens it again. If
-someone pushed a new head that merges cleanly, a comment tells the round not
-to merge and to re-run the proof on that head. That round does not count as a rework round in the
+without waiting for the sync. Before such a round starts, including one that
+waited in the [start queue](#queued-starts), Workboard reads the PR again. If
+it no longer conflicts, its head is still the published commit, and no
+operator or agent commented since the conflict comment, no round runs: a card
+reopened from `done` goes back to `done` with a comment, and its PR loses the
+not-accepted marker; a card reopened from `backlog` or `review`, whose round
+was never accepted, goes to `backlog` with the no-comment notice. Either way
+the next conflict reopens it again. Every comment through the Gateway,
+including a reassign or reclaim reason, is the operator's, and one through an
+agent tool is that agent's (`agent:unknown` without an agent id); only
+Workboard's own notices have no author. If someone pushed a new head that
+merges cleanly, a comment, posted once, tells the round not to merge and to
+re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new
 evidence: its start records it in `rework.unchangedRounds`.
 
@@ -2201,6 +2230,12 @@ and `workboard.cards.start` returns `{ queued: true, card }`. A reviewed
 rework or answer reopen that finds no free slot joins the same queue. A
 published or questions ticket without a review comment or answer is not
 queued; it goes back with the next step as described in the rework step above.
+A queued reopen runs those checks again once nothing holds its start, before it
+starts, including the [PR read](#pr-state-sync) of a rework round: a round
+whose conflict cleared while it waited does not run. It reads GitHub once per
+start, not on each pass while a full slot, a usage limit on its node, or
+another wait holds it. A failure to mark the PR as not accepted is posted once
+per round.
 A first round also waits until each `done` node-ticket parent's PR is merged.
 Its worktree starts from the default branch, so a ticket started before that
 merge builds without its parent's work and duplicates or conflicts with it. A

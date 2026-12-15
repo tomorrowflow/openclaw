@@ -681,8 +681,8 @@ export function registerWorkboardGatewayMethods(params: {
   cardMutation("heartbeat", (id, input) => store.heartbeat(id, input));
   cardMutation("release", (id, input) => store.releaseClaim(id, input));
   cardMutation("promote", (id, input) => store.promote(id, input, null));
-  cardMutation("reassign", (id, input) => store.reassign(id, input, null));
-  cardMutation("reclaim", (id, input) => store.reclaim(id, input, null));
+  cardMutation("reassign", (id, input) => store.reassign(id, input, null, "operator"));
+  cardMutation("reclaim", (id, input) => store.reclaim(id, input, null, "operator"));
   cardMutation("complete", (id, input) => store.complete(id, input, null));
   cardMutation("block", (id, input) => store.block(id, input, null));
   cardMutation("unblock", (id) => store.unblock(id));

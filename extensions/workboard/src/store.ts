@@ -496,6 +496,12 @@ export class WorkboardStore extends WorkboardNodeProbeStore {
     );
   }
 
+  /** The card as prepareStart would leave it, without writing. */
+  async previewStart(id: string, now = Date.now()): Promise<WorkboardCard | undefined> {
+    const card = await this.get(id);
+    return card && { ...card, status: await this.dependencyTargetStatus(card, now, true) };
+  }
+
   private async getAutoOrchestrationBoard(
     card: WorkboardCard,
   ): Promise<WorkboardBoardMetadata | undefined> {

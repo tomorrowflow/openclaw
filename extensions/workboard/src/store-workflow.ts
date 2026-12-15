@@ -4,6 +4,7 @@ import type {
   WorkboardArtifact,
   WorkboardCard,
   WorkboardClaim,
+  WorkboardCommentSource,
   WorkboardMetadata,
   WorkboardOrchestrationSettings,
   WorkboardRunAttempt,
@@ -526,11 +527,12 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     });
   }
 
+  /** `source` authors the reason's comment: the operator, or the agent whose tool call it is. */
   async reassign(
     id: string,
-    input: WorkboardReassignInput = {},
-    scope?: WorkboardMutationScope | null,
-    actor?: WorkboardAgentActor,
+    input: WorkboardReassignInput,
+    scope: WorkboardMutationScope | null | undefined,
+    source: WorkboardCommentSource,
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -546,21 +548,22 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       const metadata = {
         ...baseMetadata,
         ...(shouldResetFailures ? { failureCount: 0 } : {}),
-        comments: appendComment(baseMetadata?.comments, reason),
+        comments: appendComment(baseMetadata?.comments, reason, undefined, source),
       };
       return await this.updateCard(
         existing,
         { agentId, status, metadata },
-        { enforceStatusHolds: true, actor },
+        { enforceStatusHolds: true, actor: source === "operator" ? undefined : source },
       );
     });
   }
 
+  /** `source` authors the reason's comment, as for {@link reassign}. */
   async reclaim(
     id: string,
-    input: WorkboardReclaimInput = {},
-    scope?: WorkboardMutationScope | null,
-    actor?: WorkboardAgentActor,
+    input: WorkboardReclaimInput,
+    scope: WorkboardMutationScope | null | undefined,
+    source: WorkboardCommentSource,
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -584,11 +587,11 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             ...existing.metadata,
             claim: undefined,
             attempts: closeRunningAttempts(existing.metadata?.attempts, now, "stopped", reason),
-            comments: appendComment(existing.metadata?.comments, reason, now),
+            comments: appendComment(existing.metadata?.comments, reason, now, source),
             stale: null,
           },
         },
-        { enforceStatusHolds: true, actor },
+        { enforceStatusHolds: true, actor: source === "operator" ? undefined : source },
       );
       return await this.promoteDependencyReady(reclaimed, now);
     });

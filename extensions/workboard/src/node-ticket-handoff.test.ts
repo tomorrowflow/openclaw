@@ -1020,9 +1020,11 @@ describe("node ticket draft PR", () => {
     const olderRequest = queued.queued?.startRequest?.requestedAt ?? 0;
     expect(olderRequest).toBeGreaterThan(0);
 
+    // Posted before Date freezes: a comment sharing the slot-wait notice's
+    // millisecond would read as that notice once the drain rechecks the reopen.
+    await store.addComment(card.id, { body: "Add a test." });
     vi.useFakeTimers({ toFake: ["Date"], now: olderRequest + 1000 });
     try {
-      await store.addComment(card.id, { body: "Add a test." });
       await store.move(card.id, "todo", undefined);
       await handoffs.resume(warn);
       await handoffs.resume(warn);

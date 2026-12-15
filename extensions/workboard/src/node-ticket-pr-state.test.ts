@@ -1,21 +1,27 @@
 // Workboard tests cover syncing a published node ticket PR's GitHub state onto its card.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
+import { runSessionSweep } from "./lifecycle-sync.test-support.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import { PULL_REQUEST_SYNC_INTERVAL_MS } from "./node-ticket-pr-state.js";
 import {
+  createNodeCard,
   doneReport,
   endedSession,
   finishNodeTicket,
   git,
   postVerdict,
   removeTempRoots,
+  reviewedDoneReport,
 } from "./node-ticket.test-support.js";
 import { publishedReviewRounds } from "./review-decisions.js";
+import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
 
 afterEach(() => {
@@ -55,6 +61,21 @@ async function failedStartPass(
     start: async () => ({ startFailures: [{ error: "node offline" }] }),
     now,
   }).resume(ticket.warn);
+}
+
+/** How often the handoff passes read the PR itself, not the PR list. */
+function pullReads(ticket: Awaited<ReturnType<typeof finishNodeTicket>>) {
+  return ticket.github.requests.filter(
+    (request) => request.method === "GET" && request.url.endsWith("/pulls/7"),
+  ).length;
+}
+
+/** The card comments saying the PR could not be marked as not accepted. */
+async function unmarkedComments(ticket: Awaited<ReturnType<typeof finishNodeTicket>>) {
+  const card = await ticket.store.get(ticket.card.id);
+  return (card?.metadata?.comments ?? []).filter((comment) =>
+    comment.body.includes("could not be marked as not accepted"),
+  ).length;
 }
 
 /** Publishes a node ticket's draft PR through the handoff pass on a clock the test moves. */
@@ -287,6 +308,44 @@ describe("node ticket PR state sync", () => {
     expect(message).toContain(`${PR} no longer merges into its base branch origin/HEAD`);
   });
 
+  it("flags a round that left its conflicting head unchanged and refuses an agent's accept of it", async () => {
+    const ticket = await publishedTicket({ docsRung: "b", dateNow: true });
+    writeFileSync(path.join(ticket.repos.origin, "parser.py"), "sibling\n");
+    git(ticket.repos.origin, "add", "-A");
+    git(ticket.repos.origin, "commit", "-q", "-m", "sibling");
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    const reopened = await ticket.store.get(ticket.card.id);
+    const head = reopened?.metadata?.automation?.target?.worktree?.rework?.startCommit ?? "";
+    expect(reopened?.metadata?.automation?.target?.worktree?.rework?.baseConflict).toBe(true);
+    // The round reports done without a commit, as GLB-1.32's "No new commits" round did.
+    await syncWorkboardAgentEnded({
+      store: ticket.store,
+      event: { runId: reopened?.runId, success: true, messages: reviewedDoneReport },
+      context: { runId: reopened?.runId, sessionKey: reopened?.sessionKey },
+      readSessions: endedSession(),
+    });
+    await ticket.handoffs.resume(ticket.warn);
+
+    const imported = await ticket.store.get(ticket.card.id);
+    expect(imported?.status).toBe("review");
+    expect(imported?.metadata?.comments?.at(-1)?.body).toContain(
+      `no commit to ${head.slice(0, 12)}, the PR head it started from, which conflicts with its base branch`,
+    );
+    await postVerdict(ticket.store, ticket.card.id);
+    const move = expectDefined(
+      createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
+        (tool) => tool.name === "workboard_move",
+      ),
+      "workboard_move",
+    );
+    await expect(move.execute("accept", { id: ticket.card.id, status: "done" })).rejects.toThrow(
+      "conflicts with its base branch",
+    );
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
+
   it("keeps a conflict round that re-ran the proof out of the rework count", async () => {
     const ticket = await publishedTicket();
     ticket.github.openPulls.push(PR);
@@ -366,6 +425,133 @@ describe("node ticket PR state sync", () => {
     expect(ticket.brief()).toContain(
       `moved from the accepted ${accepted.slice(0, 12)} to ${head.slice(0, 12)}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head.slice(0, 12)}`,
     );
+  });
+
+  it("rechecks a queued conflict round once its slot frees, without reading the PR while it waits", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+    ticket.store.nodeTicketConcurrency = 0;
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
+    const handoff = await ticket.pullRequest();
+    const accepted = handoff?.phase === "published" ? handoff.headCommit : "";
+    ticket.github.conflictingPulls.delete(PR);
+    ticket.github.queue.pullHeads.set(PR, accepted);
+    const reads = pullReads(ticket);
+
+    await ticket.handoffs.resume(ticket.warn);
+    expect(pullReads(ticket)).toBe(reads);
+
+    ticket.store.nodeTicketConcurrency = 1;
+    const sessions = ticket.gateway.respond.mock.calls.length;
+    await ticket.handoffs.resume(ticket.warn);
+    const stored = await ticket.store.get(ticket.card.id);
+    expect(stored?.status).toBe("done");
+    expect(stored?.metadata?.comments?.at(-1)?.body).toContain(
+      `${PR} merges into its base branch again at the accepted head ${accepted.slice(0, 12)}`,
+    );
+    expect(ticket.gateway.respond.mock.calls.slice(sessions)).toEqual([]);
+  });
+
+  it("starts a queued conflict round once the parent it waited on is done", async () => {
+    const ticket = await publishedTicket();
+    const parent = await ticket.store.create({ title: "Parent", boardId: "app", status: "done" });
+    await ticket.store.linkCards(parent.id, ticket.card.id);
+    await ticket.store.move(parent.id, "todo", undefined);
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+    await ticket.handoffs.resume(ticket.warn);
+    const queued = await ticket.store.get(ticket.card.id);
+    expect(queued?.status).toBe("todo");
+    expect(queued?.startRequest).toMatchObject({ source: "reopen" });
+
+    await ticket.store.move(parent.id, "done", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    await ticket.handoffs.resume(ticket.warn);
+
+    const started = await ticket.store.get(ticket.card.id);
+    expect(started?.status).toBe("running");
+    expect(started?.startRequest).toBeUndefined();
+  });
+
+  it("does not reread a queued conflict round's PR while another ticket's usage limit holds its node", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    ticket.github.failPullEdits.value = true;
+    await ticket.syncPass();
+    const other = await createNodeCard(ticket.store, ticket.repos.target);
+    const { started } = await dispatchAndStartWorkboardCards({
+      store: ticket.store,
+      subagent: { run: vi.fn() },
+      nodeTickets: ticket.gateway,
+      options: { cardId: other.id, maxStarts: 1 },
+    });
+    const run = expectDefined(started[0], "other ticket's run");
+    const limit = "You've hit your session limit · resets 11:10pm (Europe/Berlin)";
+    await syncWorkboardAgentEnded({
+      store: ticket.store,
+      event: { runId: run.runId, success: false, error: limit, messages: [] },
+      context: { runId: run.runId, sessionKey: run.sessionKey },
+      readSessions: async () => ({
+        sessions: [{ key: run.sessionKey, status: "running" as const, hasActiveRun: true }],
+        complete: true,
+      }),
+    });
+    await runSessionSweep({
+      store: ticket.store,
+      sessions: [
+        { key: run.sessionKey, status: "failed", hasActiveRun: false, updatedAt: Date.now() + 1 },
+      ],
+    });
+    expect((await ticket.store.get(other.id))?.startRequest?.usageLimitResetsAt).toBeGreaterThan(
+      Date.now(),
+    );
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
+    const reads = pullReads(ticket);
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      await ticket.handoffs.resume(ticket.warn);
+    }
+
+    expect(pullReads(ticket)).toBe(reads);
+    expect(await unmarkedComments(ticket)).toBe(1);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("todo");
+  });
+
+  it("posts a queued conflict round's PR marking failure once while its start keeps waiting", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    ticket.github.failPullEdits.value = true;
+    await ticket.syncPass();
+    ticket.store.nodeTicketConcurrency = 0;
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
+    expect(await unmarkedComments(ticket)).toBe(1);
+    ticket.store.nodeTicketConcurrency = 1;
+    // A start that loses its claim to a concurrent card change leaves the card queued.
+    const handoffs = createNodeTicketHandoffs({
+      store: ticket.store,
+      runtime: ticket.gateway,
+      config: () => ({}),
+      github: ticket.github.access,
+      start: async (_cardId, queue) =>
+        queue === "drain"
+          ? { startFailures: [{ error: "Card changed.", changed: true as const }] }
+          : { startFailures: [] },
+    });
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      await handoffs.resume(ticket.warn);
+    }
+
+    expect(await unmarkedComments(ticket)).toBe(1);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
   });
 
   it.each([
@@ -625,5 +811,131 @@ describe("node ticket PR state sync", () => {
     const started = await ticket.store.get(child.id);
     expect(started?.status).toBe("running");
     expect(started?.startRequest).toBeUndefined();
+  });
+});
+
+describe("node ticket base merge check at the accept", () => {
+  function commitOnOrigin(origin: string, file: string, body: string) {
+    writeFileSync(path.join(origin, file), body);
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", `main changes ${file}`);
+  }
+
+  /**
+   * A docs-rung-b round that pulled an older main and was imported in review;
+   * main then moves on with `mainChange` before the verdict agent's accept.
+   */
+  async function mainMovesAfterImport(mainChange: string) {
+    const ticket = await finishNodeTicket({
+      docsRung: "b",
+      beforeCommit: (worktree, repos) => {
+        commitOnOrigin(repos.origin, "notes.md", "older main\n");
+        git(worktree, "pull", "-q", "--no-rebase", "origin", "main");
+      },
+    });
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+    commitOnOrigin(ticket.repos.origin, mainChange, "sibling\n");
+    await postVerdict(ticket.store, ticket.card.id);
+    const move = expectDefined(
+      createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
+        (tool) => tool.name === "workboard_move",
+      ),
+      "workboard_move",
+    );
+    return {
+      ...ticket,
+      agentAccept: () => move.execute("accept", { id: ticket.card.id, status: "done" }),
+      status: async () => (await ticket.store.get(ticket.card.id))?.status,
+      lastComment: async () =>
+        (await ticket.store.get(ticket.card.id))?.metadata?.comments?.at(-1)?.body,
+    };
+  }
+
+  it("refuses an agent's accept of a head that conflicts with the base main moved to after the import", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    const refusal = ticket.agentAccept();
+    await expect(refusal).rejects.toThrow("conflicts with origin/main in parser.py");
+    await expect(refusal).rejects.not.toThrow("notes.md");
+    expect(await ticket.status()).toBe("review");
+
+    await ticket.store.move(ticket.card.id, "done", undefined);
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("lets an agent accept a head that merges cleanly into the moved base", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    await ticket.agentAccept();
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("checks the last fetched base when the fetch fails, and says so", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    git(ticket.repos.hostRepo, "fetch", "-q", "origin");
+    git(
+      ticket.repos.hostRepo,
+      "remote",
+      "set-url",
+      "origin",
+      path.join(ticket.repos.origin, "gone"),
+    );
+    const refusal = ticket.agentAccept();
+    await expect(refusal).rejects.toThrow("conflicts with origin/main in parser.py");
+    await expect(refusal).rejects.toThrow("could not fetch origin/main");
+    expect(await ticket.status()).toBe("review");
+  });
+
+  it("accepts against a stale base with a comment saying the fetch failed", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    git(
+      ticket.repos.hostRepo,
+      "remote",
+      "set-url",
+      "origin",
+      path.join(ticket.repos.origin, "gone"),
+    );
+    await ticket.agentAccept();
+    expect(await ticket.status()).toBe("done");
+    expect(await ticket.lastComment()).toContain("could not fetch origin/main");
+  });
+
+  it("keeps other cards' writes moving while the accept fetches the base", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    const other = await ticket.store.create({ title: "Elsewhere", boardId: "other" });
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    git(
+      ticket.repos.hostRepo,
+      "config",
+      "core.sshCommand",
+      `sh -c 'sleep 2; exec git-upload-pack "${ticket.repos.origin}"'`,
+    );
+    const accept = ticket.agentAccept();
+    await delay(500);
+    const startedAt = performance.now();
+    await ticket.store.addComment(other.id, { body: "unrelated" });
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+    await accept;
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("does not take the note of a degraded check for review feedback on a reopen", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    const sshCommand = git(ticket.repos.hostRepo, "config", "core.sshCommand").trim();
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", "false");
+    await ticket.agentAccept();
+    expect(await ticket.lastComment()).toContain("could not fetch origin/main");
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", sshCommand);
+    ticket.github.tokens.set("acme/app", "token-app");
+    await ticket.handoffs.resume(ticket.warn);
+    expect(
+      (await ticket.store.get(ticket.card.id))?.metadata?.automation?.target?.worktree?.handoff
+        ?.phase,
+    ).toBe("published");
+
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    expect(await ticket.status()).toBe("backlog");
+    expect(await ticket.lastComment()).toContain("Reopened without a review comment");
   });
 });

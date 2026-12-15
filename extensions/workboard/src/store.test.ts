@@ -1982,11 +1982,12 @@ describe("WorkboardStore", () => {
     });
     await store.refreshDiagnostics(Date.now() + 2 * 24 * 60 * 60 * 1000);
 
-    const reassigned = await store.reassign(card.id, {
-      agentId: "new-agent",
-      status: "todo",
-      reason: "route to fresh agent",
-    });
+    const reassigned = await store.reassign(
+      card.id,
+      { agentId: "new-agent", status: "todo", reason: "route to fresh agent" },
+      null,
+      "operator",
+    );
     expect(reassigned).toMatchObject({ agentId: "new-agent", status: "todo" });
     expect(reassigned.metadata?.failureCount).toBeUndefined();
     expect(reassigned.metadata?.diagnostics?.map((entry) => entry.kind) ?? []).not.toContain(
@@ -1996,7 +1997,12 @@ describe("WorkboardStore", () => {
     await expect(store.promote(card.id)).resolves.toMatchObject({ status: "ready" });
     const claimed = await store.claim(card.id, { ownerId: "new-agent" });
 
-    const reclaimed = await store.reclaim(claimed.card.id, { reason: "stale session" }, null);
+    const reclaimed = await store.reclaim(
+      claimed.card.id,
+      { reason: "stale session" },
+      null,
+      "operator",
+    );
     expect(reclaimed).toMatchObject({ status: "ready" });
     expect(reclaimed.metadata?.claim).toBeUndefined();
     await expect(store.get(reclaimed.id)).resolves.toEqual(reclaimed);
@@ -2005,7 +2011,7 @@ describe("WorkboardStore", () => {
       status: "running",
       execution: codexExecution("exec-reclaim", 100),
     });
-    const stopped = await store.reclaim(running.id, { reason: "replace worker" }, null);
+    const stopped = await store.reclaim(running.id, { reason: "replace worker" }, null, "operator");
     expect(stopped.execution).toBeUndefined();
     expect(stopped.metadata?.attempts).toEqual([expect.objectContaining({ status: "stopped" })]);
     expect(stopped.metadata?.failureCount).toBeUndefined();
