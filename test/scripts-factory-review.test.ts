@@ -81,11 +81,21 @@ describe("factory-review.sh", () => {
 
   it("skips a card whose commits are missing and still exits 0", () => {
     const { status, log } = run(
-      'echo "agentplay: card l2 (x/y#3): commit abc is not in clone" >&2\nexit 1',
+      'if [ "$(basename "$repo")" = lindra ]; then echo "agentplay: card l2 (x/y#3): commit abc is not in clone" >&2; exit 1; fi',
     );
     expect(status).toBe(0);
     expect(log).toContain("agentplay: card l2");
     expect(log).toContain("review ok");
+  });
+
+  it("fails the run when every card of a repository was skipped, and still reviews the others", () => {
+    const { status, lines, log } = run(
+      'if [ "$(basename "$repo")" = lindra ]; then echo "agentplay: card l1 (x/y#2): gh failed" >&2; echo "agentplay: card l2 (x/y#3): gh failed" >&2; exit 1; fi',
+    );
+    expect(status).toBe(1);
+    expect(lines).toEqual(["glovebox g1", "lindra l1,l2"]);
+    expect(log).toContain("review failed: tomorrowflow/lindra (all 2 cards skipped)");
+    expect(log).not.toContain("review ok");
   });
 
   it("fails the run when agentplay crashes", () => {

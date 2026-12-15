@@ -21,7 +21,9 @@
 #
 # A card whose commits are not in its clone (rewritten history) is reported
 # by agentplay as `agentplay: card ...` and skipped. The run exits non-zero
-# only when a repository step fails: clone, fetch, or an agentplay crash.
+# when a repository step fails (clone, fetch, an agentplay crash) or when
+# agentplay skipped every card of a repository: agentplay reports gh failures
+# (auth, rate limit, missing gh) the same way, so a full skip is an outage.
 #
 # Runs nightly at 03:15, after the 02:30 transcript pull and the 03:00 digest,
 # from the systemd user timer in scripts/systemd/:
@@ -54,6 +56,8 @@ else
   repos="$(jq -r ".cards[] | $pr_url | select(. != \"\") | $repo_of" <<<"$cards" | sort -u)"
 fi
 
+err="$(mktemp)"
+trap 'rm -f "$err"' EXIT
 failed=0
 for repo in $repos; do
   clone="$ROOT/${repo##*/}"
@@ -66,7 +70,6 @@ for repo in $repos; do
   fi
   repo_cards="$(jq -c --arg repo "$repo" \
     "{cards: [.cards[] | select(($pr_url | test(\"github.com/\" + \$repo + \"/pull/\")))]}" <<<"$cards")"
-  err="$(mktemp)"
   rc=0
   # shellcheck disable=SC2086
   $REVIEW_CMD --cards - --repo-path "$clone" <<<"$repo_cards" 2>"$err" || rc=$?
@@ -74,8 +77,13 @@ for repo in $repos; do
   # agentplay exits 1 for cards it skipped; silence or any other stderr line is a crash.
   if [ "$rc" -ne 0 ] && { [ ! -s "$err" ] || grep -qv '^agentplay: card ' "$err"; }; then
     echo "review failed: $repo (exit $rc)"; failed=1
+    continue
   fi
-  rm -f "$err"
+  total="$(jq '.cards | length' <<<"$repo_cards")"
+  skipped="$(grep -c '^agentplay: card ' "$err" || true)"
+  if [ "$total" -gt 0 ] && [ "$skipped" -ge "$total" ]; then
+    echo "review failed: $repo (all $total cards skipped)"; failed=1
+  fi
 done
 
 if [ "$failed" -ne 0 ]; then
