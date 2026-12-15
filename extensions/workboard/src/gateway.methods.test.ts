@@ -239,4 +239,18 @@ describe("workboard gateway method registry", () => {
     const respond = await invoke("workboard.architectureViewer", {});
     expect(respond.mock.calls[0]).toEqual([true, { port: served }]);
   });
+  it("attributes a reassign or reclaim reason to the operator", async () => {
+    const { api, invoke } = createGatewayMethodCapture();
+    const store = createWorkboardSqliteTestStore();
+    registerWorkboardGatewayMethods({ api, store });
+    const card = await store.create({ title: "Recover me", status: "blocked" });
+
+    await invoke("workboard.cards.reassign", { id: card.id, status: "todo", reason: "route it" });
+    await invoke("workboard.cards.reclaim", { id: card.id, reason: "stale session" });
+
+    expect((await store.get(card.id))?.metadata?.comments).toEqual([
+      expect.objectContaining({ body: "route it", source: "operator" }),
+      expect.objectContaining({ body: "stale session", source: "operator" }),
+    ]);
+  });
 });

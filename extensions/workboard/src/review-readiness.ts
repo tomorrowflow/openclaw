@@ -122,6 +122,19 @@ export function currentNodeVerification(
     : undefined;
 }
 
+/**
+ * Whether a rework round's imported head is the PR head it started from while
+ * that head conflicted with its base (`rework.baseConflict`): the round added
+ * no commit, so its PR still conflicts. Recorded facts only; a head that merged
+ * an older base and conflicts again is not seen here.
+ */
+export function unchangedConflictingHead(
+  worktree: WorkboardNodeWorktree,
+  headCommit: string,
+): boolean {
+  return worktree.rework?.baseConflict === true && worktree.rework.startCommit === headCommit;
+}
+
 /** Whether the imported round's verification or cross-verification finished without running. */
 export function verificationNotRun(
   worktree: WorkboardNodeWorktree,

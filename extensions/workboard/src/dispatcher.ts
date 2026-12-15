@@ -90,9 +90,10 @@ type WorkboardDispatchStartOptions = {
   /**
    * For an exact node-ticket start: `request` queues the card while its
    * parents are not done or its slot is full instead of refusing; `drain`
-   * starts only a card that is queued and keeps it queued while it still waits.
+   * starts only a card that is queued and keeps it queued while it still waits;
+   * `probe` only reports what a queued card still waits for, changing nothing.
    */
-  queue?: "request" | "drain";
+  queue?: "request" | "drain" | "probe";
 };
 
 type WorkboardStartedRun = {
@@ -118,6 +119,8 @@ type WorkboardDispatchAndStartResult = WorkboardDispatchResult & {
   queued?: WorkboardCard;
   /** Why a queued start waits when its slot, not its dependencies, holds it. */
   queuedForSlot?: WorkboardSlotFull;
+  /** What a probed queued card still waits for; none when a drain would start it now. */
+  wait?: NodeTicketStartWait;
 };
 
 type WorkboardPreparedLaunch = Extract<WorkboardLaunchState, { phase: "prepared" }>;
@@ -305,11 +308,14 @@ async function runWorkboardDispatch(
   const boardId = params.options?.boardId;
   const directCardId = params.options?.cardId;
   const assertOwnerCurrent = params.options?.assertOwnerCurrent;
-  const directCard = directCardId
-    ? await params.store.prepareStart(directCardId, now, assertOwnerCurrent)
-    : undefined;
+  const probe = directCardId !== undefined && params.options?.queue === "probe";
+  const directCard = !directCardId
+    ? undefined
+    : probe
+      ? await params.store.previewStart(directCardId, now)
+      : await params.store.prepareStart(directCardId, now, assertOwnerCurrent);
   const queue = directCard ? params.options?.queue : undefined;
-  if (queue === "drain" && !directCard?.startRequest) {
+  if ((queue === "drain" || probe) && !directCard?.startRequest) {
     // The operator moved the card away, or another start took it, meanwhile.
     return {
       promoted: [],
@@ -375,6 +381,14 @@ async function runWorkboardDispatch(
     ),
     { active: activeByOwner, limit: ownerSlotLimit },
   );
+  if (probe) {
+    return {
+      ...dispatch,
+      started,
+      startFailures,
+      ...(selection.wait ? { wait: selection.wait } : {}),
+    };
+  }
   // An exact start queues only on request, below.
   await queueMergeWaits(params.store, directCard ? [] : candidates, cards, nodeTicketSlots, now);
   let wait = selection.wait;

@@ -42,8 +42,13 @@ import {
   runNodeCommand,
   type WorkboardNodeTicketRuntime,
 } from "./node-ticket.js";
+import { unchangedConflictingHead } from "./review-readiness.js";
 import { cardBoardId } from "./store-card-helpers.js";
-import { MAX_BLOCK_REASON_CHARS, MAX_PROOF_NOTE_CHARS } from "./store-constants.js";
+import {
+  MAX_BLOCK_REASON_CHARS,
+  MAX_PROOF_NOTE_CHARS,
+  type WorkboardSlotFull,
+} from "./store-constants.js";
 import { capText } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
 
@@ -451,6 +456,15 @@ async function runNodeTicketHandoff(params: {
         },
         scope,
       );
+      if (unchangedConflictingHead(worktree, headCommit)) {
+        await store.addComment(
+          card.id,
+          {
+            body: `This round added no commit to ${headCommit.slice(0, 12)}, the PR head it started from, which conflicts with its base branch, so the PR still conflicts. An agent cannot accept it; rework it to merge the base branch, or accept it and resolve the conflict on GitHub.`,
+          },
+          scope,
+        );
+      }
     }
   }
   try {
@@ -615,7 +629,7 @@ export function createNodeTicketHandoffs(params: {
         const probing = !item && !publish && card.metadata?.automation?.probe !== undefined;
         const probeVerifier = probing ? (await verifiersOf(card)())?.verifier : undefined;
         const probeEnd = probing ? nodeProbeEnd(card, probeVerifier) : undefined;
-        // The queue drain below owns a queued reopen's start.
+        // The queue drain below owns a queued reopen's recheck and start.
         const reopen =
           item || publish || probeEnd || card.startRequest
             ? undefined
@@ -728,7 +742,8 @@ export function createNodeTicketHandoffs(params: {
       // back a later one on a route with a free slot. A slot that frees while
       // the pass walks the queue goes to the oldest card waiting for it, on the
       // pass that change triggers, not to a later card this pass reaches first.
-      const queue = (await params.store.list())
+      const cards = await params.store.list();
+      const queue = cards
         .filter((card) => card.startRequest)
         .toSorted(
           (left, right) =>
@@ -737,15 +752,35 @@ export function createNodeTicketHandoffs(params: {
       const slots = await params.store.nodeTicketSlots(queue);
       const fullSlots = new Set<string>();
       for (const card of queue) {
-        const slot = slotKey(slots.get(card.id));
-        if (inFlight.has(card.id) || fullSlots.has(POOL_SLOT) || fullSlots.has(slot)) {
+        const key = slotKey(slots.get(card.id));
+        if (inFlight.has(card.id) || fullSlots.has(POOL_SLOT) || fullSlots.has(key)) {
           continue;
         }
         inFlight.add(card.id);
         try {
-          const full = await drainStartQueue({ store: params.store, start: params.start, card });
+          // A queued reopen reads its PR only when the dispatcher would start
+          // it now, so a card held by any wait reads GitHub once per start,
+          // not on every pass.
+          let full: WorkboardSlotFull | undefined;
+          if (!nodeTicketReopen(card, now())) {
+            full = await drainStartQueue({ store: params.store, start: params.start, card });
+          } else {
+            const { wait } = await params.start(card.id, "probe");
+            full = wait
+              ? wait.kind === "slot"
+                ? wait.full
+                : undefined
+              : await reopenNodeTicket({
+                  store: params.store,
+                  github: params.github,
+                  start: params.start,
+                  card,
+                  now,
+                  queue: "drain",
+                });
+          }
           if (full) {
-            fullSlots.add(full === "slot_busy" ? POOL_SLOT : slot);
+            fullSlots.add(full === "slot_busy" ? POOL_SLOT : key);
           }
         } catch (error) {
           warn(`workboard queued start failed for card ${card.id}: ${formatErrorMessage(error)}`);

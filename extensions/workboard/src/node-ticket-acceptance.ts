@@ -6,6 +6,7 @@ import type {
   WorkboardOrchestrationSettings,
 } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type { PluginCommandRunResult } from "openclaw/plugin-sdk/run-command";
 import {
   cardInSample,
   COMMIT_ID,
@@ -23,6 +24,7 @@ import {
   verificationNotRun,
   reviewVerdictOf,
   type VerificationSlot,
+  unchangedConflictingHead,
 } from "./review-readiness.js";
 import {
   MAX_CARD_COMMENTS,
@@ -128,6 +130,104 @@ function requirePassedVerification(
 }
 
 const MAX_NAMED_FLOW_REPORTS = 3;
+const MAX_NAMED_CONFLICT_FILES = 10;
+// An agent's tool call waits on the base check.
+const BASE_CHECK_TIMEOUT_MS = 30_000;
+
+/** How an accepted head merges into its base branch, checked on the Gateway host at the accept. */
+type BaseMerge =
+  | { kind: "merges"; base: string; staleBecause?: string }
+  | { kind: "conflicts"; base: string; files: string[]; staleBecause?: string }
+  | { kind: "unchecked"; base: string; reason: string };
+
+function gitFailure(result: PluginCommandRunResult): string {
+  return (result.stderr || result.stdout).trim().split("\n")[0] || `exit ${result.code}`;
+}
+
+/**
+ * Merges the head into the tip of its base branch with `git merge-tree`,
+ * after fetching that branch into a private ref. The fetch writes no
+ * FETCH_HEAD and no remote-tracking ref (`--refmap=`), so a concurrent
+ * `git fetch origin` in the same clone cannot lose a ref lock to it. When the
+ * fetch fails, the last fetched remote-tracking ref stands in. A base ref that
+ * names no `origin/` branch, such as a pinned commit or a local branch, is
+ * used as is, unfetched.
+ */
+async function baseMerge(
+  hostRepoPath: string,
+  baseRef: string,
+  headCommit: string,
+): Promise<BaseMerge> {
+  const git = (args: string[]) => hostGit(hostRepoPath, args, undefined, BASE_CHECK_TIMEOUT_MS);
+  const base =
+    baseRef === "origin/HEAD"
+      ? (
+          await git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+        ).stdout.trim() || baseRef
+      : baseRef;
+  const branch =
+    base.startsWith("origin/") && base !== "origin/HEAD" ? base.slice("origin/".length) : undefined;
+  let mergeRef = base;
+  let staleBecause: string | undefined;
+  if (branch) {
+    const privateRef = `refs/workboard/base/${branch}`;
+    const fetched = await git([
+      "fetch",
+      "--no-write-fetch-head",
+      "--quiet",
+      "--refmap=",
+      "origin",
+      `+refs/heads/${branch}:${privateRef}`,
+    ]);
+    if (fetched.code === 0) {
+      mergeRef = privateRef;
+    } else {
+      staleBecause = gitFailure(fetched);
+    }
+  }
+  const merge = await git([
+    "-c",
+    "core.quotePath=false",
+    "merge-tree",
+    "--write-tree",
+    "--name-only",
+    "--no-messages",
+    mergeRef,
+    headCommit,
+  ]);
+  // merge-tree exits 1 for a conflict and for a ref it cannot read; only a conflict prints the tree.
+  const [tree = "", ...files] = merge.stdout.split("\n").filter(Boolean);
+  const stale = staleBecause ? { staleBecause } : {};
+  if (merge.code === 0) {
+    return { kind: "merges", base, ...stale };
+  }
+  if (merge.code === 1 && COMMIT_ID.test(tree)) {
+    return { kind: "conflicts", base, files: [...new Set(files)], ...stale };
+  }
+  return { kind: "unchecked", base, reason: gitFailure(merge) };
+}
+
+/** An imported round's base merge, checked for the head it names before the move's queued write. */
+export type ImportedAcceptBaseCheck = { headCommit: string; merge: BaseMerge };
+
+/**
+ * Checks an imported round's head against its base branch for an agent's move
+ * to done. It runs before the store's write queue, which serves every board,
+ * so the fetch holds up only the agent that moves.
+ */
+export async function importedAcceptBaseCheck(
+  card: WorkboardCard,
+): Promise<ImportedAcceptBaseCheck | undefined> {
+  const target = nodeTicketTarget(card);
+  const handoff = target?.worktree?.handoff;
+  if (!target || handoff?.phase !== "imported" || card.status === "done") {
+    return undefined;
+  }
+  return {
+    headCommit: handoff.headCommit,
+    merge: await baseMerge(target.hostRepoPath, nodeTicketBaseRef(target), handoff.headCommit),
+  };
+}
 
 /**
  * The `docs/flows/` files the ticket's pull request adds, changes, or removes:
@@ -184,6 +284,7 @@ export async function withImportedNodeTicketMove(params: {
   existing: WorkboardCard;
   next: WorkboardCard;
   actor?: WorkboardAgentActor;
+  baseCheck?: ImportedAcceptBaseCheck;
   now: number;
   board: () => Promise<
     | Pick<
@@ -251,9 +352,40 @@ export async function withImportedNodeTicketMove(params: {
     board,
   });
   const handoff = delegatedTo ? { ...accepted, delegatedTo } : accepted;
+  let baseNote: string | undefined;
   // `sampled` marks an agent's accept; its rework verdict moves on to publish the draft PR.
   // A delegated accept is not the operator's own either.
   if ((actor && handoff.sampled !== undefined) || (delegatedTo && !rework)) {
+    if (unchangedConflictingHead(worktree, handoff.headCommit)) {
+      throw new Error(
+        "This round added no commit to its PR head, which conflicts with its base branch. Post `Verdict: rework: merge the base branch` and rework it, or leave the card in review for the operator.",
+      );
+    }
+    // Only a re-import between the check and this write changes the head, and its new round has no verdict yet.
+    if (params.baseCheck?.headCommit !== handoff.headCommit) {
+      throw new Error(
+        "The Gateway has not checked this round's head against its base branch. Move the card to done again with workboard_move.",
+      );
+    }
+    const { merge } = params.baseCheck;
+    const stale =
+      merge.kind !== "unchecked" && merge.staleBecause
+        ? `The Gateway could not fetch ${merge.base} (${merge.staleBecause}), so it checked the last fetched ${merge.base}.`
+        : undefined;
+    if (merge.kind === "conflicts") {
+      const named = merge.files.slice(0, MAX_NAMED_CONFLICT_FILES).join(", ");
+      const more = merge.files.length - MAX_NAMED_CONFLICT_FILES;
+      throw new Error(
+        [
+          `This round's head conflicts with ${merge.base} in ${named}${more > 0 ? ` and ${more} more` : ""}. Post \`Verdict: rework: merge the base branch\` and rework it, or leave the card in review for the operator.`,
+          ...(stale ? [stale] : []),
+        ].join(" "),
+      );
+    }
+    baseNote =
+      merge.kind === "unchecked"
+        ? `Accepted without a merge check: the Gateway could not merge this round's head into ${merge.base} (${merge.reason}).`
+        : stale;
     const flowReports = await pullRequestFlowReports(
       target.hostRepoPath,
       nodeTicketBaseRef(target),
@@ -273,10 +405,20 @@ export async function withImportedNodeTicketMove(params: {
       );
     }
   }
+  // The decision row names the note, which keeps it out of the next round's review feedback.
+  const note = baseNote && !delegatedTo ? { id: randomUUID(), body: baseNote } : undefined;
   const decided = {
     ...next,
     metadata: {
       ...next.metadata,
+      ...(note
+        ? {
+            comments: [
+              ...(next.metadata?.comments ?? []),
+              { ...note, createdAt: params.now },
+            ].slice(-MAX_CARD_COMMENTS),
+          }
+        : {}),
       automation: {
         ...next.metadata?.automation,
         target: { ...target, worktree: { ...worktree, handoff } },
@@ -288,11 +430,14 @@ export async function withImportedNodeTicketMove(params: {
     return decided;
   }
   if (!delegatedTo) {
-    return { ...decided, reviewDecisions: withMoveDecision(decided, params.now) };
+    return { ...decided, reviewDecisions: withMoveDecision(decided, params.now, note?.id) };
   }
   const notice = {
     id: randomUUID(),
-    body: `${rework ? "Sent back for rework" : "Accepted"} by ${delegatedTo.slice("agent:".length)} for the operator (board delegation).`,
+    body: [
+      `${rework ? "Sent back for rework" : "Accepted"} by ${delegatedTo.slice("agent:".length)} for the operator (board delegation).`,
+      ...(baseNote ? [baseNote] : []),
+    ].join(" "),
     createdAt: params.now,
   };
   const withNotice = {

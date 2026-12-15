@@ -320,7 +320,7 @@ export function createWorkboardTools(params: {
   const commentSource = normalizeCommentSource(
     params.context?.agentId ? `agent:${params.context.agentId}` : undefined,
   );
-  // Every agent tool mutation is an agent's, including one without an agent id.
+  // Every agent tool mutation and comment is an agent's, including one without an agent id.
   const actor = commentSource && commentSource !== "operator" ? commentSource : "agent:unknown";
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
     createWorkboardCardMutations(store, ownerId, runId);
@@ -500,13 +500,7 @@ export function createWorkboardTools(params: {
       description: "Append a compact comment to a Workboard card.",
       parameters: toolSchemas.comment,
       execute: scopedCardMutation((id, record, scope) =>
-        store.addComment(
-          id,
-          { body: record.body },
-          scope,
-          commentSource,
-          params.context?.sessionKey,
-        ),
+        store.addComment(id, { body: record.body }, scope, actor, params.context?.sessionKey),
       ),
     },
     {
