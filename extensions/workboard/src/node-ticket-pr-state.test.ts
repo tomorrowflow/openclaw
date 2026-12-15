@@ -399,6 +399,11 @@ describe("node ticket PR state sync", () => {
     expect(stored?.status).toBe("backlog");
     expect(stored?.metadata?.comments?.at(-1)?.body).toContain("Reopened without a review comment");
     expect(ticket.github.pullTexts.get(PR)?.title).toMatch(/^\[not accepted, rework round 1\] /);
+
+    // The cleared conflict's comment is no review feedback for the next move.
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("backlog");
   });
 
   it("asks a rework round for a commit naming the ticket ID when no commit on the branch does", async () => {

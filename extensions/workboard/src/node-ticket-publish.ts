@@ -463,6 +463,26 @@ export async function readReworkPullRequest(
 }
 
 /**
+ * Takes the not-accepted marker off the read PR when its accepted round goes
+ * back to done without running. Returns what failed instead of throwing.
+ */
+export async function unmarkPullRequestRework(
+  github: WorkboardGitHubAccess,
+  pull: ReworkPullRequest,
+): Promise<string | undefined> {
+  const clean = withoutReworkMarker(pull);
+  if (clean.title === pull.title && clean.body === pull.body) {
+    return undefined;
+  }
+  try {
+    await githubApi(github, pull.token, "PATCH", pull.path, clean);
+    return undefined;
+  } catch (error) {
+    return `Its title still says it is not accepted: ${formatErrorMessage(error)}. Remove the marker on GitHub.`;
+  }
+}
+
+/**
  * Marks the read PR as not accepted when a published round goes back for
  * rework, so the PR alone tells nobody should merge it. Returns what failed
  * instead of throwing, so the rework round starts regardless.

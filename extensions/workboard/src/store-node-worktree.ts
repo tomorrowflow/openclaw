@@ -131,6 +131,16 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
           ) {
             return undefined;
           }
+          // An operator's move from done reopened an accepted publish too; a
+          // move from backlog or review never followed an accept.
+          const fromDone =
+            !reopened ||
+            card.events?.findLast(
+              (event) =>
+                event.kind === "moved" &&
+                event.fromStatus !== "todo" &&
+                event.fromStatus !== "ready",
+            )?.fromStatus === "done";
           return {
             ...(reopened ? {} : { status: "todo" as const }),
             metadata: {
@@ -146,7 +156,11 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
                   ...target,
                   worktree: {
                     ...worktree,
-                    handoff: { ...handoff, conflictReworkAt: input.now },
+                    handoff: {
+                      ...handoff,
+                      conflictReworkAt: input.now,
+                      ...(fromDone ? { conflictReworkFromDone: true as const } : {}),
+                    },
                   },
                 },
               },

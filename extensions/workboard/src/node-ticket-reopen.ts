@@ -3,6 +3,7 @@ import { cardTitleKey } from "./card-lookup.js";
 import {
   markPullRequestRework,
   readReworkPullRequest,
+  unmarkPullRequestRework,
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
 import {
@@ -43,7 +44,8 @@ export type WorkboardNodeTicketStart = (
  * A rework round first reads its open PR on GitHub once. A PR that conflicts
  * with its base is review enough: the round merges the base. A round opened
  * only for a conflict that has cleared since does not run while the PR head is
- * still the accepted one, and re-runs the proof on a head someone pushed.
+ * still the published one: an accepted publish goes back to done, any other
+ * to backlog. On a head someone pushed, it re-runs the proof.
  */
 export async function reopenNodeTicket(params: {
   store: WorkboardStore;
@@ -65,38 +67,46 @@ export async function reopenNodeTicket(params: {
     rework && worktree?.handoff?.phase === "published" ? worktree.handoff : undefined;
   const pull = published ? await readReworkPullRequest(params.github, card) : undefined;
   const live = pull && !("error" in pull) ? pull : undefined;
-  if (
+  const conflictCleared =
     published?.conflictReworkAt !== undefined &&
     live?.conflicts === false &&
-    live.head &&
+    live.head !== undefined &&
     nodeTicketReviewComments(card).every(
       (comment) => comment.createdAt === published.conflictReworkAt,
-    )
-  ) {
-    const accepted = published.headCommit.slice(0, 12);
-    if (live.head === published.headCommit) {
-      await store.addNodeTicketNotice(card.id, {
-        worktreePath,
-        status: "done",
-        body: `${live.url} merges into its base branch again at the accepted head ${accepted}, so rework round ${round}, opened only for that conflict, does not run.`,
-        applies: (current) => nodeTicketReopen(current, params.now())?.kind === "rework",
-      });
-      return;
-    }
+    );
+  const stale = conflictCleared && live.head === published.headCommit;
+  if (stale && published.conflictReworkFromDone) {
+    const unmarked = await unmarkPullRequestRework(params.github, live);
+    await store.addNodeTicketNotice(card.id, {
+      worktreePath,
+      status: "done",
+      endsConflictRound: true,
+      body: [
+        `${live.url} merges into its base branch again at the accepted head ${published.headCommit.slice(0, 12)}, so rework round ${round}, opened only for that conflict, does not run.`,
+        unmarked,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      applies: (current) => nodeTicketReopen(current, params.now())?.kind === "rework",
+    });
+    return;
+  }
+  if (conflictCleared && !stale && live.head) {
     const head = live.head.slice(0, 12);
     await store.addComment(card.id, {
-      body: `Since the conflict notice, ${live.url} moved from the accepted ${accepted} to ${head}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head} and report it, since no review verified that head.`,
+      body: `Since the conflict notice, ${live.url} moved from the ${published.conflictReworkFromDone ? "accepted" : "published"} ${published.headCommit.slice(0, 12)} to ${head}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head} and report it, since no review verified that head.`,
     });
   }
   const reviewed =
-    reopen.reviewed ||
-    (published !== undefined &&
-      live?.conflicts === true &&
-      (await store.reopenConflictingPullRequest(card.id, {
-        worktreePath,
-        pullRequestUrl: published.pullRequestUrl,
-        now: params.now(),
-      })) !== undefined);
+    !stale &&
+    (reopen.reviewed ||
+      (published !== undefined &&
+        live?.conflicts === true &&
+        (await store.reopenConflictingPullRequest(card.id, {
+          worktreePath,
+          pullRequestUrl: published.pullRequestUrl,
+          now: params.now(),
+        })) !== undefined));
   // A notice moves reviewFrom past the review comments, so a marking failure
   // rides on the backlog notice or is a plain comment after the start.
   const unmarked = await markPullRequestRework({ github: params.github, pull, round });
@@ -104,6 +114,7 @@ export async function reopenNodeTicket(params: {
     await store.addNodeTicketNotice(card.id, {
       worktreePath,
       status: rework ? "backlog" : "review",
+      ...(stale ? { endsConflictRound: true as const } : {}),
       body: rework
         ? [
             `Reopened without a review comment; add what should change and move it to todo again to start rework round ${round}.`,
@@ -114,7 +125,11 @@ export async function reopenNodeTicket(params: {
         : reopen.kind === "grill"
           ? "Moved to todo while grilling; the grilling goes on in its grill session, which the card names once it is open. Finish it there, or choose End grilling on the card to let the agent continue with the grill session's last reply, if it has one."
           : "Moved to todo without an answer; answer the questions in a comment and move it to todo again to resume the session.",
-      applies: (current) => nodeTicketReopen(current, params.now())?.reviewed === false,
+      // The conflict notice still counts as review until this notice passes it.
+      applies: (current) => {
+        const still = nodeTicketReopen(current, params.now());
+        return stale ? still?.kind === "rework" : still?.reviewed === false;
+      },
     });
     return;
   }
@@ -125,7 +140,7 @@ export async function reopenNodeTicket(params: {
       "--format=%B",
       `${worktree.baseCommit}..${published.headCommit}`,
     ]);
-    const named = new RegExp(`(?<![\\w.-])${key.replaceAll(".", "\\.")}(?![\\w-]|\\.\\d)`);
+    const named = new RegExp(`(?<![\\w.-])${key.replaceAll(".", "\\.")}(?![\\w-]|\\.\\d)`, "i");
     const body = `No commit on ${worktree.branch} names the ticket ID ${key}. Add a new commit whose message names it, such as \`git commit --allow-empty -m "${key}: <what the ticket changes>"\`; never amend or rebase its published commits.`;
     if (
       log.code === 0 &&

@@ -1827,8 +1827,11 @@ operator. GitHub computes mergeability lazily, so an `UNKNOWN` PR waits for a
 later read. A card an operator moves to `todo` without a review comment while
 its PR conflicts gets the same comment and round when the move is handled,
 without waiting for the sync. Before such a round starts, Workboard reads the
-PR again: if it no longer conflicts and its head is still the accepted
-commit, the card goes back to `done` with a comment and no round runs; if
+PR again. If it no longer conflicts and its head is still the published
+commit, no round runs: a card reopened from `done` goes back to `done` with a
+comment, and its PR loses the not-accepted marker; a card reopened from
+`backlog` or `review`, whose round was never accepted, goes to `backlog` with
+the no-comment notice. Either way the next conflict reopens it again. If
 someone pushed a new head that merges cleanly, a comment tells the round not
 to merge and to re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new

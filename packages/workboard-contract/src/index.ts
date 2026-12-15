@@ -434,9 +434,17 @@ export type WorkboardNodeHandoff =
       /**
        * When the PR state sync found the PR in conflict with its base and
        * reopened the ticket for a rework round that merges the base: once per
-       * publish, so a rework that cannot resolve it does not loop.
+       * publish, so a rework that cannot resolve it does not loop. A conflict
+       * that clears before the round starts ends the round and clears it, so
+       * the next conflict reopens the publish again.
        */
       conflictReworkAt?: number;
+      /**
+       * The conflict reopened the card from done, so its publish was accepted:
+       * a conflict that clears at that head before the round starts sends it
+       * back to done instead of to backlog.
+       */
+      conflictReworkFromDone?: true;
     };
 
 /**
