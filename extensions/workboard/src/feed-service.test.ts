@@ -229,10 +229,24 @@ describe("workboard board feed", () => {
     await store.upsertBoard({
       id: "factory",
       automationJobId: "job-chef",
-      orchestration: { feed: { channel: "discord", to: "chan-1", operatorId: "op-1" } },
+      orchestration: {
+        feed: {
+          channel: "discord",
+          to: "chan-1",
+          operatorId: "op-1",
+          controlUiUrl: "https://gw.example.ts.net/",
+        },
+      },
     });
     const card = await store.create({ title: "Fix login", status: "todo", boardId: "factory" });
     await store.create({ title: "Elsewhere", status: "todo" });
+    const cardUrl = `https://gw.example.ts.net/workboard/factory?p.cardId=${card.id}`;
+    await expect(
+      store.upsertBoard({
+        id: "factory",
+        orchestration: { feed: { channel: "discord", to: "chan-1", controlUiUrl: "javascript:x" } },
+      }),
+    ).rejects.toThrow("feed controlUiUrl must be an http(s) address");
     const ref = card.id.slice(0, 8);
     const fake = fakeChannel();
     const enqueueRun = vi.fn().mockResolvedValue({ ok: true, ran: true });
@@ -253,7 +267,7 @@ describe("workboard board feed", () => {
       await feed.sync();
       await feed.sync();
       expect(fake.bindOwned.mock.calls.map(([p]) => p.threadName)).toEqual([`[${ref}] Fix login`]);
-      expect(fake.posts()).toEqual([`thread-1 Workboard: ${ref}: todo.`]);
+      expect(fake.posts()).toEqual([`thread-1 Workboard: [${ref}](<${cardUrl}>) Fix login: todo.`]);
 
       await store.update(card.id, { status: "running", agentId: "dev" });
       await store.addComment(card.id, { body: "Halfway there." }, undefined, "agent:dev");
@@ -450,7 +464,7 @@ describe("workboard board feed", () => {
 
       await runJob("workboard-feed-retry");
       expect(fake.bindOwned).toHaveBeenCalledTimes(2);
-      expect(fake.posts()).toEqual(["thread-1 Workboard: FAC-1: todo."]);
+      expect(fake.posts()).toEqual(["thread-1 Workboard: FAC-1 Fix login: todo."]);
       expect(jobs.has("workboard-feed-retry")).toBe(false);
     } finally {
       await feed.stop();

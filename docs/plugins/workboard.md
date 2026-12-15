@@ -2630,6 +2630,7 @@ board stays the record; the chat is a copy.
       accountId: "default", // optional
       operatorId: "9876543210", // your chat user id, optional
       agentId: "chef", // the agent that answers your replies, optional
+      controlUiUrl: "https://gateway.example.ts.net", // links each card's first post, optional
     },
   },
 }
@@ -2637,7 +2638,10 @@ board stays the record; the chat is a copy.
 
 - The first time a card on the board is active (not done or archived),
   Workboard opens a thread named after the card (its `[KEY]` title, or
-  `[<id>] <title>`) with one summary line. There
+  `[<id>] <title>`) with one summary line: the card's ref, its title, its
+  status, and its agent. With `controlUiUrl`, the Control UI address you open
+  (including any `gateway.controlUi.basePath`), the ref is a link that opens
+  the card on its board there. There
   is no backfill: earlier steps and comments are not posted.
 - From then on it posts each step from fixed templates, with no model calls:
   a start on a node, the round handed to the verifier, each verification

@@ -226,7 +226,9 @@ function normalizeBoardFeed(value: unknown): WorkboardBoardFeed | undefined {
     return undefined;
   }
   if (!isRecord(value)) {
-    throw new Error("feed must be { channel, to, accountId?, operatorId?, agentId? } or null.");
+    throw new Error(
+      "feed must be { channel, to, accountId?, operatorId?, agentId?, controlUiUrl? } or null.",
+    );
   }
   const channel = normalizeBoundedString(value.channel, undefined, 40, "feed channel");
   const to = normalizeBoundedString(value.to, undefined, 200, "feed to");
@@ -236,13 +238,27 @@ function normalizeBoardFeed(value: unknown): WorkboardBoardFeed | undefined {
   const accountId = normalizeBoundedString(value.accountId, undefined, 120, "feed accountId");
   const operatorId = normalizeBoundedString(value.operatorId, undefined, 120, "feed operatorId");
   const agentId = normalizeBoundedString(value.agentId, undefined, 120, "feed agentId");
+  const controlUiUrl = normalizeControlUiUrl(value.controlUiUrl);
   return {
     channel,
     to,
     ...(accountId ? { accountId } : {}),
     ...(operatorId ? { operatorId } : {}),
     ...(agentId ? { agentId } : {}),
+    ...(controlUiUrl ? { controlUiUrl } : {}),
   };
+}
+
+function normalizeControlUiUrl(value: unknown): string | undefined {
+  const text = normalizeBoundedString(value, undefined, 300, "feed controlUiUrl");
+  if (!text) {
+    return undefined;
+  }
+  const url = URL.parse(text);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.search || url.hash) {
+    throw new Error("feed controlUiUrl must be an http(s) address without a query or fragment.");
+  }
+  return url.href.replace(/\/+$/u, "");
 }
 
 // The agent's tool calls carry `agent:<canonical id>`, so any other spelling would never match.
