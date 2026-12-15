@@ -29,6 +29,8 @@ import {
   collectFeedFacts,
   diffFeedFacts,
   feedCardRef,
+  feedCardTitle,
+  feedCardUrl,
   feedCommentEvents,
   feedThreadName,
   parseFeedButtonPayload,
@@ -232,6 +234,8 @@ export function createWorkboardFeedService(params: {
     const rendered = renderFeedEvent(event, {
       cardId: card.id,
       ref: feedCardRef(card),
+      title: feedCardTitle(card),
+      ...(feed.controlUiUrl ? { cardUrl: feedCardUrl(feed.controlUiUrl, board.id, card.id) } : {}),
       agentId: card.agentId,
       orchestration: board.orchestration,
     });
