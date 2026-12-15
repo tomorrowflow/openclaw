@@ -44,6 +44,7 @@ type PublishedVerification = {
   startedAt?: number;
   endedAt?: number;
   sessionKey?: string;
+  reportMissing?: true;
 };
 
 /**
@@ -92,6 +93,7 @@ function publishedVerification(row: VerificationDecision | undefined) {
       endedAt: row.decidedAt,
       sessionKey: row.sessionKey,
       visual: row.visual,
+      reportMissing: row.reportMissing,
     })
   );
 }
@@ -182,6 +184,7 @@ export function publishedRoundDecisions(
             model: record.model,
             startedAt: record.startedAt,
             visual: record.visual,
+            reportMissing: record.reportMissing,
           },
         ]
       : [];
@@ -319,6 +322,7 @@ export function withVerificationDecision(
     decidedAt: verification.endedAt,
     model: verification.model,
     startedAt: verification.startedAt,
+    reportMissing: verification.reportMissing,
   });
 }
 

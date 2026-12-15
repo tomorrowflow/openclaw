@@ -90,9 +90,10 @@ export type WorkboardNodeVerification =
        */
       notRun?: true;
       /**
-       * Set on an `error` when the run and its one retry both ended without a
-       * valid report block. The round goes to the operator with no verifier
-       * proof; nothing counts it as verified.
+       * Set on an `error` when no valid report block was obtained: the run's
+       * reply held none, and so did its one retry, which runs only while the
+       * round still waits in review. The round goes to the operator with no
+       * verifier proof; the trust KPIs count it as neither verified nor scored.
        */
       reportMissing?: true;
     };

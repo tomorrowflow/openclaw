@@ -268,7 +268,10 @@ function countTickets(tickets: readonly TicketFacts[]): WorkboardTrustCounts {
     );
     counts.visualRounds += visual.length;
     counts.visualAgreedRounds += visual.filter((entry) => entry.verifier === entry.operator).length;
-    const verified = ticket.reviews.filter((review) => review.verification !== undefined);
+    // A round whose verifier gave no valid report is no proof: it is neither verified nor scored.
+    const verified = ticket.reviews.filter(
+      (review) => review.verification !== undefined && !review.verification.reportMissing,
+    );
     // An agent's rework after a failed verification agrees with itself; only a
     // person's decision made without the verification in view scores it.
     const scored = verified.filter(decidedBlindToVerification);

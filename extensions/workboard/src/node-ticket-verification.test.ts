@@ -1,5 +1,5 @@
 // Workboard tests cover the independent verification of a node ticket's imported round.
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -405,6 +405,8 @@ describe("node ticket verification", () => {
   it("adopts a running verifier session whose record was lost, and copies the verdict to the publish", async () => {
     const ticket = await verifiedTicket();
     const { store, card, repos, handoffs, warn, onReview, verifier, github } = ticket;
+    const head = git(ticket.worktree, "rev-parse", "HEAD");
+    const verifyPath = path.join(repos.target.worktreesRoot, `verify-${card.id.slice(0, 8)}-r0`);
     const lost = vi
       .spyOn(store, "setNodeVerification")
       .mockImplementationOnce(async () => undefined);
@@ -424,9 +426,15 @@ describe("node ticket verification", () => {
     });
 
     // A reply without the block, or with two, is retried once; a second one cannot finish: an error verdict that does not hold the card.
+    // The first run's edits do not reach the retry: it verifies the round head.
+    const [tracked] = git(verifyPath, "ls-files").split("\n");
+    writeFileSync(path.join(verifyPath, tracked ?? ""), "edited by the first run\n");
+    writeFileSync(path.join(verifyPath, "left-by-first-run.txt"), "x\n");
     verifier.running = false;
     verifier.history = [{ role: "assistant", content: "I ran the tests and they pass." }];
     await handoffs.resume(warn);
+    expect(git(verifyPath, "status", "--porcelain")).toBe("");
+    expect(git(verifyPath, "rev-parse", "HEAD")).toBe(head);
     expect(onReview).not.toHaveBeenCalled();
     verifier.running = false;
     await handoffs.resume(warn);
@@ -457,6 +465,7 @@ describe("node ticket verification", () => {
           startedAt: expect.any(Number),
           endedAt: expect.any(Number),
           sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0-p1`,
+          reportMissing: true,
         },
       }),
     ]);
@@ -497,6 +506,11 @@ describe("node ticket verification", () => {
     const done = await ticket.verificationOf();
     expect(done).toMatchObject({ phase: "done", verdict: "error", reportMissing: true });
     expect(done).not.toHaveProperty("notRun");
+    // The parser's message can quote the verifier's block, so the summary names a fixed reason.
+    expect(done).toMatchObject({
+      summary:
+        "Verifier proof is missing: no valid report after one retry. The verifier's workboard-verification block is not valid JSON.",
+    });
     expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body).toContain(
       "Verifier proof is missing: no valid report after one retry.",
     );

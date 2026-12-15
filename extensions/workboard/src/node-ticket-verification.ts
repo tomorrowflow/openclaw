@@ -330,10 +330,8 @@ export function parseVerificationReply(text: string): ParsedVerification {
   let value: unknown;
   try {
     value = JSON.parse(blocks[0]?.[1] ?? "");
-  } catch (parseError) {
-    return error(
-      `The verifier's ${VERIFICATION_FENCE} block is not valid JSON: ${formatErrorMessage(parseError)}.`,
-    );
+  } catch {
+    return error(`The verifier's ${VERIFICATION_FENCE} block is not valid JSON.`);
   }
   if (
     !isRecord(value) ||
@@ -647,6 +645,20 @@ async function startNodeVerification(
         verifyPath,
         round.handoff.headCommit,
       );
+      if (reportRetry) {
+        // The checkout reuses the first run's worktree, so drop what that run left behind.
+        for (const args of [
+          ["reset", "--hard", round.handoff.headCommit],
+          ["clean", "-fd"],
+        ]) {
+          await runNodeCommand(params.runtime, round.target.nodeId, [
+            "git",
+            "-C",
+            verifyPath,
+            ...args,
+          ]);
+        }
+      }
       prepared = true;
       session = await createVerificationSession({
         runtime: params.runtime,

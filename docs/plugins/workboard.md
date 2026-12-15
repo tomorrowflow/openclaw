@@ -1504,8 +1504,12 @@ model on its own, so a verdict always comes from a model the board names
    yields no valid block, the record is an `error` with `reportMissing: true`
    and a summary that starts `Verifier proof is missing: no valid report after
    one retry.` The comment says so, the round proceeds to the operator's own
-   review, and an agent's accept is refused as for any `error`: nothing counts
-   the round as verified. Unlike `notRun`, the operator may decide it without
+   review, and an agent's accept is refused as for any `error`. The trust KPIs
+   count the round as neither verified nor scored. When the round was already
+   decided, archived, or reworked, or the verifier was removed, no retry
+   starts: the record has `reportMissing` and the summary omits "after one
+   retry". The retry verifies the round head again: the pass resets the
+   verify worktree and removes untracked files before it starts. Unlike `notRun`, the operator may decide it without
    a re-run.
    **Did not run:** when no model is left, the record is an `error` with
    `notRun: true` and a summary that starts `Verification did not run:` and

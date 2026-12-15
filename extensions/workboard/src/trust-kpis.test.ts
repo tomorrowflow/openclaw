@@ -422,6 +422,34 @@ describe("projectWorkboardTrust", () => {
     });
   });
 
+  it("counts a round whose verifier gave no valid report as neither verified nor scored", () => {
+    const at = MONDAY + HOUR;
+    const cards = [
+      ticket("missing", {
+        createdAt: MONDAY,
+        worktree: {
+          ...published(at),
+          reviews: [
+            {
+              round: 0,
+              verdict: "missed",
+              verification: { verdict: "error", reportMissing: true },
+            },
+          ],
+        },
+      }),
+    ];
+
+    expect(projectWorkboardTrust(cards, "app", MONDAY).total).toMatchObject({
+      accepted: 1,
+      verifiedRounds: 0,
+      verifierFailed: 0,
+      verifierScoredRounds: 0,
+      verifierAgreedRounds: 0,
+      verifierCatches: 0,
+    });
+  });
+
   it("scores verifications against the person who decided, leaving an agent's own rework out", () => {
     const at = MONDAY + HOUR;
     const reworked = { round: 1, pullRequestUrl: "u", acceptedAt: at, outsideCommits: 0 };
