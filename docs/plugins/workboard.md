@@ -1826,14 +1826,14 @@ moved, or one sent back to done with the conflict unresolved, is left to the
 operator. GitHub computes mergeability lazily, so an `UNKNOWN` PR waits for a
 later read. A card an operator moves to `todo` without a review comment while
 its PR conflicts gets the same comment and round when the move is handled,
-without waiting for the sync. Before such a round starts, Workboard reads the
-PR again. If it no longer conflicts and its head is still the published
+without waiting for the sync. Before such a round starts, including one that
+waited in the [start queue](#queued-starts), Workboard reads the PR again. If it no longer conflicts and its head is still the published
 commit, no round runs: a card reopened from `done` goes back to `done` with a
 comment, and its PR loses the not-accepted marker; a card reopened from
 `backlog` or `review`, whose round was never accepted, goes to `backlog` with
 the no-comment notice. Either way the next conflict reopens it again. If
-someone pushed a new head that merges cleanly, a comment tells the round not
-to merge and to re-run the proof on that head. That round does not count as a rework round in the
+someone pushed a new head that merges cleanly, a comment, posted once, tells
+the round not to merge and to re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new
 evidence: its start records it in `rework.unchangedRounds`.
 
@@ -2095,6 +2095,10 @@ and `workboard.cards.start` returns `{ queued: true, card }`. A reviewed
 rework or answer reopen that finds no free slot joins the same queue. A
 published or questions ticket without a review comment or answer is not
 queued; it goes back with the next step as described in the rework step above.
+A queued reopen runs those checks again when its slot has room, before it
+starts, including the [PR read](#pr-state-sync) of a rework round: a round
+whose conflict cleared while it waited does not run. It reads GitHub once per
+start, not on each pass while the slot is full.
 A first round also waits until each `done` node-ticket parent's PR is merged.
 Its worktree starts from the default branch, so a ticket started before that
 merge builds without its parent's work and duplicates or conflicts with it. A

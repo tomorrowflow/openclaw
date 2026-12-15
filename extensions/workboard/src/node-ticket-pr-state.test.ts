@@ -354,6 +354,38 @@ describe("node ticket PR state sync", () => {
     );
   });
 
+  it("rechecks a queued conflict round once its slot frees, without reading the PR while it waits", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+    ticket.store.nodeTicketConcurrency = 0;
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
+    const handoff = await ticket.pullRequest();
+    const accepted = handoff?.phase === "published" ? handoff.headCommit : "";
+    ticket.github.conflictingPulls.delete(PR);
+    ticket.github.queue.pullHeads.set(PR, accepted);
+    const pullReads = () =>
+      ticket.github.requests.filter(
+        (request) => request.method === "GET" && request.url.endsWith("/pulls/7"),
+      ).length;
+    const reads = pullReads();
+
+    await ticket.handoffs.resume(ticket.warn);
+    expect(pullReads()).toBe(reads);
+
+    ticket.store.nodeTicketConcurrency = 1;
+    const sessions = ticket.gateway.respond.mock.calls.length;
+    await ticket.handoffs.resume(ticket.warn);
+    const stored = await ticket.store.get(ticket.card.id);
+    expect(stored?.status).toBe("done");
+    expect(stored?.metadata?.comments?.at(-1)?.body).toContain(
+      `${PR} merges into its base branch again at the accepted head ${accepted.slice(0, 12)}`,
+    );
+    expect(ticket.gateway.respond.mock.calls.slice(sessions)).toEqual([]);
+  });
+
   it.each([
     { reopenedBy: "the PR state sync", operator: false },
     { reopenedBy: "an operator", operator: true },

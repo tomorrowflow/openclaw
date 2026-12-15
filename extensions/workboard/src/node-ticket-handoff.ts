@@ -43,7 +43,11 @@ import {
   type WorkboardNodeTicketRuntime,
 } from "./node-ticket.js";
 import { cardBoardId } from "./store-card-helpers.js";
-import { MAX_BLOCK_REASON_CHARS, MAX_PROOF_NOTE_CHARS } from "./store-constants.js";
+import {
+  MAX_BLOCK_REASON_CHARS,
+  MAX_PROOF_NOTE_CHARS,
+  workboardSlotPlacement,
+} from "./store-constants.js";
 import { capText } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
 
@@ -615,7 +619,7 @@ export function createNodeTicketHandoffs(params: {
         const probing = !item && !publish && card.metadata?.automation?.probe !== undefined;
         const probeVerifier = probing ? (await verifiersOf(card)())?.verifier : undefined;
         const probeEnd = probing ? nodeProbeEnd(card, probeVerifier) : undefined;
-        // The queue drain below owns a queued reopen's start.
+        // The queue drain below owns a queued reopen's recheck and start.
         const reopen =
           item || publish || probeEnd || card.startRequest
             ? undefined
@@ -728,7 +732,8 @@ export function createNodeTicketHandoffs(params: {
       // back a later one on a route with a free slot. A slot that frees while
       // the pass walks the queue goes to the oldest card waiting for it, on the
       // pass that change triggers, not to a later card this pass reaches first.
-      const queue = (await params.store.list())
+      const cards = await params.store.list();
+      const queue = cards
         .filter((card) => card.startRequest)
         .toSorted(
           (left, right) =>
@@ -737,15 +742,38 @@ export function createNodeTicketHandoffs(params: {
       const slots = await params.store.nodeTicketSlots(queue);
       const fullSlots = new Set<string>();
       for (const card of queue) {
-        const slot = slotKey(slots.get(card.id));
-        if (inFlight.has(card.id) || fullSlots.has(POOL_SLOT) || fullSlots.has(slot)) {
+        const slot = slots.get(card.id);
+        const key = slotKey(slot);
+        if (inFlight.has(card.id) || fullSlots.has(POOL_SLOT) || fullSlots.has(key)) {
+          continue;
+        }
+        // A queued reopen rechecks its PR only once its slot has room, so a
+        // waiting card reads GitHub once per start, not on every pass.
+        // Accepted: a slot an earlier card took in this pass, or a usage
+        // limit another card hit on the node, costs one more read.
+        const reopen =
+          nodeTicketReopen(card, now()) !== undefined &&
+          (card.startRequest?.usageLimitResetsAt ?? 0) <= now();
+        const waiting =
+          reopen && slot ? workboardSlotPlacement(cards, slot, now()).full : undefined;
+        if (waiting) {
+          fullSlots.add(waiting === "slot_busy" ? POOL_SLOT : key);
           continue;
         }
         inFlight.add(card.id);
         try {
-          const full = await drainStartQueue({ store: params.store, start: params.start, card });
+          const full = reopen
+            ? await reopenNodeTicket({
+                store: params.store,
+                github: params.github,
+                start: params.start,
+                card,
+                now,
+                queue: "drain",
+              })
+            : await drainStartQueue({ store: params.store, start: params.start, card });
           if (full) {
-            fullSlots.add(full === "slot_busy" ? POOL_SLOT : slot);
+            fullSlots.add(full === "slot_busy" ? POOL_SLOT : key);
           }
         } catch (error) {
           warn(`workboard queued start failed for card ${card.id}: ${formatErrorMessage(error)}`);

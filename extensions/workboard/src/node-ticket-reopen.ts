@@ -45,7 +45,8 @@ export type WorkboardNodeTicketStart = (
  * with its base is review enough: the round merges the base. A round opened
  * only for a conflict that has cleared since does not run while the PR head is
  * still the published one: an accepted publish goes back to done, any other
- * to backlog. On a head someone pushed, it re-runs the proof.
+ * to backlog. On a head someone pushed, it re-runs the proof. A reopen that
+ * queued for a slot runs again, with `queue: "drain"`, when the slot has room.
  */
 export async function reopenNodeTicket(params: {
   store: WorkboardStore;
@@ -53,11 +54,13 @@ export async function reopenNodeTicket(params: {
   start: WorkboardNodeTicketStart;
   card: WorkboardCard;
   now: () => number;
-}): Promise<void> {
+  /** The card is queued and its slot has room: start it through the queue drain. */
+  queue?: "drain";
+}): Promise<WorkboardSlotFull | undefined> {
   const { store, card } = params;
   const reopen = nodeTicketReopen(card, params.now());
   if (!reopen) {
-    return;
+    return undefined;
   }
   const { worktreePath, round } = reopen;
   const rework = reopen.kind === "rework";
@@ -91,13 +94,14 @@ export async function reopenNodeTicket(params: {
       applies: (current) =>
         nodeTicketReopen(current, params.now())?.kind === "rework" && noFeedback(current),
     });
-    return;
+    return undefined;
   }
   if (conflictCleared && !stale && live.head) {
     const head = live.head.slice(0, 12);
-    await store.addComment(card.id, {
-      body: `Since the conflict notice, ${live.url} moved from the ${published.conflictReworkFromDone ? "accepted" : "published"} ${published.headCommit.slice(0, 12)} to ${head}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head} and report it, since no review verified that head.`,
-    });
+    const body = `Since the conflict notice, ${live.url} moved from the ${published.conflictReworkFromDone ? "accepted" : "published"} ${published.headCommit.slice(0, 12)} to ${head}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head} and report it, since no review verified that head.`;
+    if (!nodeTicketReviewComments(card).some((comment) => comment.body === body)) {
+      await store.addComment(card.id, { body });
+    }
   }
   const reviewed =
     !stale &&
@@ -133,7 +137,7 @@ export async function reopenNodeTicket(params: {
         return stale ? still?.kind === "rework" && noFeedback(current) : still?.reviewed === false;
       },
     });
-    return;
+    return undefined;
   }
   const key = cardTitleKey(card.title);
   if (published && target && worktree && key) {
@@ -152,6 +156,13 @@ export async function reopenNodeTicket(params: {
       await store.addComment(card.id, { body });
     }
   }
+  if (params.queue) {
+    const full = await drainStartQueue({ store, start: params.start, card });
+    if (unmarked) {
+      await store.addComment(card.id, { body: unmarked });
+    }
+    return full;
+  }
   const { startFailures, queued } = await params.start(card.id, "request");
   if (unmarked) {
     await store.addComment(card.id, { body: unmarked });
@@ -161,7 +172,7 @@ export async function reopenNodeTicket(params: {
   // refusal before the claim leaves the reopened card in todo.
   const current = failure && !queued ? await store.get(card.id) : undefined;
   if (!failure || !current || !nodeTicketReopen(current, params.now())?.reviewed) {
-    return;
+    return undefined;
   }
   const what = nodeTicketReopenSubject(reopen);
   await store.block(
@@ -171,6 +182,7 @@ export async function reopenNodeTicket(params: {
     },
     null,
   );
+  return undefined;
 }
 
 export const POOL_SLOT = "pool";
