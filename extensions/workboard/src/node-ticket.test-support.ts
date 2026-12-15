@@ -267,7 +267,8 @@ export function createFakeGitHub(remote: string) {
   // `checkOutcomes` lists each of the commit's own checks as GitHub reports it;
   // null is a check run the token may not read, which GitHub reports as FORBIDDEN.
   const baseHistory: Array<BaseBranchCommit & { checkOutcomes?: Array<string | null> }> = [];
-  // Each commit's Actions workflow run conclusions, by commit.
+  // Each commit's Actions workflow run conclusions, by commit; null is a run
+  // still in progress. A run's id is its 1-based position.
   const actionsRuns = new Map<string, Array<string | null>>();
   // The rung c merge queue's view: the base branch head's checks, and each open
   // PR's head, checks, and changed files. `pullChangedFiles` overrides the count
@@ -279,6 +280,9 @@ export function createFakeGitHub(remote: string) {
     pullFiles: new Map<string, Array<{ filename: string; previous_filename?: string }>>(),
     pullChangedFiles: new Map<string, number>(),
     failFiles: false,
+    // Each head's failed check runs, named in notices.
+    failedChecks: new Map<string, Array<{ id: number; name: string }>>(),
+    failRerun: false,
   };
   const merges: Array<{ url: string; sha: string }> = [];
   const rejectCreate: { value?: { message: string; errors: Array<{ message: string }> } } = {};
@@ -315,6 +319,7 @@ export function createFakeGitHub(remote: string) {
           state: "OPEN",
           isDraft: draftPulls.has(html_url),
           mergeable: conflictingPulls.has(html_url) ? "CONFLICTING" : "MERGEABLE",
+          baseRefName: "main",
         })),
         ...closedPulls.map(({ html_url, merged, sha, mergedAt }) => ({
           number: Number(html_url.split("/").at(-1)),
@@ -354,6 +359,8 @@ export function createFakeGitHub(remote: string) {
         const checks = html_url ? queue.pullChecks.get(html_url) : undefined;
         repository[alias!] = html_url
           ? {
+              id: `PR_${html_url}`,
+              isDraft: draftPulls.has(html_url),
               state: "OPEN",
               mergeable: conflictingPulls.has(html_url) ? "CONFLICTING" : "MERGEABLE",
               headRefOid: queue.pullHeads.get(html_url) ?? "",
@@ -382,6 +389,11 @@ export function createFakeGitHub(remote: string) {
     const merge = /\/pulls\/(\d+)\/merge$/.exec(url)?.[1];
     if (merge && method === "PUT") {
       const html_url = openPulls.find((open) => open.endsWith(`/pull/${merge}`));
+      if (html_url && draftPulls.has(html_url)) {
+        return new Response(JSON.stringify({ message: "Pull Request is still a draft" }), {
+          status: 405,
+        });
+      }
       if (!html_url || body?.sha !== queue.pullHeads.get(html_url)) {
         return new Response(JSON.stringify({ message: "Head branch was modified" }), {
           status: 409,
@@ -451,9 +463,27 @@ export function createFakeGitHub(remote: string) {
         { status: 200 },
       );
     }
-    const runsFor = /\/actions\/runs\?head_sha=([0-9a-z]+)/.exec(url)?.[1];
+    const checksFor = /\/commits\/([^/]+)\/check-runs\?/.exec(url)?.[1];
+    if (checksFor) {
+      const check_runs = (queue.failedChecks.get(checksFor) ?? []).map(({ id, name }) => ({
+        id,
+        name,
+        conclusion: "failure",
+        html_url: `https://github.com/acme/app/runs/${id}`,
+      }));
+      return new Response(JSON.stringify({ total_count: check_runs.length, check_runs }), {
+        status: 200,
+      });
+    }
+    if (/\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(url) && method === "POST") {
+      return queue.failRerun
+        ? new Response(JSON.stringify({ message: "Resource not accessible" }), { status: 403 })
+        : new Response(JSON.stringify({}), { status: 201 });
+    }
+    const runsFor = /\/actions\/runs\?head_sha=([^&]+)/.exec(url)?.[1];
     if (runsFor) {
-      const runs = (actionsRuns.get(runsFor) ?? []).map((conclusion) => ({
+      const runs = (actionsRuns.get(runsFor) ?? []).map((conclusion, index) => ({
+        id: index + 1,
         status: conclusion ? "completed" : "in_progress",
         conclusion,
       }));

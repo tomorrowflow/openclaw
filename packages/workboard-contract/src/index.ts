@@ -423,13 +423,18 @@ export type WorkboardNodeHandoff =
         mergeCommit?: string;
         /** What the regression watch found within 7 days of `mergedAt` (D37). */
         regression?: WorkboardMergeRegression;
-        /** Workboard merged it itself: an agent accepted the round at rung c. */
+        /** Workboard merged it itself: an agent's rung c accept, or the operator's or its delegate's accept on a `mergeAccepted` board. */
         autoMerged?: true;
         /**
-         * Why the rung c auto-merge passes over this PR, since when; the
-         * notice is posted once per reason.
+         * Why the auto-merge passes over this PR, since when; the notice is
+         * posted once per reason and head.
          */
         autoMergeWait?: WorkboardAutoMergeWaitRecord;
+        /**
+         * The head whose failed workflow runs the merge step of a
+         * `mergeAccepted` board re-ran; each head is re-run at most once.
+         */
+        checksRerunHead?: string;
       };
       /**
        * When the PR state sync found the PR in conflict with its base and
@@ -448,24 +453,45 @@ export type WorkboardNodeHandoff =
     };
 
 /**
- * Why the rung c auto-merge does not merge an agent-accepted PR: the base
- * branch is red (the whole queue halts), the PR's checks failed or never
- * reported, its head is no longer the commit the agent accepted, or its diff
- * touches one of the board's `heldPaths`, which only the operator merges.
+ * Why the auto-merge does not merge an accepted PR: the base branch is red
+ * (the whole queue halts), the PR's checks failed or never reported, its head
+ * is no longer the accepted commit, or its diff touches one of the board's
+ * `heldPaths`, which only the operator merges. On a `mergeAccepted` board:
+ * `checks_rerun`, the failed jobs were re-run once at this head;
+ * `operator_merge`, the operator delegate accepted it and the round's
+ * verdict or verification did not pass; `conflict`, the PR conflicts with its
+ * base after its one conflict round. `checks_pending` records, without a
+ * notice, when the queue first saw a head's checks unfinished;
+ * `checks_stuck` is the notice that they still had not finished hours later.
  */
 export type WorkboardAutoMergeWait =
   | "base_red"
   | "checks_failed"
+  | "checks_rerun"
   | "checks_missing"
+  | "checks_pending"
+  | "checks_stuck"
+  | "conflict"
   | "head_moved"
-  | "held_path";
+  | "held_path"
+  | "operator_merge";
 
 /**
  * A held-path wait names the PR files that matched the board's `heldPaths`
- * and the head they were read at; a new accepted head is evaluated again.
+ * and the head they were read at; a new accepted head is evaluated again. A
+ * re-run names the head whose failed jobs it re-ran, so a new head gets one too,
+ * and unfinished checks name the head whose checks they are.
  */
 export type WorkboardAutoMergeWaitCause =
-  | { reason: Exclude<WorkboardAutoMergeWait, "held_path"> }
+  | {
+      reason: Exclude<
+        WorkboardAutoMergeWait,
+        "held_path" | "checks_rerun" | "checks_pending" | "checks_stuck"
+      >;
+    }
+  | { reason: "checks_rerun"; headCommit: string }
+  | { reason: "checks_pending"; headCommit: string }
+  | { reason: "checks_stuck"; headCommit: string }
   | { reason: "held_path"; headCommit: string; paths: string[] };
 
 export type WorkboardAutoMergeWaitRecord = WorkboardAutoMergeWaitCause & { since: number };
@@ -699,6 +725,19 @@ export type WorkboardOrchestrationSettings = {
    * name. Operator-set only.
    */
   heldPaths?: string[];
+  /**
+   * FAC-79: Workboard merges the PR of every round the operator or the
+   * board's `operatorDelegate` accepted since `mergeAcceptedSince`, the way it
+   * merges a rung c accept: it marks a draft ready, waits for the PR's checks,
+   * re-runs failed GitHub Actions runs once, and leaves a base conflict to the
+   * conflict rework round. The delegate's accept merges only when the round's
+   * verdict was accept and its verification passed. An agent's own accept
+   * merges only at rung c, as without it. `heldPaths` still hold. Absent = only
+   * rung c accepts merge. Operator-set only.
+   */
+  mergeAccepted?: true;
+  /** When the operator turned `mergeAccepted` on; set by Workboard, not by a caller. */
+  mergeAcceptedSince?: number;
   /**
    * The independent verification run on each imported round: a session of
    * `agentId` on `model` (`provider/model`) that re-runs the ticket's proof on
@@ -1003,7 +1042,10 @@ export type WorkboardOverviewCard = {
  * Why a card waits on the operator: a review only the operator may decide, a
  * PR an agent accepted into the human review sample, questions passed to the
  * operator (or with no automation job to answer them), a grilling question
- * only the operator answers, or a block.
+ * only the operator answers, a block, or a PR the merge queue leaves to the
+ * operator: it touches a held path, the operator delegate's accept did not
+ * earn a merge (`operator_merge`), or it still conflicts after its conflict
+ * round (`conflict`).
  */
 export type WorkboardOverviewWaitReason =
   | "decide"
@@ -1011,14 +1053,17 @@ export type WorkboardOverviewWaitReason =
   | "questions"
   | "grilling"
   | "blocked"
-  | "held_path";
+  | "held_path"
+  | "operator_merge"
+  | "conflict";
 
 export type WorkboardOverviewWaiting = WorkboardOverviewCard & {
   reason: WorkboardOverviewWaitReason;
   /** Absent when the card entered the wait before its newest 50 events. */
   waitingSince?: number;
-  /** With `held_path`: the PR files that matched the board's `heldPaths`, and the PR to merge by hand. */
+  /** With `held_path`: the PR files that matched the board's `heldPaths`. */
   heldPaths?: string[];
+  /** With a merge queue wait: the PR to merge or rework by hand. */
   pullRequestUrl?: string;
 };
 

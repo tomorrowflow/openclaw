@@ -75,7 +75,7 @@ function operatorRound(card: WorkboardCard): WorkboardCard {
 }
 
 describe("projectWorkboardMergeDigest", () => {
-  it("lists the window's merges of rung c agent accepts per class, oldest first, with a revert command", () => {
+  it("lists the window's merges of rung c agent accepts and the merge step per class, oldest first, with a revert command", () => {
     const cards = [
       mergedCard(12, "ios-logic", { at: NOW - HOUR, autoMerged: true }, {}),
       mergedCard(11, "ios-logic", { at: NOW - 3 * HOUR, regression: true }, { sampled: true }),
@@ -84,6 +84,8 @@ describe("projectWorkboardMergeDigest", () => {
       mergedCard(9, "docs", { at: NOW - 30 * HOUR, autoMerged: true }, {}),
       mergedCard(8, "docs", { at: NOW - 2 * HOUR }, { rung: "b" }),
       operatorRound(mergedCard(7, "docs", { at: NOW - 2 * HOUR }, {})),
+      // An accept Workboard merged on a mergeAccepted board, whoever accepted it.
+      operatorRound(mergedCard(6, "docs", { at: NOW - 2.5 * HOUR, autoMerged: true }, {})),
     ];
 
     const digest = projectWorkboardMergeDigest(cards, "default", NOW - 24 * HOUR, NOW);
@@ -91,7 +93,7 @@ describe("projectWorkboardMergeDigest", () => {
     expect(
       digest.classes.map(({ taskClass, merges }) => [taskClass, merges.map((m) => m.cardId)]),
     ).toEqual([
-      ["docs", ["card-10"]],
+      ["docs", ["card-6", "card-10"]],
       ["ios-logic", ["card-11", "card-12"]],
     ]);
     expect(digest.classes[1]?.merges[0]).toMatchObject({
@@ -103,9 +105,11 @@ describe("projectWorkboardMergeDigest", () => {
     });
     expect(digest.text).toBe(
       [
-        "**Merged at rung c** since 2026-10-29 12:00 UTC: 3 PRs",
+        "**Merged at rung c or by the board's merge step** since 2026-10-29 12:00 UTC: 4 PRs",
         "",
         "**docs**",
+        "- [#6](https://github.com/acme/app/pull/6) PR 6: auto-merged 2026-10-30 09:30 UTC as 6000000",
+        `  Revert in acme/app: \`git revert -m 1 ${"6".padEnd(40, "0")}\``,
         "- [#10](https://github.com/acme/app/pull/10) PR 10: auto-merged 2026-10-30 10:00 UTC as 1000000",
         `  Revert in acme/app: \`git revert -m 1 ${"10".padEnd(40, "0")}\``,
         "",
@@ -120,7 +124,7 @@ describe("projectWorkboardMergeDigest", () => {
 
   it("says so when nothing merged at rung c", () => {
     expect(projectWorkboardMergeDigest([], "default", NOW - 24 * HOUR, NOW).text).toBe(
-      "Nothing merged at rung c since 2026-10-29 12:00 UTC.",
+      "Nothing merged at rung c or by the board's merge step since 2026-10-29 12:00 UTC.",
     );
   });
 });

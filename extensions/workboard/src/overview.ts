@@ -1,5 +1,6 @@
 import {
   workboardAgentDecides,
+  type WorkboardAutoMergeWaitRecord,
   type WorkboardBoardSummary,
   type WorkboardOperatorCard,
   type WorkboardOverviewCard,
@@ -44,6 +45,20 @@ function waiting(
     reason,
     ...(waitingSince === undefined ? {} : { waitingSince }),
   };
+}
+
+/** A merge queue wait only the operator ends: a held path, a delegate accept the round did not earn, or a spent conflict round. */
+function operatorMergeWait(
+  wait: WorkboardAutoMergeWaitRecord | undefined,
+): WorkboardOverviewWaitReason | undefined {
+  switch (wait?.reason) {
+    case "held_path":
+    case "operator_merge":
+    case "conflict":
+      return wait.reason;
+    default:
+      return undefined;
+  }
 }
 
 function inFlight(card: WorkboardOperatorCard): WorkboardOverviewInFlight {
@@ -161,18 +176,19 @@ function place(
         result.inFlight.push(inFlight(card));
         return;
       }
-      // A held PR waits for the operator's own merge, however old; the PR
-      // state sync clears the wait when it sees the PR merged or closed.
+      // A PR the merge queue leaves to the operator waits, however old, until
+      // the PR state sync sees it merged or closed.
       const handoff = worktree?.handoff;
       const wait = handoff?.phase === "published" ? handoff.pullRequest?.autoMergeWait : undefined;
+      const reason = operatorMergeWait(wait);
       const held =
-        wait?.reason === "held_path" &&
+        reason !== undefined &&
         stage.pullRequestState !== "merged" &&
         stage.pullRequestState !== "closed";
-      if (held) {
+      if (held && wait) {
         result.needsYou.push({
-          ...waiting(card, "held_path", wait.since),
-          heldPaths: wait.paths,
+          ...waiting(card, reason, wait.since),
+          ...(wait.reason === "held_path" ? { heldPaths: wait.paths } : {}),
           pullRequestUrl: stage.pullRequestUrl,
         });
       }

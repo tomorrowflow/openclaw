@@ -1718,6 +1718,10 @@ recorded regression is never read again. When an agent accepted the merged
 round at rung c and its class is still at c, the watch first moves the class
 to rung b on the board (D37), which stamps its `since`, and records
 `demoted: true`. The operator promotes it again with `workboard.boards.upsert`.
+Any other merge Workboard made itself (`autoMerged`) came from the board's
+[merge step](#merge-accepted-rounds): its regression first turns the board's
+`mergeAccepted` off, which clears `mergeAcceptedSince`, and the notice says so.
+The operator turns it on again with `workboard.boards.upsert`.
 At rung b a batch merged by hand can turn red mid-batch and green at its last
 commit; that counts too. `workboard.cards.dismissRegression {id}`
 (`operator.write`) marks a false one `dismissedAt`: the trust KPIs then leave
@@ -1745,7 +1749,14 @@ head's combined checks. Then:
   checks (`checks_missing`) is passed over with one notice per reason and
   stays open for the operator; the PRs behind it go on.
 - Pending checks or a mergeability GitHub has not computed yet hold the
-  queue; a conflict is the conflict rework's (above).
+  queue; a conflict is the conflict rework's (above). The first pass that sees
+  the accepted head's checks unfinished records `autoMergeWait: {reason:
+  "checks_pending", headCommit}` without a notice. When they are still
+  unfinished 6 hours later, the card gets one notice per head
+  (`checks_stuck`) saying the merge waits for them. GitHub cancels an Actions
+  job after 6 hours by default, so checks still pending then are queued,
+  waiting for an approval, or paused (for example Actions paused on a fork),
+  and do not finish on their own.
 - The first candidate that is open, mergeable, and green merges with
   `PUT /repos/{repo}/pulls/{number}/merge` (`merge_method: "merge"`, `sha` set
   to the accepted commit, so a push that lands meanwhile makes GitHub refuse
@@ -1803,11 +1814,88 @@ fixed.
 passed over or the queue halts, so each notice is posted once; a `held_path`
 wait also carries the matched `paths` and the `headCommit` they were read at.
 A failure warns, and the next pass retries. An operator's decision at c, a
-rework verdict, and rounds at a or b never merge here.
+rework verdict, and rounds at a or b never merge here, unless the board sets
+`mergeAccepted` and you or its `operatorDelegate` accepted the round.
+
+<a id="merge-accepted-rounds" />
+
+**Merge accepted rounds (FAC-79):** a board's `orchestration.mergeAccepted`,
+set only through `workboard.boards.upsert` by a client with `operator.admin`
+(Workboard refuses any other caller that turns it on or off), has the same queue merge the
+rounds you or the board's `operatorDelegate` accepted. An agent's own accept
+does not merge through it: at rung a or b its PR stays open for you as on any
+board, with no notice, and at rung c the queue merges it as above. It is off
+by default; `mergeAccepted: false` or
+`null` turns it off again. Turning it on stamps `mergeAcceptedSince` (epoch
+ms, set by Workboard; a value you send is ignored, and later board edits keep
+it): only accepts decided at or after it merge, so PRs accepted and parked
+before you turned it on stay yours to merge. Turning it off clears it, and
+turning it on again stamps a new one.
+
+```json5
+{
+  id: "glovebox",
+  orchestration: { mergeAccepted: true },
+}
+```
+
+A candidate is a done ticket whose last decision was your published accept, or
+the `operatorDelegate`'s, made since `mergeAcceptedSince`, with its PR open or
+still a draft. A delegate's accept counts only while the board still names that
+agent as its `operatorDelegate`. Your own accept merges as is. The delegate's
+accept merges only when the round earned it the way an agent's rung b or c
+accept must: the board automation's `Verdict: accept` on the round, posted by
+someone other than the delegate, a verification with verdict
+`pass` when the round recorded one or the board has a `verifier`, and a pass
+on any cross-verification the round recorded. A verification that failed,
+errored, did not run, or recorded no report does not pass. Otherwise the PR
+is passed over with one notice (`autoMergeWait: {reason: "operator_merge"}`)
+naming why, and stays open for you to merge on GitHub. The base-branch halt, the one merge per
+repository per pass, the moved-head check, and `heldPaths` apply as above.
+"Checks" are the head's combined checks, as for rung c: Workboard does not
+read branch protection, so a repository without required checks still waits
+for every check on the PR, and a PR whose head has no checks at all is passed
+over for you (`checks_missing`). On such a board:
+
+- A draft PR is marked ready for review, and the queue waits for the next pass,
+  since that can start more checks.
+- Failed checks get one re-run per head. Workboard waits until every GitHub
+  Actions workflow run at the accepted head completed (GitHub refuses to
+  re-run a run that is still in progress), then re-runs each failed run's
+  failed jobs (`POST /repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs`,
+  which needs the token's Actions write permission). It records the head as
+  `pullRequest.checksRerunHead`, apart from the wait, so a later wait such as
+  a red base branch does not lead to a second re-run, and posts
+  `autoMergeWait: {reason: "checks_rerun", headCommit}` with a notice naming
+  the failed checks. If they fail again, or no workflow run failed, or GitHub
+  refuses the re-run, the PR is passed over as `checks_failed` with a notice
+  naming the failed checks and their links. A workflow run still unfinished
+  at the head counts as pending checks above: after 6 hours the card gets the
+  `checks_stuck` notice.
+- A PR that conflicts with its base is passed over instead of holding the
+  queue. The PR state sync's [conflict rework](#pr-state-sync) reopens it for
+  a rework round that merges the base, once per publish; that round's accept
+  is merged like any other. When that round was already spent, for example
+  because you sent the reopened card back to done, the PR is passed over with
+  one notice (`autoMergeWait: {reason: "conflict"}`): move the card to todo to
+  run another merge round.
+
+An `operator_merge` or `conflict` wait also lists the card under **Needs you**
+on the Overview, with its PR, until the PR state sync sees the PR merged or
+closed. A regression of a merge the merge step made turns `mergeAccepted` off
+(see the regression watch above).
+
+On every board, the conflict rework's comment names the conflicting files
+(`Conflicting files: ...`, at most 20): the sync fetches the PR's base branch
+into the host clone with the repository's token and runs
+`git merge-tree --write-tree --name-only` against the published head, only for
+a done ticket it is about to reopen. When git cannot tell, the comment names
+none.
 
 **Merge digest:** `workboard.cards.mergeDigest {boardId, since}` lists every PR
 merged at or after `since` (epoch ms; default the last 24 hours) whose last
-round an agent accepted at rung c, per task class and oldest merge first. Each
+round an agent accepted at rung c, or that the queue merged on a
+`mergeAccepted` board, per task class and oldest merge first. Each
 entry carries the PR link and repository, `mergedAt`, `mergeCommit`,
 `autoMerged` (false when someone merged it by hand), the sample flags
 `sampled` and `readAt`, any recorded `regression`, and `revertCommand`
@@ -2485,12 +2573,12 @@ In a card’s details, selecting a priority or agent, or saving labels, shows th
 **Workboard → Overview** shows the whole factory on one page for an operator
 who does not follow each step. Four bands list the cards across every board:
 
-| Band              | Shows                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Needs you         | Cards waiting on you, oldest first: a review only you may accept (rung a, a plain card in `review`, or a rung b round whose class was demoted since or whose board has no automation job), a PR an agent accepted into the human review sample, a rung c PR held on a one-way-door path for your own merge (with the files it touches), [questions](#node-tickets) escalated to you or with no automation job to answer them, grillings, and blocked cards. |
-| In flight         | Queued and running cards, and node tickets waiting on an agent (a rung b review or questions the board's automation job takes, or a draft an agent published with a rework verdict before it reopens the ticket), with the node, rework round, and the last run's turn-end context.                                                                                                                                                                         |
-| Shipped this week | Node tickets published and other cards done in the last 7 days, newest first: the PR, review rounds, who accepted it, whether it is in the review sample, and the agent's shadow verdict on a round you accepted.                                                                                                                                                                                                                                           |
-| Insights          | Backlog cards labeled `gardener` or `architecture`, newest first.                                                                                                                                                                                                                                                                                                                                                                                           |
+| Band              | Shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Needs you         | Cards waiting on you, oldest first: a review only you may accept (rung a, a plain card in `review`, or a rung b round whose class was demoted since or whose board has no automation job), a PR an agent accepted into the human review sample, a rung c PR held on a one-way-door path for your own merge (with the files it touches), a PR the [merge step](#merge-accepted-rounds) left to you (an operator delegate's accept the round did not earn, or a conflict after its conflict round), [questions](#node-tickets) escalated to you or with no automation job to answer them, grillings, and blocked cards. |
+| In flight         | Queued and running cards, and node tickets waiting on an agent (a rung b review or questions the board's automation job takes, or a draft an agent published with a rework verdict before it reopens the ticket), with the node, rework round, and the last run's turn-end context.                                                                                                                                                                                                                                                                                                                                   |
+| Shipped this week | Node tickets published and other cards done in the last 7 days, newest first: the PR, review rounds, who accepted it, whether it is in the review sample, and the agent's shadow verdict on a round you accepted.                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Insights          | Backlog cards labeled `gardener` or `architecture`, newest first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 Each row shows the title, the [summary](#card-fields), the
 [status line](#card-stage) with its age, and a reason, label, or details line.

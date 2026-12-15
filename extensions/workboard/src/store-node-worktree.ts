@@ -29,6 +29,18 @@ import type { WorkboardMutationScope } from "./store-inputs.js";
 import { WorkboardNotificationStore } from "./store-notifications.js";
 import { type WorkboardNodeHandoffInput, withNodeHandoff } from "./store-target-normalizers.js";
 
+// The conflict comment names this many conflicting files.
+const MAX_NAMED_CONFLICTS = 20;
+
+function conflictingFilesSentence(files: readonly string[] | undefined): string {
+  if (!files?.length) {
+    return "";
+  }
+  const named = files.slice(0, MAX_NAMED_CONFLICTS).map((file) => `\`${file}\``);
+  const more = files.length - named.length;
+  return ` Conflicting files: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+}
+
 type PublishedHandoff = Extract<WorkboardNodeHandoff, { phase: "published" }>;
 type PublishedPullRequest = NonNullable<PublishedHandoff["pullRequest"]>;
 
@@ -108,7 +120,13 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
    */
   async reopenConflictingPullRequest(
     id: string,
-    input: { worktreePath: string; pullRequestUrl: string; now: number },
+    input: {
+      worktreePath: string;
+      pullRequestUrl: string;
+      now: number;
+      /** The conflicting files the comment names, when the caller could read them. */
+      files?: string[];
+    },
   ): Promise<WorkboardCard | undefined> {
     return await this.enqueueMutation(async () => {
       const result = await this.updateLatestCard(
@@ -147,7 +165,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
               ...card.metadata,
               comments: appendComment(
                 card.metadata?.comments,
-                `The draft PR ${input.pullRequestUrl} no longer merges into its base branch. Merge the base branch into the PR branch as a new merge commit, resolve the conflicts keeping both sides' intent, and re-run the ticket's proof on the merged result.`,
+                `The draft PR ${input.pullRequestUrl} no longer merges into its base branch.${conflictingFilesSentence(input.files)} Merge the base branch into the PR branch as a new merge commit, resolve the conflicts keeping both sides' intent, and re-run the ticket's proof on the merged result.`,
                 input.now,
               ),
               automation: {
@@ -244,9 +262,10 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
   }
 
   /**
-   * Records why the rung c auto-merge passes over the PR, with its notice,
-   * only when the cause changed: a held path read at another head is a new
-   * cause. No cause clears it without a notice.
+   * Records why the auto-merge passes over the PR, with its notice, only when
+   * the cause changed: a held path read or a re-run at another head is a new
+   * cause. No cause clears it without a notice. `checksRerunHead` records a
+   * re-run apart from the wait, so a later wait does not erase it.
    */
   async setAutoMergeWait(
     id: string,
@@ -255,22 +274,28 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
       wait?: WorkboardAutoMergeWaitCause;
       at: number;
       notice?: string;
+      checksRerunHead?: string;
     },
   ): Promise<void> {
     await this.updatePullRequestFacts(
       id,
       (pullRequest, handoff) => {
         const current = pullRequest.autoMergeWait;
+        const head = (wait?: WorkboardAutoMergeWaitCause) =>
+          wait && "headCommit" in wait ? wait.headCommit : undefined;
         const unchanged =
           current?.reason === input.wait?.reason &&
-          (current?.reason !== "held_path" ||
-            input.wait?.reason !== "held_path" ||
-            current.headCommit === input.wait.headCommit);
+          head(current) === head(input.wait) &&
+          (input.checksRerunHead === undefined ||
+            input.checksRerunHead === pullRequest.checksRerunHead);
         if (handoff.pullRequestUrl !== input.pullRequestUrl || unchanged) {
           return undefined;
         }
         const { autoMergeWait: _wait, ...rest } = pullRequest;
-        return input.wait ? { ...rest, autoMergeWait: { ...input.wait, since: input.at } } : rest;
+        const next = input.checksRerunHead
+          ? { ...rest, checksRerunHead: input.checksRerunHead }
+          : rest;
+        return input.wait ? { ...next, autoMergeWait: { ...input.wait, since: input.at } } : next;
       },
       input.wait ? input.notice : undefined,
     );

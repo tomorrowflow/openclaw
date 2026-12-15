@@ -342,7 +342,8 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   /**
    * `admin` says the caller holds operator.admin: preview env resolves with the
    * Gateway's authority, so only an admin may change what `up` receives, or
-   * the list of secrets the board may reveal. `checkNewReferences` vets the
+   * the list of secrets the board may reveal, or whether it merges accepted
+   * rounds (`mergeAccepted`). `checkNewReferences` vets the
    * session references a new board's scope names before it is saved.
    */
   async upsertBoard(
@@ -364,6 +365,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         throw new Error(
           "Changing a board's secrets list, its preview env, or its preview up or env while it has preview env, needs operator.admin.",
         );
+      }
+      if (
+        !caller.admin &&
+        existing?.board.orchestration?.mergeAccepted !== board.orchestration?.mergeAccepted
+      ) {
+        throw new Error("Changing a board's mergeAccepted needs operator.admin.");
       }
       this.assertTargetModelAllowed(input, board);
       if (!existing && caller.checkNewReferences) {
@@ -423,6 +430,27 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
           id: boardId,
           orchestration: { classRungs: { ...classRungs, [taskClass]: { ...kept, rung: "b" } } },
         },
+        existing.board,
+      );
+      await this.boardStore.register(boardId, { version: 1, board });
+      return true;
+    });
+  }
+
+  /**
+   * Turns `mergeAccepted` off after a regression of a merge the board's merge
+   * step made, the way a rung c regression demotes its class; the operator
+   * turns it on again with `workboard.boards.upsert`. Returns false when it is
+   * already off.
+   */
+  async stopMergingAccepted(boardId: string): Promise<boolean> {
+    return await this.enqueueMutation(async () => {
+      const existing = await this.boardStore.lookup(boardId);
+      if (!existing?.board.orchestration?.mergeAccepted) {
+        return false;
+      }
+      const board = normalizeBoardMetadata(
+        { id: boardId, orchestration: { mergeAccepted: false } },
         existing.board,
       );
       await this.boardStore.register(boardId, { version: 1, board });
