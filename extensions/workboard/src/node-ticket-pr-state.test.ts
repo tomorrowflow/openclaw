@@ -129,8 +129,16 @@ async function conflictClearedBeforeStart(params: { pushed: boolean }) {
  * after it marked the PR. The conflict clears at the accepted head before the
  * operator unblocks it.
  */
-async function clearedAcceptedConflictRound(params: { operator: boolean }) {
+async function clearedAcceptedConflictRound(params: {
+  operator: boolean;
+  title?: string;
+  /** Posted as an operator comment while the final pass unmarks the PR on GitHub. */
+  midPassComment?: string;
+}) {
   const ticket = await publishedTicket({ dateNow: true });
+  if (params.title) {
+    await ticket.store.update(ticket.card.id, { title: params.title });
+  }
   ticket.github.openPulls.push(PR);
   ticket.github.conflictingPulls.add(PR);
   if (params.operator) {
@@ -145,6 +153,22 @@ async function clearedAcceptedConflictRound(params: { operator: boolean }) {
   ticket.github.conflictingPulls.delete(PR);
   ticket.github.queue.pullHeads.set(PR, handoff?.phase === "published" ? handoff.headCommit : "");
   await ticket.store.unblock(ticket.card.id);
+  const midPassComment = params.midPassComment;
+  if (midPassComment) {
+    const fetch = vi.mocked(ticket.github.access.fetch);
+    const github = fetch.getMockImplementation();
+    fetch.mockImplementation(async (url, init) => {
+      if (init?.method === "PATCH") {
+        await ticket.store.addComment(
+          ticket.card.id,
+          { body: midPassComment },
+          undefined,
+          "operator",
+        );
+      }
+      return await github!(url, init);
+    });
+  }
   await ticket.handoffs.resume(ticket.warn);
   return ticket;
 }
@@ -347,6 +371,32 @@ describe("node ticket PR state sync", () => {
       expect(ticket.github.pullTexts.get(PR)?.body).not.toContain("Not accepted");
     },
   );
+
+  it("returns a keyed accepted publish to done when its conflict clears after the ticket-ID ask", async () => {
+    const ticket = await clearedAcceptedConflictRound({
+      operator: false,
+      title: "[APP-1.02] Fix the parser",
+    });
+
+    const stored = await ticket.store.get(ticket.card.id);
+    expect(stored?.metadata?.comments?.map((comment) => comment.body)).toContainEqual(
+      expect.stringContaining("names the ticket ID APP-1.02"),
+    );
+    expect(stored?.status).toBe("done");
+    expect(ticket.github.pullTexts.get(PR)?.title).not.toContain("not accepted");
+  });
+
+  it("keeps an operator comment posted while a cleared conflict round ends as review", async () => {
+    const ticket = await clearedAcceptedConflictRound({
+      operator: false,
+      midPassComment: "Also rename the flag.",
+    });
+
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("todo");
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("running");
+    expect(ticket.brief()).toContain("Also rename the flag.");
+  });
 
   it("reopens a publish returned to done for its next conflict", async () => {
     const ticket = await clearedAcceptedConflictRound({ operator: false });
