@@ -60,6 +60,8 @@ export type WorkboardNodeVerification =
        * refused at create, or whose run failed before it did any work.
        */
       failedModels?: WorkboardVerificationModelFailure[];
+      /** Set on the one run that retries a first run whose reply held no valid report. */
+      reportRetry?: true;
     }
   | {
       phase: "done";
@@ -87,6 +89,12 @@ export type WorkboardNodeVerification =
        * decided until `workboard.cards.verify` re-runs it.
        */
       notRun?: true;
+      /**
+       * Set on an `error` when the run and its one retry both ended without a
+       * valid report block. The round goes to the operator with no verifier
+       * proof; nothing counts it as verified.
+       */
+      reportMissing?: true;
     };
 
 /** A verifier model that never did the verification's work, and why. */

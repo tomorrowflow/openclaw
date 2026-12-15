@@ -423,16 +423,21 @@ describe("node ticket verification", () => {
       sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0`,
     });
 
-    // A reply without the block, or with two, cannot finish: an error verdict that does not hold the card.
+    // A reply without the block, or with two, is retried once; a second one cannot finish: an error verdict that does not hold the card.
     verifier.running = false;
     verifier.history = [{ role: "assistant", content: "I ran the tests and they pass." }];
+    await handoffs.resume(warn);
+    expect(onReview).not.toHaveBeenCalled();
+    verifier.running = false;
     await handoffs.resume(warn);
     expect(warn).not.toHaveBeenCalled();
     expect(onReview).toHaveBeenCalledOnce();
     await expect(ticket.verificationOf()).resolves.toMatchObject({
       phase: "done",
       verdict: "error",
-      summary: "The verifier's last reply has no workboard-verification block.",
+      reportMissing: true,
+      summary:
+        "Verifier proof is missing: no valid report after one retry. The verifier's last reply has no workboard-verification block.",
     });
     expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body).toContain(
       "**Verification:** error (openai/gpt-6-sol)",
@@ -451,10 +456,67 @@ describe("node ticket verification", () => {
           model: "openai/gpt-6-sol",
           startedAt: expect.any(Number),
           endedAt: expect.any(Number),
-          sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0`,
+          sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0-p1`,
         },
       }),
     ]);
+  });
+
+  it("retries a missing verifier report once on the same model, then leaves the round to the operator with the proof recorded as missing", async () => {
+    const ticket = await verifiedTicket();
+    const { store, card, handoffs, warn, onReview, verifier } = ticket;
+    const key = `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0`;
+    await handoffs.resume(warn);
+
+    verifier.running = false;
+    verifier.history = [{ role: "assistant", content: "Looks fine to me." }];
+    await handoffs.resume(warn);
+
+    expect(onReview).not.toHaveBeenCalled();
+    expect(verifier.creates).toEqual([
+      expect.objectContaining({ key, model: "openai/gpt-6-sol" }),
+      expect.objectContaining({ key: `${key}-p1`, model: "openai/gpt-6-sol" }),
+    ]);
+    await expect(ticket.verificationOf()).resolves.toMatchObject({
+      phase: "running",
+      sessionKey: `${key}-p1`,
+      reportRetry: true,
+    });
+    expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body ?? "").not.toContain(
+      "**Verification:**",
+    );
+
+    verifier.running = false;
+    verifier.history = [
+      { role: "assistant", content: "```workboard-verification\n{not json\n```" },
+    ];
+    await handoffs.resume(warn);
+
+    expect(verifier.creates).toHaveLength(2);
+    expect(onReview).toHaveBeenCalledOnce();
+    const done = await ticket.verificationOf();
+    expect(done).toMatchObject({ phase: "done", verdict: "error", reportMissing: true });
+    expect(done).not.toHaveProperty("notRun");
+    expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body).toContain(
+      "Verifier proof is missing: no valid report after one retry.",
+    );
+  });
+
+  it("settles on the retry's report without marking the proof missing", async () => {
+    const ticket = await verifiedTicket();
+    const { handoffs, warn, onReview, verifier } = ticket;
+    await handoffs.resume(warn);
+    verifier.running = false;
+    verifier.history = [{ role: "assistant", content: "Done." }];
+    await handoffs.resume(warn);
+    verifier.running = false;
+    verifier.history = verificationReply({ verdict: "pass", summary: "pytest passed" });
+    await handoffs.resume(warn);
+
+    expect(onReview).toHaveBeenCalledOnce();
+    const done = await ticket.verificationOf();
+    expect(done).toMatchObject({ phase: "done", verdict: "pass" });
+    expect(done).not.toHaveProperty("reportMissing");
   });
 
   it("keeps the verifier's reason when it reports that it could not finish the proof", async () => {
@@ -533,10 +595,10 @@ describe("node ticket verification", () => {
       verification: { ...running, startedAt: Date.now() - 3 * 60_000 },
     });
     await handoffs.resume(warn);
-    expect(onReview).toHaveBeenCalledOnce();
+    expect(onReview).not.toHaveBeenCalled();
     await expect(ticket.verificationOf()).resolves.toMatchObject({
-      phase: "done",
-      verdict: "error",
+      phase: "running",
+      reportRetry: true,
     });
   });
 
