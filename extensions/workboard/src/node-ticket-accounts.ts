@@ -3,13 +3,25 @@ import type { AuthProfileFailureReason } from "openclaw/plugin-sdk/agent-runtime
 import { resolveSessionAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { parseProviderUsageLimit } from "openclaw/plugin-sdk/provider-usage-limit";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { nodeTicketTarget } from "./node-ticket.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
 
 // Node tickets run Claude CLI, whose subscription logins are Anthropic auth profiles.
 const NODE_TICKET_AUTH_PROVIDER = "anthropic";
+// The auth store read has no deadline of its own, and a board's dispatches queue behind each pass.
+const ACCOUNT_READ_TIMEOUT_MS = 5_000;
+
+const log = createSubsystemLogger("workboard");
+
+/** The bare model id a ref names, without provider, `@profile` pin, or `[1m]` context suffix. */
+function modelQuotaId(model: string): string {
+  const { model: ref } = splitTrailingAuthProfile(model);
+  return ref.slice(ref.indexOf("/") + 1).replace(/\[[^\]]*\]$/, "");
+}
 
 /**
  * When the agent next has a Claude account outside cooldown: `at` is `now`
@@ -70,9 +82,14 @@ export const gatewayModelAccounts: WorkboardModelAccounts = {
     if (profileIds.length === 0) {
       return undefined;
     }
-    // The auth store records a usage limit on the bare model id the CLI ran.
-    const modelId = model?.slice(model.indexOf("/") + 1);
-    if (profileIds.some((id) => !isProfileInCooldown(store, id, now, modelId))) {
+    // The auth store records a usage limit on the model id the CLI ran, a `[1m]`
+    // suffix included; that spelling shares its model's quota.
+    const quotaId = model && modelQuotaId(model);
+    const forModel = (profileId: string) => {
+      const recorded = store.usageStats?.[profileId]?.cooldownModel;
+      return recorded && modelQuotaId(recorded) === quotaId ? recorded : quotaId;
+    };
+    if (profileIds.some((id) => !isProfileInCooldown(store, id, now, forModel(id)))) {
       return { at: now };
     }
     const ends = profileIds.map((id) => resolveProfileUnusableUntilForDisplay(store, id) ?? now);
@@ -128,7 +145,7 @@ export async function nodeUsageLimitHolds(
   const scopeOf = (card: WorkboardCard) => {
     const agentId = resolveSessionAgentId({ config, sessionKey: workboardSessionKeyForCard(card) });
     const model = nodeTicketTarget(card)?.model;
-    return { agentId, model, key: `${agentId}\n${model ?? ""}` };
+    return { agentId, model, key: `${agentId}\n${model ? modelQuotaId(model) : ""}` };
   };
   const named = new Map<string, { resetsAt: number; limitedTwice: number }>();
   for (const card of cards) {
@@ -147,12 +164,28 @@ export async function nodeUsageLimitHolds(
   }
   const scopes = new Map<string, Omit<NodeUsageLimitHold, "agentId">>();
   const holds = new Map<string, NodeUsageLimitHold>();
+  // One deadline bounds the pass's reads, however many agents and models it asks about.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(resolve, ACCOUNT_READ_TIMEOUT_MS, "timeout");
+  });
+  let warned = false;
   for (const card of candidates) {
     const { agentId, model, key } = scopeOf(card);
     let hold = scopes.get(key);
     if (!hold) {
-      // An unreadable account store leaves the resets the queued tickets name.
-      const free = await accounts.accountFreeAt(config, agentId, now, model).catch(() => undefined);
+      // An unreadable or slow account store leaves the resets the queued tickets name.
+      const read = await Promise.race([
+        accounts.accountFreeAt(config, agentId, now, model),
+        timedOut,
+      ]).catch(() => undefined);
+      if (read === "timeout" && !warned) {
+        warned = true;
+        log.warn(
+          `reading the Claude accounts of agent ${agentId} took over ${ACCOUNT_READ_TIMEOUT_MS} ms; node tickets wait only for the usage-limit resets queued tickets name`,
+        );
+      }
+      const free = read === "timeout" ? undefined : read;
       const reset = named.get(key);
       hold =
         free && free.at <= now
@@ -166,5 +199,6 @@ export async function nodeUsageLimitHolds(
       holds.set(card.id, { agentId, ...hold });
     }
   }
+  clearTimeout(timer);
   return holds;
 }

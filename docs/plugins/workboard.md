@@ -2138,12 +2138,17 @@ ticket starts on the next pass and the Gateway runs it on that account. With
 two subscriptions in the order, the agent waits only once both are limited.
 A usage limit the Gateway records for one model (a weekly Fable limit, say)
 holds only tickets whose `model` is that one; a ticket without a `model` waits
-for any cooldown. Any other cooldown of all the agent's accounts (overloaded,
+for any cooldown. The match ignores the provider, a `@profile` pin, and a
+`[1m]` context suffix, so `anthropic/claude-fable-5-2[1m]` waits for a limit
+recorded on `claude-fable-5-2`. Any other cooldown of all the agent's accounts (overloaded,
 auth, billing) holds its tickets the same way, and the comment names the
 reason and when the accounts are available again instead of a usage limit.
 The hold is per agent, not per account: a ticket whose `model` pins a profile
 (`model@profile`) still starts while another of the agent's accounts is free,
 and waits once its retry hits the limit again.
+When reading the accounts takes longer than 5 seconds, the pass logs a warning
+and holds tickets only until the resets of queued tickets, so a stuck read
+does not stall the board.
 Any other failed run blocks its card with the run's error as the comment.
 
 The request is a row in the Workboard database's `workboard_start_requests`
