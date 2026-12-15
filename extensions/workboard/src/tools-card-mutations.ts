@@ -3,6 +3,7 @@ import { jsonResult, readStringParam } from "openclaw/plugin-sdk/core";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { asRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type, type TProperties } from "typebox";
+import { cardTitleKey, isCardKey } from "./card-lookup.js";
 import { redactCard } from "./card-redaction.js";
 import type { WorkboardMutationScope } from "./store-inputs.js";
 import type { WorkboardStore } from "./store.js";
@@ -61,12 +62,6 @@ export function cardIdParams(parameters: unknown): string[] {
   return Object.keys(properties).filter((key) => properties[key] === CARD_ID_FIELD);
 }
 
-const CARD_KEY = /^[a-z][a-z0-9]*-\d+(?:\.\d+)?$/i;
-
-function titleKey(title: string): string | undefined {
-  return /^\[([^\]\n]{1,40})\]/.exec(title)?.[1]?.toUpperCase();
-}
-
 /**
  * Agents copy a card's key (`GLB-1.62`) exactly but retype a 36-character id
  * with slips. A key-shaped card id parameter that names no card resolves
@@ -81,11 +76,11 @@ export async function resolveCardIdParams(
   let resolved: Record<string, unknown> | undefined;
   for (const key of keys) {
     const value = record[key];
-    if (typeof value !== "string" || !CARD_KEY.test(value.trim()) || (await store.get(value))) {
+    if (typeof value !== "string" || !isCardKey(value.trim()) || (await store.get(value))) {
       continue;
     }
     const wanted = value.trim().toUpperCase();
-    const matches = (await store.list()).filter((card) => titleKey(card.title) === wanted);
+    const matches = (await store.list()).filter((card) => cardTitleKey(card.title) === wanted);
     if (matches.length > 1) {
       throw new Error(
         `card key ${value} names ${matches.length} cards (${matches.map((card) => card.id).join(", ")}); pass the card id.`,

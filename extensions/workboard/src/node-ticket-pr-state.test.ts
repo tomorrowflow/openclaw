@@ -50,7 +50,17 @@ async function publishedTicket() {
       ticket.gateway.respond.mock.calls.findLast(([method]) => method === "sessions.create")?.[1]
         ?.message,
     );
-  return { ...ticket, pullRequest, listCalls, syncPass, brief, now: () => clock };
+  return {
+    ...ticket,
+    pullRequest,
+    listCalls,
+    syncPass,
+    brief,
+    now: () => clock,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
 }
 
 /**
@@ -220,6 +230,7 @@ describe("node ticket PR state sync", () => {
     ticket.github.openPulls.push(PR);
     ticket.github.conflictingPulls.add(PR);
     // The operator sees the conflict on GitHub before the PR state sync does (GLB-1.32).
+    ticket.advance(60_000);
     await ticket.store.move(ticket.card.id, "todo", undefined);
     await ticket.handoffs.resume(ticket.warn);
 
@@ -267,6 +278,7 @@ describe("node ticket PR state sync", () => {
     await ticket.handoffs.resume(ticket.warn);
 
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("running");
+    expect(ticket.brief()).toContain("Name the ticket ID APP-1.02 in your commit messages");
     expect(ticket.brief()).toContain(
       `No commit on factory/${ticket.card.id} names the ticket ID APP-1.02. Add a new commit whose message names it`,
     );

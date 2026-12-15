@@ -488,7 +488,17 @@ export function createFakeGitHub(remote: string) {
       }
       return new Response(
         JSON.stringify(
-          html_url ? { html_url, state: "open", ...pullTexts.get(html_url) } : { state: "closed" },
+          html_url
+            ? {
+                html_url,
+                state: "open",
+                mergeable: !conflictingPulls.has(html_url),
+                ...(queue.pullHeads.has(html_url)
+                  ? { head: { sha: queue.pullHeads.get(html_url) } }
+                  : {}),
+                ...pullTexts.get(html_url),
+              }
+            : { state: "closed" },
         ),
         { status: 200 },
       );

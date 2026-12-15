@@ -16,6 +16,7 @@ import {
   type WorkboardNodeRoundFacts,
   withNodeRound,
 } from "./node-ticket-rounds.js";
+import { nodeTicketReviewComments } from "./node-ticket.js";
 import {
   withoutVerificationDecisions,
   withPublishedDecision,
@@ -101,8 +102,9 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
   /**
    * Reopens a done ticket whose open PR conflicts with its base for a rework
    * round that merges the base; the comment is that round's review feedback.
-   * Once per publish: a card an operator already moved, or a publish already
-   * reopened, is left alone.
+   * A card an operator moved to todo without a review comment gets the same
+   * round. Once per publish: a card an operator moved with one, or a publish
+   * already reopened, is left alone.
    */
   async reopenConflictingPullRequest(
     id: string,
@@ -115,8 +117,11 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
           const target = card.metadata?.automation?.target;
           const worktree = target?.worktree;
           const handoff = worktree?.handoff;
+          const reopened =
+            (card.status === "todo" || card.status === "ready") &&
+            nodeTicketReviewComments(card).length === 0;
           if (
-            card.status !== "done" ||
+            (card.status !== "done" && !reopened) ||
             card.metadata?.archivedAt ||
             !target ||
             worktree?.path !== input.worktreePath ||
@@ -127,7 +132,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
             return undefined;
           }
           return {
-            status: "todo",
+            ...(reopened ? {} : { status: "todo" as const }),
             metadata: {
               ...card.metadata,
               comments: appendComment(

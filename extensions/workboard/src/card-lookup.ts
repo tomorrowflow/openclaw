@@ -1,5 +1,18 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 
+const CARD_KEY = /^[a-z][a-z0-9]*-\d+(?:\.\d+)?$/i;
+
+/** A card key such as `GLB-1.62`, as a board with an ID key numbers its cards. */
+export function isCardKey(value: string): boolean {
+  return CARD_KEY.test(value);
+}
+
+/** The key a card's title leads with, such as `GLB-1.62` in `[GLB-1.62] Fix the parser`. */
+export function cardTitleKey(title: string): string | undefined {
+  const key = /^\[([^\]\n]{1,40})\]/.exec(title)?.[1]?.toUpperCase();
+  return key && CARD_KEY.test(key) ? key : undefined;
+}
+
 type WorkboardCardLookupResult =
   | { card: WorkboardCard; error?: undefined; reason?: undefined }
   | { card?: undefined; error: string; reason: "not_found" | "ambiguous" };

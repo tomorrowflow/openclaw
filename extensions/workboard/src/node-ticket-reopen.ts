@@ -1,6 +1,17 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
-import { markPullRequestRework, type WorkboardGitHubAccess } from "./node-ticket-publish.js";
-import { nodeTicketReopen, nodeTicketReopenSubject } from "./node-ticket.js";
+import { cardTitleKey } from "./card-lookup.js";
+import {
+  markPullRequestRework,
+  readReworkPullRequest,
+  type WorkboardGitHubAccess,
+} from "./node-ticket-publish.js";
+import {
+  hostGit,
+  nodeTicketReopen,
+  nodeTicketReopenSubject,
+  nodeTicketReviewComments,
+  nodeTicketTarget,
+} from "./node-ticket.js";
 import {
   type WorkboardNodeTicketSlot,
   type WorkboardSlotFull,
@@ -28,6 +39,11 @@ export type WorkboardNodeTicketStart = (
  * goes back to backlog with the next step when no review comment says what
  * should change. A ticket waiting with questions resumes the same way once a
  * comment answers them, and goes back to review without one.
+ *
+ * A rework round first reads its open PR on GitHub once. A PR that conflicts
+ * with its base is review enough: the round merges the base. A round opened
+ * only for a conflict that has cleared since does not run while the PR head is
+ * still the accepted one, and re-runs the proof on a head someone pushed.
  */
 export async function reopenNodeTicket(params: {
   store: WorkboardStore;
@@ -43,12 +59,48 @@ export async function reopenNodeTicket(params: {
   }
   const { worktreePath, round } = reopen;
   const rework = reopen.kind === "rework";
+  const target = nodeTicketTarget(card);
+  const worktree = target?.worktree;
+  const published =
+    rework && worktree?.handoff?.phase === "published" ? worktree.handoff : undefined;
+  const pull = published ? await readReworkPullRequest(params.github, card) : undefined;
+  const live = pull && !("error" in pull) ? pull : undefined;
+  if (
+    published?.conflictReworkAt !== undefined &&
+    live?.conflicts === false &&
+    live.head &&
+    nodeTicketReviewComments(card).every(
+      (comment) => comment.createdAt === published.conflictReworkAt,
+    )
+  ) {
+    const accepted = published.headCommit.slice(0, 12);
+    if (live.head === published.headCommit) {
+      await store.addNodeTicketNotice(card.id, {
+        worktreePath,
+        status: "done",
+        body: `${live.url} merges into its base branch again at the accepted head ${accepted}, so rework round ${round}, opened only for that conflict, does not run.`,
+        applies: (current) => nodeTicketReopen(current, params.now())?.kind === "rework",
+      });
+      return;
+    }
+    const head = live.head.slice(0, 12);
+    await store.addComment(card.id, {
+      body: `Since the conflict notice, ${live.url} moved from the accepted ${accepted} to ${head}, which merges into its base branch. Do not merge the base branch; re-run the ticket's proof on ${head} and report it, since no review verified that head.`,
+    });
+  }
+  const reviewed =
+    reopen.reviewed ||
+    (published !== undefined &&
+      live?.conflicts === true &&
+      (await store.reopenConflictingPullRequest(card.id, {
+        worktreePath,
+        pullRequestUrl: published.pullRequestUrl,
+        now: params.now(),
+      })) !== undefined);
   // A notice moves reviewFrom past the review comments, so a marking failure
   // rides on the backlog notice or is a plain comment after the start.
-  const unmarked = rework
-    ? await markPullRequestRework({ github: params.github, card, round })
-    : undefined;
-  if (!reopen.reviewed) {
+  const unmarked = await markPullRequestRework({ github: params.github, pull, round });
+  if (!reviewed) {
     await store.addNodeTicketNotice(card.id, {
       worktreePath,
       status: rework ? "backlog" : "review",
@@ -65,6 +117,23 @@ export async function reopenNodeTicket(params: {
       applies: (current) => nodeTicketReopen(current, params.now())?.reviewed === false,
     });
     return;
+  }
+  const key = cardTitleKey(card.title);
+  if (published && target && worktree && key) {
+    const log = await hostGit(target.hostRepoPath, [
+      "log",
+      "--format=%B",
+      `${worktree.baseCommit}..${published.headCommit}`,
+    ]);
+    const named = new RegExp(`(?<![\\w.-])${key.replaceAll(".", "\\.")}(?![\\w-]|\\.\\d)`);
+    const body = `No commit on ${worktree.branch} names the ticket ID ${key}. Add a new commit whose message names it, such as \`git commit --allow-empty -m "${key}: <what the ticket changes>"\`; never amend or rebase its published commits.`;
+    if (
+      log.code === 0 &&
+      !named.test(log.stdout) &&
+      !nodeTicketReviewComments(card).some((comment) => comment.body === body)
+    ) {
+      await store.addComment(card.id, { body });
+    }
   }
   const { startFailures, queued } = await params.start(card.id, "request");
   if (unmarked) {

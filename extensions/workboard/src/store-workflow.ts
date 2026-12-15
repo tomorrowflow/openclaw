@@ -445,7 +445,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       worktreePath: string;
       body: string;
       applies: (card: WorkboardCard) => boolean;
-      status?: "backlog" | "review";
+      status?: "backlog" | "review" | "done";
     },
     scope?: WorkboardMutationScope,
   ): Promise<void> {

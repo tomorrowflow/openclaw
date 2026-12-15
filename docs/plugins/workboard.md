@@ -1622,7 +1622,9 @@ model on its own, so a verdict always comes from a model the board names
    first: a published card moved to `todo` with no comment after its round's
    last verdict or verification comment goes back to `backlog` with a comment
    naming the next step, and Workboard's own comments never count as review
-   feedback. Comments written between the verdict and an accept count too, so
+   feedback. A PR that GitHub reports conflicting with its base is the
+   exception: the move starts the round with the
+   [conflict comment](#pr-state-sync) as its feedback. Comments written between the verdict and an accept count too, so
    decisions posted before the move to `done` reach the rework session in full.
    An operator's comment written while the round ran, from its launch to its
    import or its questions, never reached that session; the next round's
@@ -1633,7 +1635,11 @@ model on its own, so a verdict always comes from a model the board names
    If the start is refused for another reason, the card is blocked with that
    reason; fix it and move the card to `todo` again. The node worktree
    restarts at the PR branch tip on `origin`, so commits a reviewer pushed are
-   kept. The session gets the same session key, a "Review rework, round N"
+   kept. When the card's title leads with a ticket ID (`[GLB-1.32] …`) and
+   no commit from the base to the accepted head names it, a comment asks the
+   round for a new commit that does; published commits are never rewritten.
+   Every brief asks the session to name that ID in its commit messages.
+   The session gets the same session key, a "Review rework, round N"
    brief with the full text of the review comments (the last five), and the
    recent comments. The import moves the host branch forward
    only from the commit it published. Accepting again pushes to the same draft
@@ -1818,7 +1824,13 @@ merge commit, resolve the conflicts, and re-run the proof, moves the card to
 review feedback. It happens once per publish: a card an operator already
 moved, or one sent back to done with the conflict unresolved, is left to the
 operator. GitHub computes mergeability lazily, so an `UNKNOWN` PR waits for a
-later read. That round does not count as a rework round in the
+later read. A card an operator moves to `todo` without a review comment while
+its PR conflicts gets the same comment and round when the move is handled,
+without waiting for the sync. Before such a round starts, Workboard reads the
+PR again: if it no longer conflicts and its head is still the accepted
+commit, the card goes back to `done` with a comment and no round runs; if
+someone pushed a new head that merges cleanly, a comment tells the round not
+to merge and to re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new
 evidence: its start records it in `rework.unchangedRounds`.
 
