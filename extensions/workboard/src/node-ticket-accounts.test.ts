@@ -33,6 +33,27 @@ it.each([
     model: FABLE,
     free: { in: HOUR, reason: "rate_limit" },
   },
+  ...[`${FABLE}@work`, `${FABLE}[1m]`, `${FABLE}[1m]@work`].map((model) => ({
+    cooling: { "anthropic:work": 2 * HOUR, "anthropic:home": HOUR },
+    reason: "rate_limit",
+    cooldownModel: "claude-fable-5-2",
+    model,
+    free: { in: HOUR, reason: "rate_limit" },
+  })),
+  {
+    cooling: { "anthropic:work": 2 * HOUR, "anthropic:home": HOUR },
+    reason: "rate_limit",
+    cooldownModel: "claude-fable-5-2[1m]",
+    model: FABLE,
+    free: { in: HOUR, reason: "rate_limit" },
+  },
+  {
+    cooling: { "anthropic:work": 2 * HOUR, "anthropic:home": HOUR },
+    reason: "rate_limit",
+    cooldownModel: "claude-fable-5-2[1m]",
+    model: `${SONNET}[1m]`,
+    free: { in: 0 },
+  },
 ])(
   "reads the agent's Claude accounts from its auth store ($reason on $cooldownModel, asking for $model)",
   async (row) => {

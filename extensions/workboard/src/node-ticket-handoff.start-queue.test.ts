@@ -18,8 +18,11 @@ describe("node ticket start queue", () => {
    * account outside cooldown for a model; by default no agent has one recorded.
    */
   async function fullRoutes(
-    accountFreeAt: (agentId: string, now: number, model?: string) => AccountFree | undefined = () =>
-      undefined,
+    accountFreeAt: (
+      agentId: string,
+      now: number,
+      model?: string,
+    ) => AccountFree | undefined | Promise<AccountFree | undefined> = () => undefined,
   ) {
     const store = createWorkboardSqliteTestStore();
     store.nodeTicketConcurrency = 4;
@@ -40,7 +43,8 @@ describe("node ticket start queue", () => {
         subagent: { run: vi.fn() },
         nodeTickets: gateway,
         modelAccounts: {
-          accountFreeAt: async (_config, agentId, now, model) => accountFreeAt(agentId, now, model),
+          accountFreeAt: async (_config, agentId, now, model) =>
+            await accountFreeAt(agentId, now, model),
         },
         options: { maxStarts: 1, ...options },
       });
@@ -354,6 +358,42 @@ describe("node ticket start queue", () => {
 
     expect((await start(spec.id, "request")).started).toEqual([]);
     expect((await start(fix.id, "request")).started).toHaveLength(1);
+  });
+
+  it("starts node tickets when reading an agent's Claude accounts hangs", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"], now: Date.now() });
+    try {
+      let hung = false;
+      let hungReads = 0;
+      const { store, start, create, runningIos, runningServer, toReview } = await fullRoutes(
+        (_agentId, now) => {
+          if (!hung) {
+            return { at: now };
+          }
+          hungReads++;
+          return new Promise<never>(() => {});
+        },
+      );
+      hung = true;
+      await toReview(runningIos.id);
+      await toReview(runningServer.id);
+      const first = await create("Fix the badge", "class:ios-ui");
+      const second = await create("Fix the retry", "class:server-fix");
+
+      // The second pass queues behind the first; each gives up on its read in turn.
+      const passes = Promise.all([start(first.id, "request"), start(second.id, "request")]);
+      for (let pass = 0; pass < 2; pass++) {
+        await vi.waitUntil(() => hungReads > pass);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+
+      for (const pass of await passes) {
+        expect(pass.started).toHaveLength(1);
+      }
+      expect((await store.get(second.id))?.status).toBe("running");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts a card queued on its parents once they are done", async () => {
