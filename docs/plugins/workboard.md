@@ -1601,18 +1601,24 @@ model on its own, so a verdict always comes from a model the board names
    review."). The check covers everything on the ticket's branch since it left
    the default branch, so a flow report from an earlier round still counts
    after a rework round that left it alone; a pull request that cannot be
-   checked is refused the same way. An accept of a round whose head does not
-   merge into its base branch is refused too ("This round's head conflicts
-   with its base branch (see the import comment). …"). The import fetches
-   `origin` into the host clone and runs `git merge-tree --write-tree` (git
-   2.38 or newer) of the base ref against the imported head, on the Gateway
-   host. A conflict is recorded on the imported handoff (`baseConflict`) and
-   posted as a comment naming the conflicting files, so a round that merged
-   an older base and conflicts with the base's current tip is caught too.
-   When the fetch or merge-tree fails, the Gateway logs a warning and only a
-   rework round that added no commit to a PR head that already conflicted
-   when the round started (`rework.baseConflict`) counts as conflicting. A
-   base that moves after the import is not seen before the publish: the
+   checked is refused the same way. An accept of a rework round that added no
+   commit to a PR head that conflicted with its base when the round started
+   (`rework.baseConflict`) is refused too ("This round added no commit to its
+   PR head, which conflicts with its base branch. …"); its import already
+   left a comment saying so for the operator. Any other accept checks the
+   head against its base branch's current tip, on the Gateway host at the
+   accept: it fetches the base branch into the private ref
+   `refs/workboard/base/<branch>` (no `FETCH_HEAD`, no remote-tracking update,
+   so it cannot collide with the bundle import's `git fetch origin`) and runs
+   `git merge-tree --write-tree` (git 2.38 or newer). A conflict refuses the
+   accept and names up to 10 files ("This round's head conflicts with
+   origin/main in parser.py. …"). Each git call of the check is bounded to
+   30 seconds. When the fetch fails, the check runs against the last fetched
+   `origin/<branch>` and says so, in the refusal or in a card comment on the
+   accept. A base ref that names no `origin/` branch, such as a pinned commit
+   or a local branch, is used as is, unfetched. When merge-tree cannot run,
+   the accept goes through with a card comment saying it was not checked. A
+   base that moves after the accept is not seen before the publish: the
    [PR state sync](#pr-state-sync) reopens it. A rework verdict and
    an operator's move are never gated by these checks; the operator's move waits for the
    cross-verification as it waits for the verification. Otherwise the move fails and

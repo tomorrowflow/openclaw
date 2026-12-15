@@ -221,10 +221,11 @@ export async function hostGit(
   repoPath: string,
   args: string[],
   env?: NodeJS.ProcessEnv,
+  timeoutMs = HOST_GIT_TIMEOUT_MS,
 ): Promise<PluginCommandRunResult> {
   return await runPluginCommandWithTimeout({
     argv: ["git", "-C", repoPath, ...args],
-    timeoutMs: HOST_GIT_TIMEOUT_MS,
+    timeoutMs,
     ...(env ? { env } : {}),
   });
 }

@@ -293,52 +293,43 @@ describe("node ticket PR state sync", () => {
     expect(message).toContain(`${PR} no longer merges into its base branch origin/HEAD`);
   });
 
-  it.each([
-    { fetch: "fetched", cause: "conflicts in parser.py" },
-    { fetch: "unreachable", cause: "this round added no commit to" },
-  ])(
-    "flags a round that left its conflicting head unchanged and refuses an agent's accept of it, base $fetch",
-    async ({ fetch, cause }) => {
-      const ticket = await publishedTicket({ docsRung: "b", dateNow: true });
-      if (fetch === "unreachable") {
-        git(ticket.repos.hostRepo, "config", "core.sshCommand", "false");
-      }
-      writeFileSync(path.join(ticket.repos.origin, "parser.py"), "sibling\n");
-      git(ticket.repos.origin, "add", "-A");
-      git(ticket.repos.origin, "commit", "-q", "-m", "sibling");
-      await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
-      await ticket.store.move(ticket.card.id, "todo", undefined);
-      await ticket.handoffs.resume(ticket.warn);
-      const reopened = await ticket.store.get(ticket.card.id);
-      const head = reopened?.metadata?.automation?.target?.worktree?.rework?.startCommit ?? "";
-      expect(reopened?.metadata?.automation?.target?.worktree?.rework?.baseConflict).toBe(true);
-      // The round reports done without a commit, as GLB-1.32's "No new commits" round did.
-      await syncWorkboardAgentEnded({
-        store: ticket.store,
-        event: { runId: reopened?.runId, success: true, messages: reviewedDoneReport },
-        context: { runId: reopened?.runId, sessionKey: reopened?.sessionKey },
-        readSessions: endedSession(),
-      });
-      await ticket.handoffs.resume(ticket.warn);
+  it("flags a round that left its conflicting head unchanged and refuses an agent's accept of it", async () => {
+    const ticket = await publishedTicket({ docsRung: "b", dateNow: true });
+    writeFileSync(path.join(ticket.repos.origin, "parser.py"), "sibling\n");
+    git(ticket.repos.origin, "add", "-A");
+    git(ticket.repos.origin, "commit", "-q", "-m", "sibling");
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    const reopened = await ticket.store.get(ticket.card.id);
+    const head = reopened?.metadata?.automation?.target?.worktree?.rework?.startCommit ?? "";
+    expect(reopened?.metadata?.automation?.target?.worktree?.rework?.baseConflict).toBe(true);
+    // The round reports done without a commit, as GLB-1.32's "No new commits" round did.
+    await syncWorkboardAgentEnded({
+      store: ticket.store,
+      event: { runId: reopened?.runId, success: true, messages: reviewedDoneReport },
+      context: { runId: reopened?.runId, sessionKey: reopened?.sessionKey },
+      readSessions: endedSession(),
+    });
+    await ticket.handoffs.resume(ticket.warn);
 
-      const imported = await ticket.store.get(ticket.card.id);
-      expect(imported?.status).toBe("review");
-      expect(imported?.metadata?.comments?.at(-1)?.body).toContain(
-        `The imported head ${head.slice(0, 12)} does not merge into its base branch origin/HEAD: ${cause}`,
-      );
-      await postVerdict(ticket.store, ticket.card.id);
-      const move = expectDefined(
-        createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
-          (tool) => tool.name === "workboard_move",
-        ),
-        "workboard_move",
-      );
-      await expect(move.execute("accept", { id: ticket.card.id, status: "done" })).rejects.toThrow(
-        "conflicts with its base branch",
-      );
-      expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
-    },
-  );
+    const imported = await ticket.store.get(ticket.card.id);
+    expect(imported?.status).toBe("review");
+    expect(imported?.metadata?.comments?.at(-1)?.body).toContain(
+      `no commit to ${head.slice(0, 12)}, the PR head it started from, which conflicts with its base branch`,
+    );
+    await postVerdict(ticket.store, ticket.card.id);
+    const move = expectDefined(
+      createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
+        (tool) => tool.name === "workboard_move",
+      ),
+      "workboard_move",
+    );
+    await expect(move.execute("accept", { id: ticket.card.id, status: "done" })).rejects.toThrow(
+      "conflicts with its base branch",
+    );
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
 
   it("keeps a conflict round that re-ran the proof out of the rework count", async () => {
     const ticket = await publishedTicket();
@@ -808,7 +799,7 @@ describe("node ticket PR state sync", () => {
   });
 });
 
-describe("node ticket base merge check at import", () => {
+describe("node ticket base merge check at the accept", () => {
   function commitOnOrigin(origin: string, file: string, body: string) {
     writeFileSync(path.join(origin, file), body);
     git(origin, "add", "-A");
@@ -816,10 +807,10 @@ describe("node ticket base merge check at import", () => {
   }
 
   /**
-   * A docs-rung-b round that pulled an older main, imported after main moved
-   * on with `mainChange`; `agentAccept` is the verdict agent's move to done.
+   * A docs-rung-b round that pulled an older main and was imported in review;
+   * main then moves on with `mainChange` before the verdict agent's accept.
    */
-  async function importedAfterMainMoved(mainChange: string, params: { fetchFails?: boolean } = {}) {
+  async function mainMovesAfterImport(mainChange: string) {
     const ticket = await finishNodeTicket({
       docsRung: "b",
       beforeCommit: (worktree, repos) => {
@@ -827,19 +818,9 @@ describe("node ticket base merge check at import", () => {
         git(worktree, "pull", "-q", "--no-rebase", "origin", "main");
       },
     });
-    commitOnOrigin(ticket.repos.origin, mainChange, "sibling\n");
-    if (params.fetchFails) {
-      git(
-        ticket.repos.hostRepo,
-        "remote",
-        "set-url",
-        "origin",
-        path.join(ticket.repos.origin, "gone"),
-      );
-    }
     await ticket.handoffs.resume(ticket.warn);
-    const imported = await ticket.store.get(ticket.card.id);
-    expect(imported?.status).toBe("review");
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+    commitOnOrigin(ticket.repos.origin, mainChange, "sibling\n");
     await postVerdict(ticket.store, ticket.card.id);
     const move = expectDefined(
       createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
@@ -847,44 +828,59 @@ describe("node ticket base merge check at import", () => {
       ),
       "workboard_move",
     );
-    const conflictComments = (imported?.metadata?.comments ?? []).filter((comment) =>
-      comment.body.includes("does not merge into"),
-    );
     return {
       ...ticket,
-      conflictComments,
       agentAccept: () => move.execute("accept", { id: ticket.card.id, status: "done" }),
+      status: async () => (await ticket.store.get(ticket.card.id))?.status,
+      lastComment: async () =>
+        (await ticket.store.get(ticket.card.id))?.metadata?.comments?.at(-1)?.body,
     };
   }
 
-  it("names the conflicting files of a head that no longer merges into the moved base and refuses an agent's accept", async () => {
-    const ticket = await importedAfterMainMoved("parser.py");
-    expect(ticket.conflictComments.map((comment) => comment.body)).toEqual([
-      expect.stringContaining("origin/HEAD"),
-    ]);
-    expect(ticket.conflictComments[0]?.body).toContain("parser.py");
-    expect(ticket.conflictComments[0]?.body).not.toContain("notes.md");
-    await expect(ticket.agentAccept()).rejects.toThrow("conflicts with its base branch");
-    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  it("refuses an agent's accept of a head that conflicts with the base main moved to after the import", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    const refusal = ticket.agentAccept();
+    await expect(refusal).rejects.toThrow("conflicts with origin/main in parser.py");
+    await expect(refusal).rejects.not.toThrow("notes.md");
+    expect(await ticket.status()).toBe("review");
 
     await ticket.store.move(ticket.card.id, "done", undefined);
-    expect((await ticket.store.get(ticket.card.id))?.status).toBe("done");
+    expect(await ticket.status()).toBe("done");
   });
 
   it("lets an agent accept a head that merges cleanly into the moved base", async () => {
-    const ticket = await importedAfterMainMoved("other.md");
-    expect(ticket.conflictComments).toEqual([]);
+    const ticket = await mainMovesAfterImport("other.md");
     await ticket.agentAccept();
-    expect((await ticket.store.get(ticket.card.id))?.status).toBe("done");
+    expect(await ticket.status()).toBe("done");
   });
 
-  it("warns and refuses nothing when the base cannot be fetched", async () => {
-    const ticket = await importedAfterMainMoved("parser.py", { fetchFails: true });
-    expect(ticket.warn).toHaveBeenCalledWith(
-      expect.stringContaining(`could not check whether card ${ticket.card.id}`),
+  it("checks the last fetched base when the fetch fails, and says so", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    git(ticket.repos.hostRepo, "fetch", "-q", "origin");
+    git(
+      ticket.repos.hostRepo,
+      "remote",
+      "set-url",
+      "origin",
+      path.join(ticket.repos.origin, "gone"),
     );
-    expect(ticket.conflictComments).toEqual([]);
+    const refusal = ticket.agentAccept();
+    await expect(refusal).rejects.toThrow("conflicts with origin/main in parser.py");
+    await expect(refusal).rejects.toThrow("could not fetch origin/main");
+    expect(await ticket.status()).toBe("review");
+  });
+
+  it("accepts against a stale base with a comment saying the fetch failed", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    git(
+      ticket.repos.hostRepo,
+      "remote",
+      "set-url",
+      "origin",
+      path.join(ticket.repos.origin, "gone"),
+    );
     await ticket.agentAccept();
-    expect((await ticket.store.get(ticket.card.id))?.status).toBe("done");
+    expect(await ticket.status()).toBe("done");
+    expect(await ticket.lastComment()).toContain("could not fetch origin/main");
   });
 });
