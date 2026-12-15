@@ -189,4 +189,36 @@ describe("node ticket rework from review", () => {
     expect(stored?.status).toBe("backlog");
     expect(stored?.metadata?.comments?.at(-1)?.body).toContain("Reopened without a review comment");
   });
+
+  it.each([
+    { accounts: "free", freeIn: 0 },
+    { accounts: "usage-limited", freeIn: 3_600_000 },
+  ])(
+    "sends a move to ready without feedback back to backlog when a scheduled pass runs first and the agent's accounts are $accounts",
+    async ({ freeIn }) => {
+      const { store, card, repos, handoffs, warn, github, gateway } = await finishNodeTicket({});
+      await handoffs.resume(warn);
+      await postVerdict(store, card.id, "Verdict: rework: the flag name is wrong");
+      git(repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+      github.tokens.set("acme/app", "token-app");
+      github.openPulls.push("https://github.com/acme/app/pull/7");
+
+      await store.move(card.id, "ready", undefined);
+      await dispatchAndStartWorkboardCards({
+        store,
+        subagent: { run: vi.fn() },
+        nodeTickets: gateway,
+        modelAccounts: { accountFreeAt: async (_config, _agentId, now) => ({ at: now + freeIn }) },
+      });
+      await handoffs.resume(warn);
+      await handoffs.resume(warn);
+
+      const stored = await store.get(card.id);
+      expect(stored?.status).toBe("backlog");
+      expect(stored?.startRequest).toBeUndefined();
+      expect(stored?.metadata?.comments?.at(-1)?.body).toContain(
+        "Reopened without a review comment",
+      );
+    },
+  );
 });

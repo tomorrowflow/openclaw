@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { runSessionSweep } from "./lifecycle-sync.test-support.js";
+import type { AccountFree } from "./node-ticket-accounts.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import { createNodeGateway, NODE_TARGET } from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
@@ -11,8 +12,18 @@ import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 describe("node ticket start queue", () => {
   const LINUX = { ...NODE_TARGET, nodeId: "linux-factory" };
 
-  /** A board whose iOS and server routes each run one ticket at a time, both running one. */
-  async function fullRoutes(spareAccountFor: string[] = []) {
+  /**
+   * A board whose iOS and server routes each run one ticket at a time, both
+   * running one. `accountFreeAt` answers when an agent next has a Claude
+   * account outside cooldown for a model; by default no agent has one recorded.
+   */
+  async function fullRoutes(
+    accountFreeAt: (
+      agentId: string,
+      now: number,
+      model?: string,
+    ) => AccountFree | undefined | Promise<AccountFree | undefined> = () => undefined,
+  ) {
     const store = createWorkboardSqliteTestStore();
     store.nodeTicketConcurrency = 4;
     await store.upsertBoard({
@@ -26,16 +37,20 @@ describe("node ticket start queue", () => {
       },
     });
     const gateway = createNodeGateway();
-    const start = async (cardId: string, queue?: "request" | "drain") =>
+    const dispatch = async (options: { cardId?: string; queue?: "request" | "drain" }) =>
       await dispatchAndStartWorkboardCards({
         store,
         subagent: { run: vi.fn() },
         nodeTickets: gateway,
         modelAccounts: {
-          hasUsableAccount: async (_config, agentId) => spareAccountFor.includes(agentId),
+          accountFreeAt: async (_config, agentId, now, model) =>
+            await accountFreeAt(agentId, now, model),
         },
-        options: { cardId, maxStarts: 1, ...(queue ? { queue } : {}) },
+        options: { maxStarts: 1, ...options },
       });
+    const start = async (cardId: string, queue?: "request" | "drain") =>
+      await dispatch({ cardId, ...(queue ? { queue } : {}) });
+    const schedule = async () => await dispatch({});
     const handoffs = createNodeTicketHandoffs({
       store,
       runtime: gateway,
@@ -57,7 +72,17 @@ describe("node ticket start queue", () => {
         token: claim?.token ?? "",
       });
     };
-    return { store, gateway, start, handoffs, create, runningIos, runningServer, toReview };
+    return {
+      store,
+      gateway,
+      start,
+      schedule,
+      handoffs,
+      create,
+      runningIos,
+      runningServer,
+      toReview,
+    };
   }
 
   it("starts the oldest queued request first when its route frees a slot", async () => {
@@ -154,12 +179,25 @@ describe("node ticket start queue", () => {
     }
   });
 
-  it("queues a ticket whose node hit its usage limit and starts nothing there until the reset", async () => {
+  it("holds an agent's node tickets on every node until its usage limit resets, while another agent's tickets start", async () => {
     // 22:50 in Berlin; the Claude CLI's limit resets at 23:10 there.
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-11-25T21:50:00Z") });
     try {
+      const resetsAt = Date.parse("2026-11-25T22:10:00Z");
+      const coolingUntil = new Map<string, number>();
       const { store, start, handoffs, create, runningIos, runningServer, toReview } =
-        await fullRoutes();
+        await fullRoutes((agentId, now) => ({ at: Math.max(now, coolingUntil.get(agentId) ?? 0) }));
+      const queuedServer = await create("Fix the retry", "class:server-fix");
+      expect((await start(queuedServer.id, "request")).queued).toBeDefined();
+
+      // The Gateway cools the account down when the run fails, before the board records the failure.
+      coolingUntil.set("dev", resetsAt);
+      await toReview(runningServer.id);
+      await handoffs.resume(vi.fn());
+      const held = await store.get(queuedServer.id);
+      expect(held?.status).toBe("todo");
+      expect(held?.metadata?.attempts ?? []).toEqual([]);
+
       const running = await store.get(runningIos.id);
       const sessionKey = running?.execution?.sessionKey ?? "";
       const runId = running?.execution?.runId;
@@ -181,34 +219,36 @@ describe("node ticket start queue", () => {
         ],
       });
 
-      const resetsAt = Date.parse("2026-11-25T22:10:00Z");
       const requeued = await store.get(runningIos.id);
       expect(requeued?.status).toBe("todo");
       expect(requeued?.startRequest?.usageLimitResetsAt).toBe(resetsAt);
       expect(requeued?.metadata?.comments?.at(-1)?.body).toBe(
-        `The model login on node mac-factory hit its usage limit (${limit}). This ticket is queued again. It starts on the agent's next model account when one is free; otherwise it starts after the reset at 2026-11-25 22:10 UTC, and nothing else starts on that node until then.`,
+        `The agent's model account hit its usage limit on node mac-factory (${limit}). This ticket is queued again. It starts on the agent's next model account when one is free; otherwise it starts after the reset at 2026-11-25 22:10 UTC, and no other node ticket of its agent on that model starts until then.`,
       );
-
-      // The route has a free slot, but the operator's Start queues on the limited node.
       const next = await create("Fix the badge", "class:ios-ui");
       const requested = await start(next.id, "request");
       expect(requested.started).toEqual([]);
       expect(requested.queued?.metadata?.comments?.at(-1)?.body).toBe(
-        "This ticket waits for the model login on node mac-factory, which hit its usage limit; it starts after the reset at 2026-11-25 22:10 UTC.",
+        "This ticket waits for the Claude accounts of agent dev, which hit their usage limit; it starts after the reset at 2026-11-25 22:10 UTC.",
       );
       await handoffs.resume(vi.fn());
-      expect((await store.get(runningIos.id))?.status).toBe("todo");
-      expect((await store.get(next.id))?.status).toBe("todo");
-      // Another node keeps starting.
-      await toReview(runningServer.id);
-      const server = await create("Fix the retry", "class:server-fix");
-      expect((await start(server.id, "request")).started).toHaveLength(1);
+      expect((await store.get(queuedServer.id))?.metadata?.attempts ?? []).toEqual([]);
+      // Another agent's accounts are not limited, so its ticket starts on the same node.
+      const other = await store.create({
+        title: "Fix the splash",
+        boardId: "app",
+        status: "todo",
+        labels: ["class:ios-ui"],
+        agentId: "ops",
+      });
+      expect((await start(other.id, "request")).started).toHaveLength(1);
 
       vi.setSystemTime(resetsAt + 60_000);
       await handoffs.resume(vi.fn());
 
-      expect((await store.get(runningIos.id))?.status).toBe("running");
-      expect((await store.get(next.id))?.status).toBe("todo");
+      expect((await store.get(queuedServer.id))?.status).toBe("running");
+      // The other agent's ticket holds the iOS route's slot.
+      expect((await store.get(runningIos.id))?.status).toBe("todo");
     } finally {
       vi.useRealTimers();
     }
@@ -217,7 +257,9 @@ describe("node ticket start queue", () => {
   it("starts a usage-limited ticket on the agent's next account, holding it once that fails too", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-11-25T21:50:00Z") });
     try {
-      const { store, gateway, handoffs, runningIos } = await fullRoutes(["dev"]);
+      const { store, gateway, handoffs, runningIos } = await fullRoutes((_agentId, now) => ({
+        at: now,
+      }));
       // Each start is its own Gateway run, so its agent_end names a new run id.
       const reply = expectDefined(gateway.respond.getMockImplementation(), "gateway fake");
       let retries = 0;
@@ -262,6 +304,93 @@ describe("node ticket start queue", () => {
       await hitLimit();
       await handoffs.resume(vi.fn());
       expect((await store.get(runningIos.id))?.status).toBe("todo");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells a ready ticket once that it waits for its agent's unavailable Claude accounts", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-11-25T21:50:00Z") });
+    try {
+      const available = Date.parse("2026-11-25T22:10:00Z");
+      let overloaded = false;
+      const { store, schedule, runningServer, toReview } = await fullRoutes((_agentId, now) =>
+        overloaded ? { at: available, reason: "overloaded" } : { at: now },
+      );
+      overloaded = true;
+      await toReview(runningServer.id);
+      const ready = await store.create({
+        title: "Fix the retry",
+        boardId: "app",
+        status: "ready",
+        labels: ["class:server-fix"],
+      });
+
+      await schedule();
+      vi.setSystemTime(Date.now() + 60_000);
+      await schedule();
+      const held = await store.get(ready.id);
+      expect(held?.status).toBe("ready");
+      expect(held?.metadata?.comments?.map((comment) => comment.body)).toEqual([
+        "This ticket waits for the Claude accounts of agent dev, which are unavailable (overloaded); it starts when they are available again at 2026-11-25 22:10 UTC.",
+      ]);
+
+      overloaded = false;
+      vi.setSystemTime(available + 60_000);
+      await schedule();
+      expect((await store.get(ready.id))?.status).toBe("running");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds only the tickets whose own model is limited", async () => {
+    const FABLE = "anthropic/claude-fable-5-2";
+    const { store, start, create, runningIos, runningServer, toReview } = await fullRoutes(
+      (_agentId, now, model) =>
+        model === FABLE ? { at: now + 60 * 60 * 1000, reason: "rate_limit" } : { at: now },
+    );
+    await toReview(runningIos.id);
+    await toReview(runningServer.id);
+    const spec = await create("Spec the sync", "class:server-fix");
+    await store.setTargetModel(spec.id, FABLE);
+    const fix = await create("Fix the badge", "class:ios-ui");
+
+    expect((await start(spec.id, "request")).started).toEqual([]);
+    expect((await start(fix.id, "request")).started).toHaveLength(1);
+  });
+
+  it("starts node tickets when reading an agent's Claude accounts hangs", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"], now: Date.now() });
+    try {
+      let hung = false;
+      let hungReads = 0;
+      const { store, start, create, runningIos, runningServer, toReview } = await fullRoutes(
+        (_agentId, now) => {
+          if (!hung) {
+            return { at: now };
+          }
+          hungReads++;
+          return new Promise<never>(() => {});
+        },
+      );
+      hung = true;
+      await toReview(runningIos.id);
+      await toReview(runningServer.id);
+      const first = await create("Fix the badge", "class:ios-ui");
+      const second = await create("Fix the retry", "class:server-fix");
+
+      // The second pass queues behind the first; each gives up on its read in turn.
+      const passes = Promise.all([start(first.id, "request"), start(second.id, "request")]);
+      for (let pass = 0; pass < 2; pass++) {
+        await vi.waitUntil(() => hungReads > pass);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+
+      for (const pass of await passes) {
+        expect(pass.started).toHaveLength(1);
+      }
+      expect((await store.get(second.id))?.status).toBe("running");
     } finally {
       vi.useRealTimers();
     }

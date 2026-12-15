@@ -2112,7 +2112,8 @@ that change one file then land one by one instead of conflicting on each
 merge. The comment names each ticket and the shared path. Archiving the other
 ticket releases the wait, and a rework round never waits.
 Only unfinished parents, unmerged parent PRs, open tickets on the same paths,
-a node waiting for a usage-limit reset, and a full slot queue a start: a
+an agent whose Claude accounts are not free for the ticket's model, and a full
+slot queue a start: a
 blocked card, one
 scheduled for later, or one out of retries is refused with that reason and not
 queued. Queued is not the `scheduled` status, which holds a card until its
@@ -2136,17 +2137,33 @@ queued, with one comment quoting the error and naming the reset; the next run
 reuses its worktree. The reset is the time the error names, read in its time
 zone as the next such time (five minutes from now when that time passed in the
 last 15 minutes), or 30 minutes later when the error names none.
-Until the reset, nothing starts on that node: the queue skips its tickets, a
-scheduled pass leaves them in `ready`, and the operator's **Start** queues with
-a comment naming the reset. Tickets on other nodes keep starting, but a
-multi-node route waits while the node it would place on is paused. The lifecycle sweep
-runs every minute, so the queue starts again within a minute after the reset.
-The hold applies only while the ticket's agent has no other Claude account to
-run on. A usage limit puts the Gateway account that hit it in cooldown, so when
-the agent's account order (`openclaw models auth order set --agent <id>
+Until the reset, no node ticket of that agent on that model starts, on any
+node: the queue skips them, a scheduled pass queues a `ready` one with one
+comment naming the reset, and the operator's **Start** queues with that
+comment. Tickets of other agents, and of the same agent on another model, keep
+starting, on that node too. The lifecycle sweep runs every minute, so the queue
+starts again within a minute after the reset.
+The hold follows the agent's Claude accounts in the Gateway. A usage limit
+cools the account that hit it down until the reset the error names, and the
+dispatcher reads that cooldown before it picks the next ticket, so a ticket of
+the same agent waits even before the failed run's card is requeued. When the
+agent's account order (`openclaw models auth order set --agent <id>
 --provider anthropic ...`) lists another account outside cooldown, the queued
 ticket starts on the next pass and the Gateway runs it on that account. With
-two subscriptions in the order, a node pauses only once both are limited.
+two subscriptions in the order, the agent waits only once both are limited.
+A usage limit the Gateway records for one model (a weekly Fable limit, say)
+holds only tickets whose `model` is that one; a ticket without a `model` waits
+for any cooldown. The match ignores the provider, a `@profile` pin, and a
+`[1m]` context suffix, so `anthropic/claude-fable-5-2[1m]` waits for a limit
+recorded on `claude-fable-5-2`. Any other cooldown of all the agent's accounts (overloaded,
+auth, billing) holds its tickets the same way, and the comment names the
+reason and when the accounts are available again instead of a usage limit.
+The hold is per agent, not per account: a ticket whose `model` pins a profile
+(`model@profile`) still starts while another of the agent's accounts is free,
+and waits once its retry hits the limit again.
+When reading the accounts takes longer than 5 seconds, the pass logs a warning
+and holds tickets only until the resets of queued tickets, so a stuck read
+does not stall the board.
 Any other failed run blocks its card with the run's error as the comment.
 
 The request is a row in the Workboard database's `workboard_start_requests`
@@ -2154,7 +2171,7 @@ table, and a card has at most one open row. Card reads return the open row as
 the card's `startRequest`, with its `requestedAt` and its `source`: `operator`,
 `reopen`, `merge_wait`, or `usage_limit_retry`. Only the
 operator's start, a reviewed reopen, a scheduled pass waiting on parent PRs,
-and a run that hit a usage limit (which adds `usageLimitResetsAt`) set it;
+overlapping tickets, or the agent's Claude accounts, and a run that hit a usage limit (which adds `usageLimitResetsAt`) set it;
 card updates, agent tools, and creates cannot. To cancel a queued start, move the card to `backlog`. Moving it
 away from `todo` or `ready`, archiving it, or a claim closes the request, and
 moving the card back does not restore it; start it again to requeue. A closed

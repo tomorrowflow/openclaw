@@ -21,21 +21,23 @@ import {
 } from "./dispatcher-workspace.js";
 import {
   gatewayModelAccounts,
+  type NodeUsageLimitHold,
   nodeUsageLimitHolds,
   type WorkboardModelAccounts,
 } from "./node-ticket-accounts.js";
 import { buildNodeTicketMessage } from "./node-ticket-brief.js";
 import { writeNodeProjectEnv } from "./node-ticket-project-env.js";
 import {
+  nodeTicketAwaitsPublish,
   nodeTicketDependencyWait,
   type NodeTicketStartWait,
   nodeTicketStartWaitRefusal,
   queueMergeWaits,
   queueNodeTicketStart,
+  workboardScheduledPassSkips,
 } from "./node-ticket-start-queue.js";
 import {
   createNodeTicketWorktree,
-  nodeTicketReopen,
   nodeTicketTarget,
   startNodeTicketSession,
   type WorkboardNodeTicketRuntime,
@@ -128,7 +130,7 @@ type WorkboardDispatchStartParams = {
   worktrees?: WorkboardWorktreeRuntime;
   /** Gateway access for cards whose execution target is a paired node. */
   nodeTickets?: WorkboardNodeTicketRuntime;
-  /** Which agents the Gateway can still run on another model account. */
+  /** When the Gateway can next run each agent on one of its model accounts, per model. */
   modelAccounts?: WorkboardModelAccounts;
   options?: WorkboardDispatchStartOptions;
 };
@@ -162,7 +164,7 @@ function selectStartableCards(
   now: number,
   mode: "scheduled" | "exact",
   nodeTicketSlots: ReadonlyMap<string, WorkboardNodeTicketSlot>,
-  usageLimits: ReadonlyMap<string, number>,
+  usageLimits: ReadonlyMap<string, NodeUsageLimitHold>,
   ownerSlots: {
     active: ReadonlyMap<string, number>;
     limit: (card: WorkboardCard) => number;
@@ -190,30 +192,21 @@ function selectStartableCards(
     const placement =
       nodeTicketSlot && workboardSlotPlacement(nodeTicketOccupants, nodeTicketSlot, now);
     const nodeTicketFull = placement?.full;
-    const nodeId = nodeTicketSlot && (placement?.target ?? nodeTicketTarget(card))?.nodeId;
-    const resetsAt = nodeId ? usageLimits.get(nodeId) : undefined;
+    const usageLimit = nodeTicketSlot && usageLimits.get(card.id);
     const claimRefusal = mode === "exact" ? workboardClaimRefusal(card, false) : undefined;
     const parentsWait =
       nodeTicketSlot &&
       nodeTicketDependencyWait(card, cards, now, claimRefusal, nodeTicketOccupants);
-    // A round the operator moved from review to rework publishes its draft PR
-    // first; the handoff's reopen then starts it, so a start now would only block it.
-    const awaitingPublish =
-      (card.status === "todo" || card.status === "ready") &&
-      nodeTicketTarget(card)?.worktree?.handoff?.phase === "imported";
     // A card the claim would refuse gets that reason on a full slot as on a
     // free one; only a refusal for its parents or the slot alone may queue it.
     const cardRefusal = card.metadata?.archivedAt
       ? "Card is archived; restore it before starting."
       : cardHasActiveClaim(card, now)
         ? `Card is already claimed by ${card.metadata?.claim?.ownerId ?? "another worker"}.`
-        : awaitingPublish
-          ? mode === "exact"
+        : mode === "scheduled" && workboardScheduledPassSkips(card, now)
+          ? ""
+          : nodeTicketAwaitsPublish(card)
             ? "This round's draft PR is published first; the rework round starts by itself right after, so there is nothing to start now."
-            : ""
-          : mode === "scheduled" &&
-              (card.status !== "ready" || nodeTicketReopen(card, now)?.reviewed === false)
-            ? ""
             : mode === "exact" &&
                 card.status !== "backlog" &&
                 card.status !== "todo" &&
@@ -226,8 +219,8 @@ function selectStartableCards(
       cardRefusal !== undefined
         ? undefined
         : (parentsWait ??
-          (nodeId && resetsAt !== undefined
-            ? { kind: "usage_limit", nodeId, resetsAt }
+          (usageLimit
+            ? { kind: "usage_limit", ...usageLimit }
             : nodeTicketSlot && nodeTicketFull
               ? { kind: "slot", slot: nodeTicketSlot, full: nodeTicketFull }
               : undefined));
@@ -354,10 +347,16 @@ async function runWorkboardDispatch(
   const maxAttempts = maxStarts * 2;
   let attemptedStarts = 0;
 
-  const nodeTicketSlots = await params.store.nodeTicketSlots(
-    candidates.filter(
-      (card) => isWorkboardNodeTicket(card) && (directCard || card.status === "ready"),
-    ),
+  const nodeTicketCandidates = candidates.filter(
+    (card) => isWorkboardNodeTicket(card) && (directCard || card.status === "ready"),
+  );
+  const nodeTicketSlots = await params.store.nodeTicketSlots(nodeTicketCandidates);
+  const usageLimits = await nodeUsageLimitHolds(
+    cards,
+    nodeTicketCandidates,
+    now,
+    params.modelAccounts ?? gatewayModelAccounts,
+    assertOwnerCurrent,
   );
   const selection = selectStartableCards(
     cards,
@@ -367,16 +366,18 @@ async function runWorkboardDispatch(
     now,
     directCardId ? "exact" : "scheduled",
     nodeTicketSlots,
-    await nodeUsageLimitHolds(
-      cards,
-      now,
-      params.modelAccounts ?? gatewayModelAccounts,
-      assertOwnerCurrent,
-    ),
+    usageLimits,
     { active: activeByOwner, limit: ownerSlotLimit },
   );
   // An exact start queues only on request, below.
-  await queueMergeWaits(params.store, directCard ? [] : candidates, cards, nodeTicketSlots, now);
+  await queueMergeWaits(
+    params.store,
+    directCard ? [] : candidates,
+    cards,
+    nodeTicketSlots,
+    usageLimits,
+    now,
+  );
   let wait = selection.wait;
   if (selection.rejection) {
     startFailures.push(selection.rejection);
