@@ -516,6 +516,27 @@ describe("node ticket verification", () => {
     );
   });
 
+  it("removes the verify worktree when the retry cannot reset it", async () => {
+    const ticket = await verifiedTicket();
+    const { card, repos, handoffs, warn, verifier } = ticket;
+    const verifyPath = path.join(repos.target.worktreesRoot, `verify-${card.id.slice(0, 8)}-r0`);
+    await handoffs.resume(warn);
+    // A lock in the worktree's git dir makes the retry's `git reset --hard` fail.
+    const gitdir = git(verifyPath, "rev-parse", "--absolute-git-dir").trim();
+    writeFileSync(path.join(gitdir, "index.lock"), "");
+
+    verifier.running = false;
+    verifier.history = [{ role: "assistant", content: "Looks fine to me." }];
+    await handoffs.resume(warn);
+
+    expect(verifier.creates).toHaveLength(1);
+    await expect(ticket.verificationOf()).resolves.toMatchObject({
+      phase: "done",
+      verdict: "error",
+    });
+    expect(existsSync(verifyPath)).toBe(false);
+  });
+
   it("settles on the retry's report without marking the proof missing", async () => {
     const ticket = await verifiedTicket();
     const { handoffs, warn, onReview, verifier } = ticket;

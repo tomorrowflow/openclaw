@@ -645,6 +645,7 @@ async function startNodeVerification(
         verifyPath,
         round.handoff.headCommit,
       );
+      prepared = true;
       if (reportRetry) {
         // The checkout reuses the first run's worktree, so drop what that run left behind.
         for (const args of [
@@ -659,7 +660,6 @@ async function startNodeVerification(
           ]);
         }
       }
-      prepared = true;
       session = await createVerificationSession({
         runtime: params.runtime,
         card,
