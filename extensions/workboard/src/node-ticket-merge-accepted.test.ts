@@ -171,7 +171,7 @@ describe("merging accepted rounds on a mergeAccepted board", () => {
     expect(ticket.github.merges).toEqual([]);
     expect(
       (await ticket.comments()).filter((body) => body.includes("needs the operator's merge")),
-    ).toEqual([expect.stringContaining("the accepting agent posted the round's verdict itself")]);
+    ).toEqual([expect.stringContaining("the operator delegate posted the round's verdict itself")]);
   });
 
   it("merges no accept made before the board turned mergeAccepted on", async () => {

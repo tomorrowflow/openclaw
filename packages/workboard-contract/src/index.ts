@@ -423,7 +423,7 @@ export type WorkboardNodeHandoff =
         mergeCommit?: string;
         /** What the regression watch found within 7 days of `mergedAt` (D37). */
         regression?: WorkboardMergeRegression;
-        /** Workboard merged it itself: an agent's rung c accept, or any accept on a `mergeAccepted` board. */
+        /** Workboard merged it itself: an agent's rung c accept, or the operator's or its delegate's accept on a `mergeAccepted` board. */
         autoMerged?: true;
         /**
          * Why the auto-merge passes over this PR, since when; the notice is
@@ -450,7 +450,7 @@ export type WorkboardNodeHandoff =
  * is no longer the accepted commit, or its diff touches one of the board's
  * `heldPaths`, which only the operator merges. On a `mergeAccepted` board:
  * `checks_rerun`, the failed jobs were re-run once at this head;
- * `operator_merge`, the accept was not the operator's own and the round's
+ * `operator_merge`, the operator delegate accepted it and the round's
  * verdict or verification did not pass; `conflict`, the PR conflicts with its
  * base after its one conflict round.
  */
@@ -706,12 +706,13 @@ export type WorkboardOrchestrationSettings = {
    */
   heldPaths?: string[];
   /**
-   * FAC-79: Workboard merges the PR of every round accepted on this board
-   * since `mergeAcceptedSince`, the way it merges a rung c accept: it marks a
-   * draft ready, waits for the PR's checks, re-runs failed GitHub Actions runs
-   * once, and leaves a base conflict to the conflict rework round. An accept
-   * that is not the operator's own merges only when the round's verdict was
-   * accept and its verification passed. `heldPaths` still hold. Absent = only
+   * FAC-79: Workboard merges the PR of every round the operator or the
+   * board's `operatorDelegate` accepted since `mergeAcceptedSince`, the way it
+   * merges a rung c accept: it marks a draft ready, waits for the PR's checks,
+   * re-runs failed GitHub Actions runs once, and leaves a base conflict to the
+   * conflict rework round. The delegate's accept merges only when the round's
+   * verdict was accept and its verification passed. An agent's own accept
+   * merges only at rung c, as without it. `heldPaths` still hold. Absent = only
    * rung c accepts merge. Operator-set only.
    */
   mergeAccepted?: true;

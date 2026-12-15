@@ -43,11 +43,21 @@ type Adapter = NonNullable<Awaited<ReturnType<LoadAdapter>>>;
 type SendText = NonNullable<Adapter["sendText"]>;
 type SendPayload = NonNullable<Adapter["sendPayload"]>;
 
-/** A docs ticket at `rung` an agent accepted, with its ready PR open on GitHub. */
-async function acceptedTicket(rung: "b" | "c") {
+/**
+ * A docs ticket at `rung` the agent dev accepted after posting the round's
+ * verdict itself, with its ready PR open on GitHub, on a board with or
+ * without `mergeAccepted`.
+ */
+async function acceptedTicket(rung: "b" | "c", mergeAccepted = false) {
   let clock = Date.now();
   const ticket = await finishNodeTicket({ now: () => clock, docsRung: rung });
   await ticket.handoffs.resume(ticket.warn);
+  if (mergeAccepted) {
+    await ticket.store.upsertBoard(
+      { id: "default", orchestration: { mergeAccepted } },
+      { admin: true },
+    );
+  }
   await postVerdict(ticket.store, ticket.card.id);
   git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
   ticket.github.tokens.set("acme/app", "token-app");
@@ -172,6 +182,26 @@ describe("rung c auto-merge", () => {
     expect(atB.github.merges).toEqual([]);
     expect((await atB.handoff())?.pullRequest?.state).toBe("open");
   });
+
+  it("leaves an agent's rung b accept on a mergeAccepted board to the operator without a notice, and still merges rung c", async () => {
+    const atB = await acceptedTicket("b", true);
+    atB.github.queue.pullChecks.set(PR, "SUCCESS");
+    const before = await atB.lastComment();
+    await atB.syncPass();
+    await atB.syncPass();
+    expect(atB.warn).not.toHaveBeenCalled();
+    expect(atB.github.merges).toEqual([]);
+    expect((await atB.handoff())?.pullRequest).toMatchObject({ state: "open" });
+    expect((await atB.handoff())?.pullRequest?.autoMergeWait).toBeUndefined();
+    expect(await atB.lastComment()).toBe(before);
+
+    const atC = await acceptedTicket("c", true);
+    atC.github.queue.pullChecks.set(PR, "SUCCESS");
+    await atC.syncPass();
+    expect(atC.warn).not.toHaveBeenCalled();
+    expect(atC.github.merges).toHaveLength(1);
+    expect((await atC.handoff())?.pullRequest?.state).toBe("merged");
+  });
 });
 
 /** A fake GitHub with a host clone whose origin is acme/app, for queue runs without a store. */
@@ -275,7 +305,13 @@ function acmeQueue() {
           id: "default",
           orchestration: {
             ...(heldPaths ? { heldPaths } : {}),
-            ...(mergeAccepted ? { mergeAccepted, mergeAcceptedSince: 0 } : {}),
+            ...(mergeAccepted
+              ? {
+                  mergeAccepted,
+                  mergeAcceptedSince: 0,
+                  operatorDelegate: { agentId: "chef", automationJobId: "job-chef" },
+                }
+              : {}),
             ...(verifier ? { verifier } : {}),
           },
         },
@@ -502,6 +538,17 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
         expect.stringContaining("the round's verification did not pass (fail)"),
       ],
     ]);
+
+    // An agent's own accept below rung c, and an accept by a delegate the board no longer names, never merge here.
+    for (const options of [
+      { round: { rung: "b" as const } },
+      { round: { decidedBy: undefined }, delegate: "agent:former" as const },
+    ]) {
+      const queue = acmeQueue();
+      await queue.run([queue.candidate(5, options)], undefined, true, verifier);
+      expect(queue.github.merges).toEqual([]);
+      expect(waits(queue)).toEqual([]);
+    }
 
     // The operator's own accept merges whatever the automation said.
     const own = acmeQueue();

@@ -47,7 +47,7 @@ type AutoMergeCandidate = {
    * marked ready, failed runs are re-run once, and a conflict passes over.
    */
   mergeAccepted: boolean;
-  /** Why an accept that is not the operator's own waits for the operator's merge. */
+  /** Why the operator delegate's accept waits for the operator's merge. */
   operatorMerge?: string;
   checksRerunHead?: string;
   /** The PR state sync already reopened this publish for a conflict round. */
@@ -57,15 +57,15 @@ type AutoMergeCandidate = {
 
 type BoardMergePolicy = Pick<
   WorkboardOrchestrationSettings,
-  "heldPaths" | "mergeAccepted" | "mergeAcceptedSince" | "verifier"
+  "heldPaths" | "mergeAccepted" | "mergeAcceptedSince" | "operatorDelegate" | "verifier"
 >;
 
 /**
- * Why a published round whose accept was not the operator's own did not earn
- * a merge, the way an agent's accept at rung b or c must: an accept verdict
- * posted by someone other than the agent that made `decision`, and a
- * passed verification when the round recorded one or the board has a
- * verifier. A cross-verification the round recorded must have passed too.
+ * Why a published round the operator delegate accepted did not earn a merge,
+ * the way an agent's accept at rung b or c must: an accept verdict posted by
+ * someone other than the delegate, and a passed verification when the round
+ * recorded one or the board has a verifier. A cross-verification the round
+ * recorded must have passed too.
  */
 function unpassedRound(
   round: PublishedReviewRound | undefined,
@@ -81,8 +81,8 @@ function unpassedRound(
   const verdictBy = rows
     .slice(0, rows.indexOf(decision))
     .findLast((row) => row.kind === "verdict" && row.round === decision.round)?.actor;
-  if (verdictBy === (decision.delegate ?? decision.actor)) {
-    return "the accepting agent posted the round's verdict itself";
+  if (verdictBy === decision.delegate) {
+    return "the operator delegate posted the round's verdict itself";
   }
   if (round.verification ? round.verification.verdict !== "pass" : board.verifier) {
     return round.verification
@@ -98,11 +98,11 @@ function unpassedRound(
 /**
  * A done ticket whose published PR is open and whose last round an agent
  * accepted at rung c, or, on a `mergeAccepted` board, whose last decision
- * was an accept made since the board turned it on, with its PR open or a
- * draft. Such an accept that is not the operator's own carries
- * `operatorMerge` unless its round passed {@link unpassedRound}. Otherwise an
- * operator's decision, a rework verdict, a round at a or b, a draft, and an
- * archived card never merge here.
+ * was the operator's or the board's operator delegate's accept made since the
+ * board turned it on, with its PR open or a draft. The delegate's accept
+ * carries `operatorMerge` unless its round passed {@link unpassedRound}.
+ * Otherwise an agent's own accept below rung c, a rework verdict, a draft, and
+ * an archived card never merge here.
  */
 function autoMergeCandidate(
   card: WorkboardCard,
@@ -116,16 +116,19 @@ function autoMergeCandidate(
   const mergeAccepted = board?.mergeAccepted === true;
   const state = handoff?.phase === "published" ? handoff.pullRequest?.state : undefined;
   const rungC = latest?.decidedBy === "agent" && latest.verdict === "accept" && latest.rung === "c";
+  const delegateId = board?.operatorDelegate?.agentId;
+  const delegated = delegateId !== undefined && decision?.delegate === `agent:${delegateId}`;
   const boardAccepted =
     mergeAccepted &&
     decision?.kind === "operator_decision" &&
     decision.outcome === "accept" &&
     decision.published &&
     decision.decidedAt !== undefined &&
-    decision.decidedAt >= (board.mergeAcceptedSince ?? Number.POSITIVE_INFINITY);
-  const operatorOwn = decision?.actor === "operator" && decision.delegate === undefined;
+    decision.decidedAt >= (board.mergeAcceptedSince ?? Number.POSITIVE_INFINITY) &&
+    decision.actor === "operator" &&
+    (decision.delegate === undefined || delegated);
   const operatorMerge =
-    boardAccepted && !rungC && !operatorOwn
+    boardAccepted && !rungC && delegated
       ? unpassedRound(latest, board, card.reviewDecisions ?? [], decision)
       : undefined;
   const accepted = rungC || boardAccepted;
@@ -386,7 +389,7 @@ const WAIT_NOTICES: Record<
   head_moved:
     "the PR's head is no longer the accepted commit, so Workboard will not merge it. It stays open for the operator.",
   operator_merge:
-    "this round needs the operator's merge. The accept was not the operator's own, and the round did not pass review and verification. Merge the PR on GitHub once it is ready.",
+    "this round needs the operator's merge. The operator delegate accepted it, and the round did not pass review and verification. Merge the PR on GitHub once it is ready.",
   conflict:
     "the PR conflicts with its base branch, and its one conflict round already ran, so move the card to todo to run another merge round. It merges once that round is accepted.",
 };
@@ -403,11 +406,12 @@ function waitNotice(wait: WorkboardAutoMergeWaitCause): string {
 }
 
 /**
- * Merges agent-accepted rung c PRs, and every accepted PR on a
- * `mergeAccepted` board (FAC-79), one at a time, oldest publish first, per
- * repository (rung c, D37). A pass merges at most one PR per repository and
- * only while the base branch's head checks are green: right after a merge
- * its merge commit's checks are pending, so the next PR waits for them, and
+ * Merges agent-accepted rung c PRs, and the PRs the operator or the board's
+ * operator delegate accepted on a `mergeAccepted` board (FAC-79), one at a
+ * time, oldest publish first, per repository (rung c, D37). A pass merges at
+ * most one PR per repository and only while the base branch's head checks are
+ * green: right after a merge its merge commit's checks are pending, so the
+ * next PR waits for them, and
  * a red base branch halts the queue until it is green again. A candidate
  * merges when GitHub reports it open and mergeable, its head is still the
  * accepted commit, its own checks passed, and, on a board with `heldPaths`,
@@ -417,7 +421,7 @@ function waitNotice(wait: WorkboardAutoMergeWaitCause): string {
  * Failed or missing checks, a moved head, and a held path pass the PR over
  * with a notice, once per cause; a file list GitHub did not give whole holds
  * the PR with a warning until a later pass reads it. On a `mergeAccepted`
- * board an accept that is not the operator's own and did not pass review and
+ * board the delegate's accept of a round that did not pass review and
  * verification is passed over with a notice; a draft is marked ready and
  * merges on a later pass; failed workflow runs are re-run once per head, once
  * every run at the head completed; and a conflict passes over to the PR state
