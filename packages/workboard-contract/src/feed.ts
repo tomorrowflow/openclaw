@@ -6,6 +6,8 @@
  * comments, and blocked or needs:user cards mention that user. With
  * `agentId`, that agent answers each operator reply in the thread: Workboard
  * runs it in one session per card, and its answer is its comment on the card.
+ * With `controlUiUrl` (the Control UI's address as the operator opens it), a
+ * card's first post links to the card there.
  * A projection only: a post that fails is counted in `workboard.health`,
  * never replayed.
  */
@@ -15,6 +17,7 @@ export type WorkboardBoardFeed = {
   accountId?: string;
   operatorId?: string;
   agentId?: string;
+  controlUiUrl?: string;
 };
 
 /**

@@ -136,6 +136,10 @@ export type FeedPost = {
 export type FeedRenderContext = {
   cardId: string;
   ref: string;
+  /** The card's title without its `[KEY]` tag. */
+  title?: string;
+  /** Where the operator opens the card in the Control UI. */
+  cardUrl?: string;
   agentId?: string;
   orchestration?: Pick<WorkboardOrchestrationSettings, "verifier" | "crossVerifier">;
 };
@@ -365,8 +369,12 @@ function post(persona: FeedPersona, text: string, mentionOperator = false): Feed
 }
 
 const TEMPLATES: Templates = {
-  opened: (e, ctx) =>
-    post(WORKBOARD, `${ctx.ref}: ${e.status}${ctx.agentId ? `, with @${ctx.agentId}` : ""}.`),
+  opened: (e, ctx) => {
+    const ref = ctx.cardUrl ? `[${ctx.ref}](<${ctx.cardUrl}>)` : ctx.ref;
+    const title = ctx.title ? ` ${quiet(oneLine(ctx.title, 200))}` : "";
+    const agentNote = ctx.agentId ? `, with @${ctx.agentId}` : "";
+    return post(WORKBOARD, `${ref}${title}: ${e.status}${agentNote}.`);
+  },
   started: (e, ctx) =>
     post(agent(ctx.agentId), `Started ${ctx.ref}${e.nodeId ? ` on ${quiet(e.nodeId)}` : ""}.`),
   handoff: (_e, ctx) => {
@@ -463,6 +471,16 @@ const TITLE_KEY = /^\[([^\]\s]{1,32})\]/u;
 export function feedCardRef(card: Pick<WorkboardCard, "id" | "title">): string {
   const key = TITLE_KEY.exec(card.title)?.[1];
   return key ? quiet(key) : card.id.slice(0, 8);
+}
+
+/** The card's title as the feed shows it beside its ref. */
+export function feedCardTitle(card: Pick<WorkboardCard, "title">): string {
+  return card.title.replace(TITLE_KEY, "").trim();
+}
+
+/** The card opened on its board in the Control UI at `controlUiUrl`. */
+export function feedCardUrl(controlUiUrl: string, boardId: string, cardId: string): string {
+  return `${controlUiUrl}/workboard/${encodeURIComponent(boardId)}?p.cardId=${encodeURIComponent(cardId)}`;
 }
 
 /** Discord caps thread names at 100 characters. */
