@@ -1601,7 +1601,13 @@ model on its own, so a verdict always comes from a model the board names
    review."). The check covers everything on the ticket's branch since it left
    the default branch, so a flow report from an earlier round still counts
    after a rework round that left it alone; a pull request that cannot be
-   checked is refused the same way. A rework verdict and
+   checked is refused the same way. An accept of a rework round that added no
+   commit to a PR head that conflicted with its base when the round started
+   (`rework.baseConflict`) is refused too ("This round added no commit to its
+   PR head, which conflicts with its base branch. …"); its import already
+   left a comment saying so for the operator. A round that merged an older
+   base and conflicts again is not caught before its publish: the
+   [PR state sync](#pr-state-sync) reopens it. A rework verdict and
    an operator's move are never gated by these checks; the operator's move waits for the
    cross-verification as it waits for the verification. Otherwise the move fails and
    names the next step: at rung a, post the verdict and let the operator
@@ -1827,13 +1833,18 @@ operator. GitHub computes mergeability lazily, so an `UNKNOWN` PR waits for a
 later read. A card an operator moves to `todo` without a review comment while
 its PR conflicts gets the same comment and round when the move is handled,
 without waiting for the sync. Before such a round starts, including one that
-waited in the [start queue](#queued-starts), Workboard reads the PR again. If it no longer conflicts and its head is still the published
-commit, no round runs: a card reopened from `done` goes back to `done` with a
-comment, and its PR loses the not-accepted marker; a card reopened from
-`backlog` or `review`, whose round was never accepted, goes to `backlog` with
-the no-comment notice. Either way the next conflict reopens it again. If
-someone pushed a new head that merges cleanly, a comment, posted once, tells
-the round not to merge and to re-run the proof on that head. That round does not count as a rework round in the
+waited in the [start queue](#queued-starts), Workboard reads the PR again. If
+it no longer conflicts, its head is still the published commit, and no
+operator or agent commented since the conflict comment, no round runs: a card
+reopened from `done` goes back to `done` with a comment, and its PR loses the
+not-accepted marker; a card reopened from `backlog` or `review`, whose round
+was never accepted, goes to `backlog` with the no-comment notice. Either way
+the next conflict reopens it again. Every comment through the Gateway,
+including a reassign or reclaim reason, is the operator's, and one through an
+agent tool is that agent's (`agent:unknown` without an agent id); only
+Workboard's own notices have no author. If someone pushed a new head that
+merges cleanly, a comment, posted once, tells the round not to merge and to
+re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new
 evidence: its start records it in `rework.unchangedRounds`.
 

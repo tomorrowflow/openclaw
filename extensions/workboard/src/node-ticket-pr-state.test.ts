@@ -1,6 +1,7 @@
 // Workboard tests cover syncing a published node ticket PR's GitHub state onto its card.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
@@ -14,8 +15,10 @@ import {
   git,
   postVerdict,
   removeTempRoots,
+  reviewedDoneReport,
 } from "./node-ticket.test-support.js";
 import { publishedReviewRounds } from "./review-decisions.js";
+import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
 
 afterEach(() => {
@@ -271,6 +274,44 @@ describe("node ticket PR state sync", () => {
         ?.message,
     );
     expect(message).toContain(`${PR} no longer merges into its base branch origin/HEAD`);
+  });
+
+  it("flags a round that left its conflicting head unchanged and refuses an agent's accept of it", async () => {
+    const ticket = await publishedTicket({ docsRung: "b", dateNow: true });
+    writeFileSync(path.join(ticket.repos.origin, "parser.py"), "sibling\n");
+    git(ticket.repos.origin, "add", "-A");
+    git(ticket.repos.origin, "commit", "-q", "-m", "sibling");
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    const reopened = await ticket.store.get(ticket.card.id);
+    const head = reopened?.metadata?.automation?.target?.worktree?.rework?.startCommit ?? "";
+    expect(reopened?.metadata?.automation?.target?.worktree?.rework?.baseConflict).toBe(true);
+    // The round reports done without a commit, as GLB-1.32's "No new commits" round did.
+    await syncWorkboardAgentEnded({
+      store: ticket.store,
+      event: { runId: reopened?.runId, success: true, messages: reviewedDoneReport },
+      context: { runId: reopened?.runId, sessionKey: reopened?.sessionKey },
+      readSessions: endedSession(),
+    });
+    await ticket.handoffs.resume(ticket.warn);
+
+    const imported = await ticket.store.get(ticket.card.id);
+    expect(imported?.status).toBe("review");
+    expect(imported?.metadata?.comments?.at(-1)?.body).toContain(
+      `no commit to ${head.slice(0, 12)}, the PR head it started from, which conflicts with its base branch`,
+    );
+    await postVerdict(ticket.store, ticket.card.id);
+    const move = expectDefined(
+      createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
+        (tool) => tool.name === "workboard_move",
+      ),
+      "workboard_move",
+    );
+    await expect(move.execute("accept", { id: ticket.card.id, status: "done" })).rejects.toThrow(
+      "conflicts with its base branch",
+    );
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
   });
 
   it("keeps a conflict round that re-ran the proof out of the rework count", async () => {

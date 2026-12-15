@@ -23,6 +23,7 @@ import {
   verificationNotRun,
   reviewVerdictOf,
   type VerificationSlot,
+  unchangedConflictingHead,
 } from "./review-readiness.js";
 import {
   MAX_CARD_COMMENTS,
@@ -254,6 +255,11 @@ export async function withImportedNodeTicketMove(params: {
   // `sampled` marks an agent's accept; its rework verdict moves on to publish the draft PR.
   // A delegated accept is not the operator's own either.
   if ((actor && handoff.sampled !== undefined) || (delegatedTo && !rework)) {
+    if (unchangedConflictingHead(worktree, handoff.headCommit)) {
+      throw new Error(
+        "This round added no commit to its PR head, which conflicts with its base branch. Post `Verdict: rework: merge the base branch` and rework it, or leave the card in review for the operator.",
+      );
+    }
     const flowReports = await pullRequestFlowReports(
       target.hostRepoPath,
       nodeTicketBaseRef(target),

@@ -42,6 +42,7 @@ import {
   runNodeCommand,
   type WorkboardNodeTicketRuntime,
 } from "./node-ticket.js";
+import { unchangedConflictingHead } from "./review-readiness.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import {
   MAX_BLOCK_REASON_CHARS,
@@ -455,6 +456,15 @@ async function runNodeTicketHandoff(params: {
         },
         scope,
       );
+      if (unchangedConflictingHead(worktree, headCommit)) {
+        await store.addComment(
+          card.id,
+          {
+            body: `This round added no commit to ${headCommit.slice(0, 12)}, the PR head it started from, which conflicts with its base branch, so the PR still conflicts. An agent cannot accept it; rework it to merge the base branch, or accept it and resolve the conflict on GitHub.`,
+          },
+          scope,
+        );
+      }
     }
   }
   try {
@@ -751,18 +761,18 @@ export function createNodeTicketHandoffs(params: {
         // waiting card reads GitHub once per start, not on every pass.
         // Accepted: a slot an earlier card took in this pass, or a usage
         // limit another card hit on the node, costs one more read.
-        const reopen =
+        const recheck =
           nodeTicketReopen(card, now()) !== undefined &&
           (card.startRequest?.usageLimitResetsAt ?? 0) <= now();
         const waiting =
-          reopen && slot ? workboardSlotPlacement(cards, slot, now()).full : undefined;
+          recheck && slot ? workboardSlotPlacement(cards, slot, now()).full : undefined;
         if (waiting) {
           fullSlots.add(waiting === "slot_busy" ? POOL_SLOT : key);
           continue;
         }
         inFlight.add(card.id);
         try {
-          const full = reopen
+          const full = recheck
             ? await reopenNodeTicket({
                 store: params.store,
                 github: params.github,
