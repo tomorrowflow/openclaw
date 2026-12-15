@@ -51,7 +51,7 @@ export function runFailurePatch(
           { ...card, status: "todo", metadata: { ...card.metadata, claim: undefined } },
           { requestedAt: now, source: "usage_limit_retry", usageLimitResetsAt: failure.resetsAt },
           () =>
-            `The model login on node ${nodeId} hit its usage limit (${failure.message}). This ticket is queued again. It starts on the agent's next model account when one is free; otherwise it starts after the reset at ${formatUsageLimitReset(failure.resetsAt)}, and no other node ticket of its agent on that model starts until then.`,
+            `The agent's model account hit its usage limit on node ${nodeId} (${failure.message}). This ticket is queued again. It starts on the agent's next model account when one is free; otherwise it starts after the reset at ${formatUsageLimitReset(failure.resetsAt)}, and no other node ticket of its agent on that model starts until then.`,
           now,
         )
       : undefined;

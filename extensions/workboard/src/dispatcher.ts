@@ -28,15 +28,16 @@ import {
 import { buildNodeTicketMessage } from "./node-ticket-brief.js";
 import { writeNodeProjectEnv } from "./node-ticket-project-env.js";
 import {
+  nodeTicketAwaitsPublish,
   nodeTicketDependencyWait,
   type NodeTicketStartWait,
   nodeTicketStartWaitRefusal,
   queueMergeWaits,
   queueNodeTicketStart,
+  workboardScheduledPassSkips,
 } from "./node-ticket-start-queue.js";
 import {
   createNodeTicketWorktree,
-  nodeTicketReopen,
   nodeTicketTarget,
   startNodeTicketSession,
   type WorkboardNodeTicketRuntime,
@@ -196,24 +197,16 @@ function selectStartableCards(
     const parentsWait =
       nodeTicketSlot &&
       nodeTicketDependencyWait(card, cards, now, claimRefusal, nodeTicketOccupants);
-    // A round the operator moved from review to rework publishes its draft PR
-    // first; the handoff's reopen then starts it, so a start now would only block it.
-    const awaitingPublish =
-      (card.status === "todo" || card.status === "ready") &&
-      nodeTicketTarget(card)?.worktree?.handoff?.phase === "imported";
     // A card the claim would refuse gets that reason on a full slot as on a
     // free one; only a refusal for its parents or the slot alone may queue it.
     const cardRefusal = card.metadata?.archivedAt
       ? "Card is archived; restore it before starting."
       : cardHasActiveClaim(card, now)
         ? `Card is already claimed by ${card.metadata?.claim?.ownerId ?? "another worker"}.`
-        : awaitingPublish
-          ? mode === "exact"
+        : mode === "scheduled" && workboardScheduledPassSkips(card, now)
+          ? ""
+          : nodeTicketAwaitsPublish(card)
             ? "This round's draft PR is published first; the rework round starts by itself right after, so there is nothing to start now."
-            : ""
-          : mode === "scheduled" &&
-              (card.status !== "ready" || nodeTicketReopen(card, now)?.reviewed === false)
-            ? ""
             : mode === "exact" &&
                 card.status !== "backlog" &&
                 card.status !== "todo" &&

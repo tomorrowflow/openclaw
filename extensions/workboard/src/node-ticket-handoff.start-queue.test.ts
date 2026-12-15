@@ -219,7 +219,7 @@ describe("node ticket start queue", () => {
       expect(requeued?.status).toBe("todo");
       expect(requeued?.startRequest?.usageLimitResetsAt).toBe(resetsAt);
       expect(requeued?.metadata?.comments?.at(-1)?.body).toBe(
-        `The model login on node mac-factory hit its usage limit (${limit}). This ticket is queued again. It starts on the agent's next model account when one is free; otherwise it starts after the reset at 2026-11-25 22:10 UTC, and no other node ticket of its agent on that model starts until then.`,
+        `The agent's model account hit its usage limit on node mac-factory (${limit}). This ticket is queued again. It starts on the agent's next model account when one is free; otherwise it starts after the reset at 2026-11-25 22:10 UTC, and no other node ticket of its agent on that model starts until then.`,
       );
       const next = await create("Fix the badge", "class:ios-ui");
       const requested = await start(next.id, "request");

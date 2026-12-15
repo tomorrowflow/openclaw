@@ -243,6 +243,27 @@ export async function queueNodeTicketStart(
 }
 
 /**
+ * Whether a scheduled pass leaves the card alone: it starts only ready cards,
+ * not a round moved from review that publishes its draft PR first (the
+ * handoff's reopen then starts it), nor a reopen without a review comment,
+ * which the handoff sends back to backlog.
+ */
+export function workboardScheduledPassSkips(card: WorkboardCard, now: number): boolean {
+  return (
+    card.status !== "ready" ||
+    nodeTicketAwaitsPublish(card) ||
+    nodeTicketReopen(card, now)?.reviewed === false
+  );
+}
+
+export function nodeTicketAwaitsPublish(card: WorkboardCard): boolean {
+  return (
+    (card.status === "todo" || card.status === "ready") &&
+    nodeTicketTarget(card)?.worktree?.handoff?.phase === "imported"
+  );
+}
+
+/**
  * Queues the ready node tickets a scheduled pass skips until their parents'
  * PRs or the open tickets touching their paths merge, or their agent's
  * Claude accounts are free, so they show why they wait instead of sitting in
@@ -259,7 +280,7 @@ export async function queueMergeWaits(
   for (const card of candidates) {
     const usageLimit = usageLimits.get(card.id);
     const wait =
-      card.status === "ready" && !card.startRequest && nodeTicketSlots.has(card.id)
+      !workboardScheduledPassSkips(card, now) && !card.startRequest && nodeTicketSlots.has(card.id)
         ? (nodeTicketDependencyWait(card, cards, now, undefined) ??
           (usageLimit ? { kind: "usage_limit" as const, ...usageLimit } : undefined))
         : undefined;
