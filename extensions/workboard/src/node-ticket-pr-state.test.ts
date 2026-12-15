@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
+import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import { PULL_REQUEST_SYNC_INTERVAL_MS } from "./node-ticket-pr-state.js";
 import {
   doneReport,
@@ -19,14 +20,49 @@ import { projectWorkboardTrust } from "./trust-kpis.js";
 
 afterEach(() => {
   removeTempRoots();
+  vi.restoreAllMocks();
 });
 
 const PR = "https://github.com/acme/app/pull/7";
 
-/** Publishes a node ticket's draft PR through the handoff pass on a clock the test moves. */
-async function publishedTicket() {
+/**
+ * A clock the test moves. With `dateNow`, Date.now reads it too, one
+ * millisecond per read, so card comments and the handoff pass share one clock.
+ */
+function testClock(dateNow: boolean) {
   let clock = Date.now();
-  const ticket = await finishNodeTicket({ now: () => clock });
+  if (dateNow) {
+    vi.spyOn(Date, "now").mockImplementation(() => ++clock);
+  }
+  return {
+    now: dateNow ? () => Date.now() : () => clock,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+}
+
+/** One handoff pass whose round start fails before it claims the card. */
+async function failedStartPass(
+  ticket: Awaited<ReturnType<typeof finishNodeTicket>>,
+  now: () => number,
+) {
+  await createNodeTicketHandoffs({
+    store: ticket.store,
+    runtime: ticket.gateway,
+    config: () => ({}),
+    github: ticket.github.access,
+    start: async () => ({ startFailures: [{ error: "node offline" }] }),
+    now,
+  }).resume(ticket.warn);
+}
+
+/** Publishes a node ticket's draft PR through the handoff pass on a clock the test moves. */
+async function publishedTicket(
+  params: Parameters<typeof finishNodeTicket>[0] & { dateNow?: boolean } = {},
+) {
+  const clock = testClock(params.dateNow ?? false);
+  const ticket = await finishNodeTicket({ ...params, now: clock.now });
   await ticket.handoffs.resume(ticket.warn);
   await postVerdict(ticket.store, ticket.card.id);
   git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
@@ -41,9 +77,10 @@ async function publishedTicket() {
     );
   /** One handoff pass after the sync interval elapsed. */
   const syncPass = async () => {
-    clock += PULL_REQUEST_SYNC_INTERVAL_MS;
+    clock.advance(PULL_REQUEST_SYNC_INTERVAL_MS);
     await ticket.handoffs.resume(ticket.warn);
   };
+
   /** The message the newest session started with. */
   const brief = () =>
     String(
@@ -55,11 +92,9 @@ async function publishedTicket() {
     pullRequest,
     listCalls,
     syncPass,
+    failedStartPass: async () => await failedStartPass(ticket, clock.now),
     brief,
-    now: () => clock,
-    advance: (ms: number) => {
-      clock += ms;
-    },
+    ...clock,
   };
 }
 
@@ -86,6 +121,32 @@ async function conflictClearedBeforeStart(params: { pushed: boolean }) {
   const sessions = ticket.gateway.respond.mock.calls.length;
   await ticket.handoffs.resume(ticket.warn);
   return { ticket, accepted, head, sessions, stored: await ticket.store.get(ticket.card.id) };
+}
+
+/**
+ * An accepted publish reopened for its base conflict, by the PR state sync or
+ * by an operator's move to todo without a comment, whose round start failed
+ * after it marked the PR. The conflict clears at the accepted head before the
+ * operator unblocks it.
+ */
+async function clearedAcceptedConflictRound(params: { operator: boolean }) {
+  const ticket = await publishedTicket({ dateNow: true });
+  ticket.github.openPulls.push(PR);
+  ticket.github.conflictingPulls.add(PR);
+  if (params.operator) {
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+  } else {
+    await ticket.syncPass();
+  }
+  await ticket.failedStartPass();
+  expect((await ticket.store.get(ticket.card.id))?.status).toBe("blocked");
+  expect(ticket.github.pullTexts.get(PR)?.title).toMatch(/^\[not accepted, rework round 1\] /);
+  const handoff = await ticket.pullRequest();
+  ticket.github.conflictingPulls.delete(PR);
+  ticket.github.queue.pullHeads.set(PR, handoff?.phase === "published" ? handoff.headCommit : "");
+  await ticket.store.unblock(ticket.card.id);
+  await ticket.handoffs.resume(ticket.warn);
+  return ticket;
 }
 
 describe("node ticket PR state sync", () => {
@@ -269,6 +330,77 @@ describe("node ticket PR state sync", () => {
     );
   });
 
+  it.each([
+    { reopenedBy: "the PR state sync", operator: false },
+    { reopenedBy: "an operator", operator: true },
+  ])(
+    "returns an accepted publish to done and unmarks its PR when the conflict $reopenedBy reopened it for clears",
+    async ({ operator }) => {
+      const ticket = await clearedAcceptedConflictRound({ operator });
+
+      const stored = await ticket.store.get(ticket.card.id);
+      expect(stored?.status).toBe("done");
+      expect(stored?.metadata?.comments?.at(-1)?.body).toContain(
+        "merges into its base branch again at the accepted head",
+      );
+      expect(ticket.github.pullTexts.get(PR)?.title).not.toContain("not accepted");
+      expect(ticket.github.pullTexts.get(PR)?.body).not.toContain("Not accepted");
+    },
+  );
+
+  it("reopens a publish returned to done for its next conflict", async () => {
+    const ticket = await clearedAcceptedConflictRound({ operator: false });
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+
+    const reopened = await ticket.store.get(ticket.card.id);
+    expect(reopened?.status).toBe("todo");
+    expect(reopened?.metadata?.comments?.at(-1)?.body).toContain(
+      `The draft PR ${PR} no longer merges into its base branch.`,
+    );
+  });
+
+  it("sends an operator's no-comment reopen of a publish returned to done to backlog", async () => {
+    const ticket = await clearedAcceptedConflictRound({ operator: false });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+
+    const stored = await ticket.store.get(ticket.card.id);
+    expect(stored?.status).toBe("backlog");
+    expect(stored?.metadata?.comments?.at(-1)?.body).toContain("Reopened without a review comment");
+  });
+
+  it("sends a never-accepted publish whose conflict round cleared to backlog, not done", async () => {
+    const clock = testClock(true);
+    const ticket = await finishNodeTicket({ now: clock.now });
+    await ticket.handoffs.resume(ticket.warn);
+    await postVerdict(ticket.store, ticket.card.id, "Verdict: rework: the flag name is wrong");
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    ticket.github.tokens.set("acme/app", "token-app");
+    ticket.github.openPulls.push(PR);
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    // The first pass publishes the rework decision, the next one reopens it.
+    await ticket.handoffs.resume(ticket.warn);
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("backlog");
+
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await failedStartPass(ticket, clock.now);
+    const blocked = await ticket.store.get(ticket.card.id);
+    expect(blocked?.status).toBe("blocked");
+    const handoff = blocked?.metadata?.automation?.target?.worktree?.handoff;
+    ticket.github.conflictingPulls.delete(PR);
+    ticket.github.queue.pullHeads.set(PR, handoff?.phase === "published" ? handoff.headCommit : "");
+    await ticket.store.unblock(ticket.card.id);
+    await ticket.handoffs.resume(ticket.warn);
+
+    const stored = await ticket.store.get(ticket.card.id);
+    expect(stored?.status).toBe("backlog");
+    expect(stored?.metadata?.comments?.at(-1)?.body).toContain("Reopened without a review comment");
+    expect(ticket.github.pullTexts.get(PR)?.title).toMatch(/^\[not accepted, rework round 1\] /);
+  });
+
   it("asks a rework round for a commit naming the ticket ID when no commit on the branch does", async () => {
     const ticket = await publishedTicket();
     ticket.github.openPulls.push(PR);
@@ -282,6 +414,21 @@ describe("node ticket PR state sync", () => {
     expect(ticket.brief()).toContain(
       `No commit on factory/${ticket.card.id} names the ticket ID APP-1.02. Add a new commit whose message names it`,
     );
+  });
+
+  it("takes a commit naming the ticket ID in lowercase as naming it", async () => {
+    const ticket = await publishedTicket({
+      beforeCommit: (worktree) =>
+        git(worktree, "commit", "-q", "--allow-empty", "-m", "app-1.02: name the ticket"),
+    });
+    ticket.github.openPulls.push(PR);
+    await ticket.store.update(ticket.card.id, { title: "[APP-1.02] Fix the parser" });
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("running");
+    expect(ticket.brief()).not.toContain("No commit on");
   });
 
   it("pages back through the repository's PRs to find an old one", async () => {
