@@ -100,7 +100,8 @@ export function nodeTicketReviewedAt(card: WorkboardCard, importedAt: number): n
  * publish or the questions and Workboard's own notices since. The slot wait notice is
  * written after a review comment and is not feedback either, nor is a late
  * shadow verdict, a block reason (written with its failed notification), or
- * the notice of a delegated decision.
+ * the comment a decision names: a delegated decision's notice, or the note
+ * on an agent's accept that the base merge check was degraded.
  */
 export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[] {
   const handoff = nodeTicketTarget(card)?.worktree?.handoff;
@@ -121,7 +122,7 @@ export function nodeTicketReviewComments(card: WorkboardCard): WorkboardComment[
         ];
   const notices = new Set(
     (card.reviewDecisions ?? []).flatMap((row) =>
-      row.kind === "operator_decision" && row.delegate && row.commentId ? [row.commentId] : [],
+      row.kind === "operator_decision" && row.commentId ? [row.commentId] : [],
     ),
   );
   return (card.metadata?.comments ?? []).filter(
@@ -221,10 +222,11 @@ export async function hostGit(
   repoPath: string,
   args: string[],
   env?: NodeJS.ProcessEnv,
+  timeoutMs = HOST_GIT_TIMEOUT_MS,
 ): Promise<PluginCommandRunResult> {
   return await runPluginCommandWithTimeout({
     argv: ["git", "-C", repoPath, ...args],
-    timeoutMs: HOST_GIT_TIMEOUT_MS,
+    timeoutMs,
     ...(env ? { env } : {}),
   });
 }

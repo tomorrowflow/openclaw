@@ -1,6 +1,7 @@
 // Workboard tests cover syncing a published node ticket PR's GitHub state onto its card.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
@@ -796,5 +797,131 @@ describe("node ticket PR state sync", () => {
     const started = await ticket.store.get(child.id);
     expect(started?.status).toBe("running");
     expect(started?.startRequest).toBeUndefined();
+  });
+});
+
+describe("node ticket base merge check at the accept", () => {
+  function commitOnOrigin(origin: string, file: string, body: string) {
+    writeFileSync(path.join(origin, file), body);
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", `main changes ${file}`);
+  }
+
+  /**
+   * A docs-rung-b round that pulled an older main and was imported in review;
+   * main then moves on with `mainChange` before the verdict agent's accept.
+   */
+  async function mainMovesAfterImport(mainChange: string) {
+    const ticket = await finishNodeTicket({
+      docsRung: "b",
+      beforeCommit: (worktree, repos) => {
+        commitOnOrigin(repos.origin, "notes.md", "older main\n");
+        git(worktree, "pull", "-q", "--no-rebase", "origin", "main");
+      },
+    });
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+    commitOnOrigin(ticket.repos.origin, mainChange, "sibling\n");
+    await postVerdict(ticket.store, ticket.card.id);
+    const move = expectDefined(
+      createWorkboardTools({ store: ticket.store, context: { agentId: "dev" } }).find(
+        (tool) => tool.name === "workboard_move",
+      ),
+      "workboard_move",
+    );
+    return {
+      ...ticket,
+      agentAccept: () => move.execute("accept", { id: ticket.card.id, status: "done" }),
+      status: async () => (await ticket.store.get(ticket.card.id))?.status,
+      lastComment: async () =>
+        (await ticket.store.get(ticket.card.id))?.metadata?.comments?.at(-1)?.body,
+    };
+  }
+
+  it("refuses an agent's accept of a head that conflicts with the base main moved to after the import", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    const refusal = ticket.agentAccept();
+    await expect(refusal).rejects.toThrow("conflicts with origin/main in parser.py");
+    await expect(refusal).rejects.not.toThrow("notes.md");
+    expect(await ticket.status()).toBe("review");
+
+    await ticket.store.move(ticket.card.id, "done", undefined);
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("lets an agent accept a head that merges cleanly into the moved base", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    await ticket.agentAccept();
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("checks the last fetched base when the fetch fails, and says so", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    git(ticket.repos.hostRepo, "fetch", "-q", "origin");
+    git(
+      ticket.repos.hostRepo,
+      "remote",
+      "set-url",
+      "origin",
+      path.join(ticket.repos.origin, "gone"),
+    );
+    const refusal = ticket.agentAccept();
+    await expect(refusal).rejects.toThrow("conflicts with origin/main in parser.py");
+    await expect(refusal).rejects.toThrow("could not fetch origin/main");
+    expect(await ticket.status()).toBe("review");
+  });
+
+  it("accepts against a stale base with a comment saying the fetch failed", async () => {
+    const ticket = await mainMovesAfterImport("parser.py");
+    git(
+      ticket.repos.hostRepo,
+      "remote",
+      "set-url",
+      "origin",
+      path.join(ticket.repos.origin, "gone"),
+    );
+    await ticket.agentAccept();
+    expect(await ticket.status()).toBe("done");
+    expect(await ticket.lastComment()).toContain("could not fetch origin/main");
+  });
+
+  it("keeps other cards' writes moving while the accept fetches the base", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    const other = await ticket.store.create({ title: "Elsewhere", boardId: "other" });
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    git(
+      ticket.repos.hostRepo,
+      "config",
+      "core.sshCommand",
+      `sh -c 'sleep 2; exec git-upload-pack "${ticket.repos.origin}"'`,
+    );
+    const accept = ticket.agentAccept();
+    await delay(500);
+    const startedAt = performance.now();
+    await ticket.store.addComment(other.id, { body: "unrelated" });
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+    await accept;
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("does not take the note of a degraded check for review feedback on a reopen", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    const sshCommand = git(ticket.repos.hostRepo, "config", "core.sshCommand").trim();
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", "false");
+    await ticket.agentAccept();
+    expect(await ticket.lastComment()).toContain("could not fetch origin/main");
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", sshCommand);
+    ticket.github.tokens.set("acme/app", "token-app");
+    await ticket.handoffs.resume(ticket.warn);
+    expect(
+      (await ticket.store.get(ticket.card.id))?.metadata?.automation?.target?.worktree?.handoff
+        ?.phase,
+    ).toBe("published");
+
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    expect(await ticket.status()).toBe("backlog");
+    expect(await ticket.lastComment()).toContain("Reopened without a review comment");
   });
 });

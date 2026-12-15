@@ -37,7 +37,9 @@ type ReviewDecisionBase = {
  *   (`accept`) or back to todo (`rework`). The operator makes it, or the agent
  *   named in `actor` at rung b or c, whose `rework` is its own rework verdict.
  *   The board's operator delegate decides for the operator, named in `delegate`;
- *   `commentId` is then the Workboard notice that says so.
+ *   `commentId` is then the Workboard notice that says so. On an agent's accept,
+ *   `commentId` is the note that its base merge check ran on a stale base or
+ *   could not run.
  *   `published` turns true once the round's draft PR was pushed, at
  *   `publishedAt`; a decision whose publish failed stays unpublished.
  *   `sampled` is set on an agent's accept, and `readAt` is when the operator

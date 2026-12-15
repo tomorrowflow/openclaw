@@ -1578,9 +1578,10 @@ model on its own, so a verdict always comes from a model the board names
    the reason, including GitHub's validation errors; move it to `done` again
    to retry, or to `todo` to rework the round instead. Archive a card instead of
    moving it to `done` to close it without a PR.
-   **Agent acceptance at rung b:** an agent's Workboard tools (every one that
-   can set `done`, such as `workboard_move`, `workboard_release` with a
-   status, and `workboard_complete`) can move an imported ticket to `done` only when the
+   **Agent acceptance at rung b:** an agent moves an imported ticket to `done`
+   with `workboard_move`; an accept through `workboard_release` with a status
+   or `workboard_complete` is refused, because only `workboard_move` runs the
+   base branch check first. The move succeeds only when the
    card's class is at rung b on the board at that moment, the round itself
    ran at rung b, and an agent posted `Verdict: accept` or
    `Verdict: rework: <finding>` since the import. On a board with a
@@ -1605,8 +1606,25 @@ model on its own, so a verdict always comes from a model the board names
    commit to a PR head that conflicted with its base when the round started
    (`rework.baseConflict`) is refused too ("This round added no commit to its
    PR head, which conflicts with its base branch. …"); its import already
-   left a comment saying so for the operator. A round that merged an older
-   base and conflicts again is not caught before its publish: the
+   left a comment saying so for the operator. Any other accept checks the
+   head against its base branch's current tip, on the Gateway host at the
+   accept: it fetches the base branch into the private ref
+   `refs/workboard/base/<branch>` (no `FETCH_HEAD`, no remote-tracking update,
+   so it cannot collide with the bundle import's `git fetch origin`) and runs
+   `git merge-tree --write-tree` (git 2.38 or newer). The check runs before
+   the move's write joins the store's write queue, so a slow fetch holds up
+   only the agent that moves, not other cards' writes. A conflict refuses the
+   accept and names up to 10 files ("This round's head conflicts with
+   origin/main in parser.py. …"). Each git call of the check is bounded to
+   30 seconds. When the fetch fails, the check runs against the last fetched
+   `origin/<branch>` and says so, in the refusal or in a card comment on the
+   accept. A base ref that names no `origin/` branch, such as a pinned commit
+   or a local branch, is used as is, unfetched. When merge-tree cannot run,
+   the accept goes through with a card comment saying it was not checked.
+   The accept's decision names that comment, so a later reopen does not take
+   it for review feedback. A delegate's accept adds the sentence to its
+   notice instead. A
+   base that moves after the accept is not seen before the publish: the
    [PR state sync](#pr-state-sync) reopens it. A rework verdict and
    an operator's move are never gated by these checks; the operator's move waits for the
    cross-verification as it waits for the verification. Otherwise the move fails and
