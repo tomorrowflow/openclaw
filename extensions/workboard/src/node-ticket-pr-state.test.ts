@@ -1,6 +1,7 @@
 // Workboard tests cover syncing a published node ticket PR's GitHub state onto its card.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
@@ -882,5 +883,45 @@ describe("node ticket base merge check at the accept", () => {
     await ticket.agentAccept();
     expect(await ticket.status()).toBe("done");
     expect(await ticket.lastComment()).toContain("could not fetch origin/main");
+  });
+
+  it("keeps other cards' writes moving while the accept fetches the base", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    const other = await ticket.store.create({ title: "Elsewhere", boardId: "other" });
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    git(
+      ticket.repos.hostRepo,
+      "config",
+      "core.sshCommand",
+      `sh -c 'sleep 2; exec git-upload-pack "${ticket.repos.origin}"'`,
+    );
+    const accept = ticket.agentAccept();
+    await delay(500);
+    const startedAt = performance.now();
+    await ticket.store.addComment(other.id, { body: "unrelated" });
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+    await accept;
+    expect(await ticket.status()).toBe("done");
+  });
+
+  it("does not take the note of a degraded check for review feedback on a reopen", async () => {
+    const ticket = await mainMovesAfterImport("other.md");
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    const sshCommand = git(ticket.repos.hostRepo, "config", "core.sshCommand").trim();
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", "false");
+    await ticket.agentAccept();
+    expect(await ticket.lastComment()).toContain("could not fetch origin/main");
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", sshCommand);
+    ticket.github.tokens.set("acme/app", "token-app");
+    await ticket.handoffs.resume(ticket.warn);
+    expect(
+      (await ticket.store.get(ticket.card.id))?.metadata?.automation?.target?.worktree?.handoff
+        ?.phase,
+    ).toBe("published");
+
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    expect(await ticket.status()).toBe("backlog");
+    expect(await ticket.lastComment()).toContain("Reopened without a review comment");
   });
 });
