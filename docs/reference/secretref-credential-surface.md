@@ -27,8 +27,14 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 #### `agents`
 
 - `agents.defaults.sandbox.docker.env.*`
+- `agents.defaults.sandbox.ssh.certificateData`
+- `agents.defaults.sandbox.ssh.identityData`
+- `agents.defaults.sandbox.ssh.knownHostsData`
 - `agents.entries.*.memory.search.remote.apiKey`
 - `agents.entries.*.sandbox.docker.env.*`
+- `agents.entries.*.sandbox.ssh.certificateData`
+- `agents.entries.*.sandbox.ssh.identityData`
+- `agents.entries.*.sandbox.ssh.knownHostsData`
 - `agents.entries.*.tools.github.app.privateKey`
 - `agents.entries.*.tts.personas.*.providers.*.apiKey`
 - `agents.entries.*.tts.providers.*.apiKey`
