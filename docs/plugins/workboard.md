@@ -1479,8 +1479,9 @@ model on its own, so a verdict always comes from a model the board names
    result keeps its summary, drops any findings, and the operator re-runs it.
    The card holds its node-ticket slot while the verification runs (one build
    at a time on the node). Once the session has no active run, the pass reads
-   the block from its last reply; a missing, doubled, or invalid block is the
-   verdict `error`. It records the result on the node worktree as
+   the block from its last reply; a missing, doubled, or invalid block starts
+   one retry (see **Report retry**) and, if the retry fails the same way, is
+   the verdict `error`. It records the result on the node worktree as
    `verification` (`phase: "done"`, the verdict, summary, up to 12 findings,
    the visual read, the model), removes the verify worktree (a failure only
    warns), posts one card comment from `agent:<agentId>` whose first line is
@@ -1496,6 +1497,20 @@ model on its own, so a verdict always comes from a model the board names
    same brief and verify worktree and the key suffix `-f<n>` (`n` counts the
    models that failed). The running record lists the models tried before it
    as `failedModels` (`{model, error}`, refusals included).
+   **Report retry:** a reply without exactly one valid block does not settle
+   while the round still waits in review: the pass starts one fresh session on
+   the same model, with the same brief and verify worktree and the key suffix
+   `-p1`; the running record carries `reportRetry: true`. When the retry also
+   yields no valid block, the record is an `error` with `reportMissing: true`
+   and a summary that starts `Verifier proof is missing: no valid report after
+   one retry.` The comment says so, the round proceeds to the operator's own
+   review, and an agent's accept is refused as for any `error`. The trust KPIs
+   count the round as neither verified nor scored. When the round was already
+   decided, archived, or reworked, or the verifier was removed, no retry
+   starts: the record has `reportMissing` and the summary omits "after one
+   retry". The retry verifies the round head again: the pass resets the
+   verify worktree and removes untracked files before it starts. Unlike `notRun`, the operator may decide it without
+   a re-run.
    **Did not run:** when no model is left, the record is an `error` with
    `notRun: true` and a summary that starts `Verification did not run:` and
    names each model with its error. Unlike an `error` from a verifier that ran
@@ -2128,7 +2143,10 @@ scored), `verifierAgreedRounds` those where `pass` met no rework or a
 non-pass (`fail` or `error`) met one (the round right after, as for
 verdicts), `verifierEscapes` the `pass` verdicts a
 person then reworked, and `verifierCatches` the non-pass verdicts a person
-then reworked. These flow through `blind` and `sinceRung` like every other
+then reworked. A round whose verifier could not run the proof (`notRun`) or
+left no valid report even after the retry (`reportMissing`) is left out of
+`verifiedRounds` and of verifier scoring, so an operator accept of such a
+round is not verifier disagreement. These flow through `blind` and `sinceRung` like every other
 count, so a class's verifier agreement at its current rung is read from
 `sinceRung`.
 

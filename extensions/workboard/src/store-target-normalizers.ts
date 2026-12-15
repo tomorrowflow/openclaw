@@ -359,6 +359,7 @@ function normalizeNodeVerification(value: unknown): WorkboardNodeVerification | 
           path,
           ...model,
           ...(failedModels.length > 0 ? { failedModels } : {}),
+          ...(value.reportRetry === true ? { reportRetry: true as const } : {}),
         }
       : undefined;
   }
@@ -388,6 +389,7 @@ function normalizeNodeVerification(value: unknown): WorkboardNodeVerification | 
     ...(value.visual === undefined ? {} : { visual: normalizeNodeVisualRead(value.visual) }),
     ...(visualCheck ? { visualCheck } : {}),
     ...(value.notRun === true ? { notRun: true as const } : {}),
+    ...(value.reportMissing === true ? { reportMissing: true as const } : {}),
   };
 }
 

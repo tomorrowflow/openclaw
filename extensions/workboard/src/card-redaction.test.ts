@@ -456,6 +456,26 @@ describe("redactOperatorCard", () => {
     });
   });
 
+  it("shows a rung a round's verification whose proof is missing, which carries no result", () => {
+    const summary = "Verifier proof is missing: no valid report after one retry.";
+    const card = visualCard({ verdict: "error", summary, reportMissing: true });
+    const body = `**Verification:** error\n\n${summary}`;
+    const redacted = redactOperatorCard({
+      ...card,
+      metadata: {
+        ...card.metadata,
+        comments: [{ id: "v", body, createdAt: 12, source: "agent:verifier" }],
+      },
+    });
+
+    expect(redacted.metadata?.comments?.map((comment) => comment.body)).toEqual([body]);
+    expect(redacted.metadata?.automation?.target?.worktree?.verification).toMatchObject({
+      verdict: "error",
+      reportMissing: true,
+      summary,
+    });
+  });
+
   it("derives the visual check at every rung and shows the visual read only once checked", () => {
     const visual = { verdict: "looks_right" as const, screenshots: [] };
     const check = { verdict: "problem" as const, note: "Record button grey in dark mode", at: 30 };

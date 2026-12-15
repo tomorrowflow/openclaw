@@ -49,6 +49,10 @@ export type WorkboardReviewDecision =
       outcome: WorkboardVerificationVerdict;
       model?: string;
       startedAt?: number;
+      /** The verifier could not run the proof, so it is no proof either way. */
+      notRun?: true;
+      /** The verification ended without a valid report, so it is no proof either way. */
+      reportMissing?: true;
       visual?: { verifier: WorkboardNodeVisualRead["verdict"]; operator: WorkboardVisualVerdict };
     })
   | (ReviewDecisionBase & { kind: "verdict"; outcome: "accept" | "rework"; model?: string })

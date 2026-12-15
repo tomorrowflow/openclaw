@@ -150,7 +150,7 @@ function hidePendingVerdicts(redacted: WorkboardCard, card: WorkboardCard): Work
       return record;
     }
     // A running record holds no result, and its session key is required.
-    if (record.phase === "running" || (rungA && !record.notRun)) {
+    if (record.phase === "running" || (rungA && !record.notRun && !record.reportMissing)) {
       return undefined;
     }
     const { sessionKey: _session, ...blind } = record;
@@ -160,7 +160,7 @@ function hidePendingVerdicts(redacted: WorkboardCard, card: WorkboardCard): Work
   const crossVerification = blindRecord(worktree.crossVerification);
   // The comment a not-run record posted comes after the record started.
   const notRunSince = [verification, crossVerification].flatMap((record) =>
-    record?.phase === "done" && record.notRun ? [record.startedAt] : [],
+    record?.phase === "done" && (record.notRun || record.reportMissing) ? [record.startedAt] : [],
   );
   const hiddenBody = (comment: WorkboardComment): string | undefined => {
     if (comment.createdAt < handoff.importedAt) {

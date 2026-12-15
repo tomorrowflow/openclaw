@@ -1,5 +1,5 @@
 // Workboard tests cover the independent verification of a node ticket's imported round.
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -309,7 +309,7 @@ describe("node ticket verification", () => {
       key: `agent:verifier-claude:${name}-x1`,
       agentId: "verifier-claude",
       model: "anthropic/claude-opus-5-5",
-      cwd: path.join(ticket.repos.target.worktreesRoot, name),
+      cwd: path.join(ticket.repos.target.worktreesRoot, `x${name}`),
     });
     expect(onReview).not.toHaveBeenCalled();
     await expect(ticket.verificationOf()).resolves.toMatchObject({
@@ -405,6 +405,8 @@ describe("node ticket verification", () => {
   it("adopts a running verifier session whose record was lost, and copies the verdict to the publish", async () => {
     const ticket = await verifiedTicket();
     const { store, card, repos, handoffs, warn, onReview, verifier, github } = ticket;
+    const head = git(ticket.worktree, "rev-parse", "HEAD");
+    const verifyPath = path.join(repos.target.worktreesRoot, `verify-${card.id.slice(0, 8)}-r0`);
     const lost = vi
       .spyOn(store, "setNodeVerification")
       .mockImplementationOnce(async () => undefined);
@@ -423,16 +425,27 @@ describe("node ticket verification", () => {
       sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0`,
     });
 
-    // A reply without the block, or with two, cannot finish: an error verdict that does not hold the card.
+    // A reply without the block, or with two, is retried once; a second one cannot finish: an error verdict that does not hold the card.
+    // The first run's edits do not reach the retry: it verifies the round head.
+    const [tracked] = git(verifyPath, "ls-files").split("\n");
+    writeFileSync(path.join(verifyPath, tracked ?? ""), "edited by the first run\n");
+    writeFileSync(path.join(verifyPath, "left-by-first-run.txt"), "x\n");
     verifier.running = false;
     verifier.history = [{ role: "assistant", content: "I ran the tests and they pass." }];
+    await handoffs.resume(warn);
+    expect(git(verifyPath, "status", "--porcelain")).toBe("");
+    expect(git(verifyPath, "rev-parse", "HEAD")).toBe(head);
+    expect(onReview).not.toHaveBeenCalled();
+    verifier.running = false;
     await handoffs.resume(warn);
     expect(warn).not.toHaveBeenCalled();
     expect(onReview).toHaveBeenCalledOnce();
     await expect(ticket.verificationOf()).resolves.toMatchObject({
       phase: "done",
       verdict: "error",
-      summary: "The verifier's last reply has no workboard-verification block.",
+      reportMissing: true,
+      summary:
+        "Verifier proof is missing: no valid report after one retry. The verifier's last reply has no workboard-verification block.",
     });
     expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body).toContain(
       "**Verification:** error (openai/gpt-6-sol)",
@@ -451,10 +464,94 @@ describe("node ticket verification", () => {
           model: "openai/gpt-6-sol",
           startedAt: expect.any(Number),
           endedAt: expect.any(Number),
-          sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0`,
+          sessionKey: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0-p1`,
+          reportMissing: true,
         },
       }),
     ]);
+  });
+
+  it("retries a missing verifier report once on the same model, then leaves the round to the operator with the proof recorded as missing", async () => {
+    const ticket = await verifiedTicket();
+    const { store, card, handoffs, warn, onReview, verifier } = ticket;
+    const key = `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0`;
+    await handoffs.resume(warn);
+
+    verifier.running = false;
+    verifier.history = [{ role: "assistant", content: "Looks fine to me." }];
+    await handoffs.resume(warn);
+
+    expect(onReview).not.toHaveBeenCalled();
+    expect(verifier.creates).toEqual([
+      expect.objectContaining({ key, model: "openai/gpt-6-sol" }),
+      expect.objectContaining({ key: `${key}-p1`, model: "openai/gpt-6-sol" }),
+    ]);
+    await expect(ticket.verificationOf()).resolves.toMatchObject({
+      phase: "running",
+      sessionKey: `${key}-p1`,
+      reportRetry: true,
+    });
+    expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body ?? "").not.toContain(
+      "**Verification:**",
+    );
+
+    verifier.running = false;
+    verifier.history = [
+      { role: "assistant", content: "```workboard-verification\n{not json\n```" },
+    ];
+    await handoffs.resume(warn);
+
+    expect(verifier.creates).toHaveLength(2);
+    expect(onReview).toHaveBeenCalledOnce();
+    const done = await ticket.verificationOf();
+    expect(done).toMatchObject({ phase: "done", verdict: "error", reportMissing: true });
+    expect(done).not.toHaveProperty("notRun");
+    // The parser's message can quote the verifier's block, so the summary names a fixed reason.
+    expect(done).toMatchObject({
+      summary:
+        "Verifier proof is missing: no valid report after one retry. The verifier's workboard-verification block is not valid JSON.",
+    });
+    expect((await store.get(card.id))?.metadata?.comments?.at(-1)?.body).toContain(
+      "Verifier proof is missing: no valid report after one retry.",
+    );
+  });
+
+  it("removes the verify worktree when the retry cannot reset it", async () => {
+    const ticket = await verifiedTicket();
+    const { card, repos, handoffs, warn, verifier } = ticket;
+    const verifyPath = path.join(repos.target.worktreesRoot, `verify-${card.id.slice(0, 8)}-r0`);
+    await handoffs.resume(warn);
+    // A lock in the worktree's git dir makes the retry's `git reset --hard` fail.
+    const gitdir = git(verifyPath, "rev-parse", "--absolute-git-dir").trim();
+    writeFileSync(path.join(gitdir, "index.lock"), "");
+
+    verifier.running = false;
+    verifier.history = [{ role: "assistant", content: "Looks fine to me." }];
+    await handoffs.resume(warn);
+
+    expect(verifier.creates).toHaveLength(1);
+    await expect(ticket.verificationOf()).resolves.toMatchObject({
+      phase: "done",
+      verdict: "error",
+    });
+    expect(existsSync(verifyPath)).toBe(false);
+  });
+
+  it("settles on the retry's report without marking the proof missing", async () => {
+    const ticket = await verifiedTicket();
+    const { handoffs, warn, onReview, verifier } = ticket;
+    await handoffs.resume(warn);
+    verifier.running = false;
+    verifier.history = [{ role: "assistant", content: "Done." }];
+    await handoffs.resume(warn);
+    verifier.running = false;
+    verifier.history = verificationReply({ verdict: "pass", summary: "pytest passed" });
+    await handoffs.resume(warn);
+
+    expect(onReview).toHaveBeenCalledOnce();
+    const done = await ticket.verificationOf();
+    expect(done).toMatchObject({ phase: "done", verdict: "pass" });
+    expect(done).not.toHaveProperty("reportMissing");
   });
 
   it("keeps the verifier's reason when it reports that it could not finish the proof", async () => {
@@ -533,10 +630,10 @@ describe("node ticket verification", () => {
       verification: { ...running, startedAt: Date.now() - 3 * 60_000 },
     });
     await handoffs.resume(warn);
-    expect(onReview).toHaveBeenCalledOnce();
+    expect(onReview).not.toHaveBeenCalled();
     await expect(ticket.verificationOf()).resolves.toMatchObject({
-      phase: "done",
-      verdict: "error",
+      phase: "running",
+      reportRetry: true,
     });
   });
 

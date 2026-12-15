@@ -200,9 +200,22 @@ export async function nodeVerificationStep(
     : undefined;
 }
 
-/** The card's verify worktree name for a round: `verify-<card8>-r<round>`. */
+/** The card's verify name for a round: `verify-<card8>-r<round>`, the session key's stem. */
 function verificationName(card: WorkboardCard, round: number): string {
   return `verify-${sanitizeSessionSegment(card.id.slice(0, 8), "card")}-r${round}`;
+}
+
+/**
+ * The verify worktree folder: the cross-verifier gets its own (`xverify-...`) so a reset or
+ * removal in one slot never takes the folder the other slot's session works in. Records written
+ * before the split keep their stored `path`, which settle and cleanup read.
+ */
+function verificationWorktreeName(
+  card: WorkboardCard,
+  round: number,
+  slot: VerificationSlot,
+): string {
+  return `${slot === "crossVerification" ? "x" : ""}${verificationName(card, round)}`;
 }
 
 /**
@@ -220,6 +233,7 @@ function verificationSessionKey(
   slot: VerificationSlot,
   verifier: WorkboardVerifierSettings,
   failedModels: number,
+  reportRetry: boolean,
 ): string {
   const runs = (card.metadata?.comments ?? []).filter(
     (comment) => comment.createdAt >= round.handoff.importedAt && isVerificationComment(comment),
@@ -229,7 +243,8 @@ function verificationSessionKey(
   // A run that falls through to the next model gets a fresh session: `-f<n>` counts the models
   // that failed before it, which only grows, so a crash before the record computes the same key.
   const fallthrough = failedModels > 0 ? `-f${failedModels}` : "";
-  return `agent:${agent}:${verificationName(card, round.round)}-${run}${runs}${fallthrough}`;
+  const retry = reportRetry ? "-p1" : "";
+  return `agent:${agent}:${verificationName(card, round.round)}-${run}${runs}${fallthrough}${retry}`;
 }
 
 export function verificationMessage(params: {
@@ -304,6 +319,8 @@ type ParsedVerification = {
   summary: string;
   findings: WorkboardNodeVerificationFinding[];
   visual: WorkboardNodeVisualRead;
+  /** The reply held no valid report block, as opposed to a report whose verdict is `error`. */
+  reportMissing?: true;
 };
 
 /** Reads the one verification block of the verifier's last reply; anything else is an `error` verdict. */
@@ -313,6 +330,7 @@ export function parseVerificationReply(text: string): ParsedVerification {
     summary,
     findings: [],
     visual: normalizeNodeVisualRead(undefined),
+    reportMissing: true,
   });
   const blocks = [...text.matchAll(VERIFICATION_PATTERN)];
   if (blocks.length !== 1) {
@@ -325,10 +343,8 @@ export function parseVerificationReply(text: string): ParsedVerification {
   let value: unknown;
   try {
     value = JSON.parse(blocks[0]?.[1] ?? "");
-  } catch (parseError) {
-    return error(
-      `The verifier's ${VERIFICATION_FENCE} block is not valid JSON: ${formatErrorMessage(parseError)}.`,
-    );
+  } catch {
+    return error(`The verifier's ${VERIFICATION_FENCE} block is not valid JSON.`);
   }
   if (
     !isRecord(value) ||
@@ -602,17 +618,22 @@ async function finishNodeVerification(
 async function startNodeVerification(
   params: NodeVerificationParams,
   step: Extract<NodeVerificationStep, { kind: "start" }>,
-  fallthrough?: { startedAt: number; failedModels: WorkboardVerificationModelFailure[] },
+  fallthrough?: {
+    startedAt: number;
+    failedModels: WorkboardVerificationModelFailure[];
+    reportRetry?: true;
+  },
 ): Promise<"running" | "done"> {
   const { card } = params;
   const { round, slot, verifier } = step;
   const failedModels = fallthrough?.failedModels ?? [];
   // Index-based: each failed model is one configured model, tried in order.
   const models = [verifier.model, ...(verifier.fallbacks ?? [])].slice(failedModels.length);
-  const key = verificationSessionKey(card, round, slot, verifier, failedModels.length);
+  const reportRetry = fallthrough?.reportRetry === true;
+  const key = verificationSessionKey(card, round, slot, verifier, failedModels.length, reportRetry);
   const verifyPath = path.posix.join(
     round.target.worktreesRoot,
-    verificationName(card, round.round),
+    verificationWorktreeName(card, round.round, slot),
   );
   const startedAt = fallthrough?.startedAt ?? params.now();
   const facts = { round: round.round, headCommit: round.handoff.headCommit, startedAt };
@@ -638,6 +659,20 @@ async function startNodeVerification(
         round.handoff.headCommit,
       );
       prepared = true;
+      if (reportRetry) {
+        // The checkout reuses the first run's worktree, so drop what that run left behind.
+        for (const args of [
+          ["reset", "--hard", round.handoff.headCommit],
+          ["clean", "-fd"],
+        ]) {
+          await runNodeCommand(params.runtime, round.target.nodeId, [
+            "git",
+            "-C",
+            verifyPath,
+            ...args,
+          ]);
+        }
+      }
       session = await createVerificationSession({
         runtime: params.runtime,
         card,
@@ -683,6 +718,7 @@ async function startNodeVerification(
       path: verifyPath,
       model: session.model ?? models[0] ?? verifier.model,
       ...(failed.length > 0 ? { failedModels: failed } : {}),
+      ...(reportRetry ? { reportRetry: true as const } : {}),
     },
   });
   if (!recorded) {
@@ -695,10 +731,11 @@ async function startNodeVerification(
 
 /**
  * Settles a running verification once its session has no active run: its
- * last reply's block is the result, and a missing or invalid block is an
- * `error` verdict. A run that failed before doing any work (see
- * `verifierRunFailure`) starts a fresh session on the verifier's next
- * configured model while the round still waits in review; with none left the
+ * last reply's block is the result. A missing or invalid block starts one
+ * fresh session on the same model while the round still waits in review; a
+ * second one is an `error` verdict with `reportMissing`. A run that failed
+ * before doing any work (see `verifierRunFailure`) starts a fresh session on
+ * the verifier's next configured model the same way; with none left the
  * record is a not-run `error` naming every model's failure.
  */
 async function settleNodeVerification(
@@ -718,13 +755,12 @@ async function settleNodeVerification(
     { scopes: ["operator.read"] },
   );
   const messages = isRecord(history) && Array.isArray(history.messages) ? history.messages : [];
-  const { path: verifyPath, failedModels = [], ...running } = verification;
+  const { path: verifyPath, failedModels = [], reportRetry, ...running } = verification;
   const failure = verifierRunFailure(messages);
-  if (failure !== undefined) {
-    const failed = [
-      ...failedModels,
-      { model: verification.model ?? "unknown model", error: failure },
-    ];
+  // The round and verifier a fresh session would run for, while the round still waits on this record.
+  const nextRun = async (): Promise<
+    Extract<NodeVerificationStep, { kind: "start" }> | undefined
+  > => {
     const round = importedReviewRound(params.card);
     const verifiers =
       round?.round === verification.round && round.handoff.headCommit === verification.headCommit
@@ -732,12 +768,22 @@ async function settleNodeVerification(
         : undefined;
     const verifier =
       step.slot === "crossVerification" ? verifiers?.crossVerifier : verifiers?.verifier;
-    if (round && verifier && 1 + (verifier.fallbacks?.length ?? 0) > failed.length) {
-      return await startNodeVerification(
-        params,
-        { kind: "start", round, slot: step.slot, verifier, projectEnv: verifiers?.env },
-        { startedAt: verification.startedAt, failedModels: failed },
-      );
+    return round && verifier
+      ? { kind: "start", round, slot: step.slot, verifier, projectEnv: verifiers?.env }
+      : undefined;
+  };
+  if (failure !== undefined) {
+    const failed = [
+      ...failedModels,
+      { model: verification.model ?? "unknown model", error: failure },
+    ];
+    const next = await nextRun();
+    if (next && 1 + (next.verifier.fallbacks?.length ?? 0) > failed.length) {
+      return await startNodeVerification(params, next, {
+        startedAt: verification.startedAt,
+        failedModels: failed,
+        ...(reportRetry ? { reportRetry: true as const } : {}),
+      });
     }
     await finishNodeVerification(
       params,
@@ -751,6 +797,18 @@ async function settleNodeVerification(
   if (!reply.trim() && params.now() - verification.startedAt < VERIFICATION_START_GRACE_MS) {
     return "running";
   }
+  const parsed = parseVerificationReply(reply);
+  if (parsed.reportMissing && !reportRetry) {
+    const next = await nextRun();
+    if (next) {
+      // A fresh start time: the retry's own session gets the start grace.
+      return await startNodeVerification(params, next, {
+        startedAt: params.now(),
+        failedModels,
+        reportRetry: true,
+      });
+    }
+  }
   await finishNodeVerification(
     params,
     step,
@@ -758,7 +816,16 @@ async function settleNodeVerification(
       ...running,
       phase: "done",
       endedAt: params.now(),
-      ...parseVerificationReply(reply),
+      ...parsed,
+      ...(parsed.reportMissing
+        ? {
+            summary:
+              capText(
+                `Verifier proof is missing: no valid report${reportRetry ? " after one retry" : ""}. ${parsed.summary}`,
+                MAX_VERIFICATION_SUMMARY_CHARS,
+              ) ?? "",
+          }
+        : {}),
     },
     verifyPath,
   );
