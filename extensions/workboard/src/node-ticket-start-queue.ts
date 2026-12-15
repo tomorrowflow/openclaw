@@ -3,6 +3,7 @@ import type {
   WorkboardStartRequest,
   WorkboardStartRequestSource,
 } from "@openclaw/workboard-contract";
+import type { NodeUsageLimitHold } from "./node-ticket-accounts.js";
 import { nodeTicketReopen, nodeTicketReopenSubject, nodeTicketTarget } from "./node-ticket.js";
 import { appendComment, cardParentIds, workboardClaimRefusal } from "./store-card-helpers.js";
 import {
@@ -20,12 +21,12 @@ import type { WorkboardStore } from "./store.js";
  * Why an exact node-ticket start queues instead of refusing: its parents are
  * not done or their PRs are not merged, or an open ticket touches the same
  * paths, with the refusal a start without the queue gets; its agent's Claude
- * accounts wait for a usage limit to reset; or its slot is full.
+ * accounts are not free for its model; or its slot is full.
  */
 export type NodeTicketStartWait =
   | { kind: "dependencies"; refusal: string }
   | { kind: "touches"; tickets: OverlappingTicket[] }
-  | { kind: "usage_limit"; agentId: string; resetsAt: number }
+  | ({ kind: "usage_limit" } & NodeUsageLimitHold)
   | { kind: "slot"; slot: WorkboardNodeTicketSlot; full: WorkboardSlotFull };
 
 /**
@@ -165,6 +166,17 @@ export function overlappingOpenTickets(
   });
 }
 
+/** What holds a ticket's agent accounts, and when the ticket starts. */
+function accountsHold(hold: NodeUsageLimitHold): { state: string; start: string } {
+  const at = formatUsageLimitReset(hold.resetsAt);
+  return !hold.reason || hold.reason === "rate_limit"
+    ? { state: "hit their usage limit", start: `after the reset at ${at}` }
+    : {
+        state: `are unavailable (${hold.reason.replaceAll("_", " ")})`,
+        start: `when they are available again at ${at}`,
+      };
+}
+
 /** The refusal a start without the queue gets for this wait. */
 export function nodeTicketStartWaitRefusal(wait: NodeTicketStartWait): string {
   switch (wait.kind) {
@@ -172,8 +184,10 @@ export function nodeTicketStartWaitRefusal(wait: NodeTicketStartWait): string {
       return wait.refusal;
     case "touches":
       return `Card waits for open tickets touching the same paths to merge: ${overlapList(wait.tickets)}.`;
-    case "usage_limit":
-      return `The Claude accounts of agent ${wait.agentId} hit their usage limit; none of its node tickets starts until the reset at ${formatUsageLimitReset(wait.resetsAt)}.`;
+    case "usage_limit": {
+      const { state, start } = accountsHold(wait);
+      return `The Claude accounts of agent ${wait.agentId} ${state}; the ticket starts ${start}.`;
+    }
     default:
       return workboardSlotBusyMessage(wait.slot, wait.full);
   }
@@ -230,20 +244,24 @@ export async function queueNodeTicketStart(
 
 /**
  * Queues the ready node tickets a scheduled pass skips until their parents'
- * PRs or the open tickets touching their paths merge, so they show why they
- * wait instead of sitting in ready.
+ * PRs or the open tickets touching their paths merge, or their agent's
+ * Claude accounts are free, so they show why they wait instead of sitting in
+ * ready. The notice comes once: a queued card is not queued again.
  */
 export async function queueMergeWaits(
   store: WorkboardStore,
   candidates: readonly WorkboardCard[],
   cards: readonly WorkboardCard[],
   nodeTicketSlots: ReadonlyMap<string, WorkboardNodeTicketSlot>,
+  usageLimits: ReadonlyMap<string, NodeUsageLimitHold>,
   now: number,
 ): Promise<void> {
   for (const card of candidates) {
+    const usageLimit = usageLimits.get(card.id);
     const wait =
       card.status === "ready" && !card.startRequest && nodeTicketSlots.has(card.id)
-        ? nodeTicketDependencyWait(card, cards, now, undefined)
+        ? (nodeTicketDependencyWait(card, cards, now, undefined) ??
+          (usageLimit ? { kind: "usage_limit" as const, ...usageLimit } : undefined))
         : undefined;
     if (wait) {
       await queueNodeTicketStart(store, card.id, wait, now, "merge_wait");
@@ -264,7 +282,8 @@ export function nodeTicketStartWaitNotice(
     return `${what} waits for open tickets touching the same paths: ${overlapList(wait.tickets)}. It starts once their PRs are merged or closed (the board reads PR states from GitHub every 10 minutes) or they are archived, and a node-ticket slot is free.`;
   }
   if (wait.kind === "usage_limit") {
-    return `${what} waits for the Claude accounts of agent ${wait.agentId}, which hit their usage limit; it starts after the reset at ${formatUsageLimitReset(wait.resetsAt)}.`;
+    const { state, start } = accountsHold(wait);
+    return `${what} waits for the Claude accounts of agent ${wait.agentId}, which ${state}; it starts ${start}.`;
   }
   if (wait.kind === "dependencies") {
     const byId = new Map(cards.map((entry) => [entry.id, entry]));

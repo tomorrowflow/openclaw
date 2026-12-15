@@ -1,21 +1,36 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
+import type { AuthProfileFailureReason } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { parseProviderUsageLimit } from "openclaw/plugin-sdk/provider-usage-limit";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { nodeTicketTarget } from "./node-ticket.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
 
 // Node tickets run Claude CLI, whose subscription logins are Anthropic auth profiles.
 const NODE_TICKET_AUTH_PROVIDER = "anthropic";
 
+/**
+ * When the agent next has a Claude account outside cooldown: `at` is `now`
+ * while one is free, else the soonest cooldown end, with the reason the
+ * accounts give for it.
+ */
+export type AccountFree = { at: number; reason?: AuthProfileFailureReason };
+
 /** When the Gateway can next run an agent's turn on one of its model accounts. */
 export type WorkboardModelAccounts = {
   /**
-   * `now` when the agent has a Claude account outside cooldown, the soonest
-   * cooldown end when all of them cool down, or undefined when it has none.
+   * For `model` (`provider/model`), when given: a usage limit on another
+   * model leaves the account free for it. Undefined when the agent has no
+   * Claude account.
    */
-  accountFreeAt(config: OpenClawConfig, agentId: string, now: number): Promise<number | undefined>;
+  accountFreeAt(
+    config: OpenClawConfig,
+    agentId: string,
+    now: number,
+    model?: string,
+  ): Promise<AccountFree | undefined>;
 };
 
 const loadAuthRuntime = createLazyRuntimeModule(async () => {
@@ -32,11 +47,13 @@ const loadAuthRuntime = createLazyRuntimeModule(async () => {
  * account outside cooldown is the one the next turn runs on.
  */
 export const gatewayModelAccounts: WorkboardModelAccounts = {
-  async accountFreeAt(config, agentId, now) {
+  async accountFreeAt(config, agentId, now, model) {
     const {
+      isProfileInCooldown,
       loadAuthProfileStoreForRuntimeAsync,
       resolveAgentDir,
       resolveAuthProfileOrder,
+      resolveProfilesUnavailableReason,
       resolveProfileUnusableUntilForDisplay,
     } = await loadAuthRuntime();
     const store = await loadAuthProfileStoreForRuntimeAsync(resolveAgentDir(config, agentId), {
@@ -44,13 +61,23 @@ export const gatewayModelAccounts: WorkboardModelAccounts = {
       config,
       externalCli: { mode: "none" },
     });
-    const ends = resolveAuthProfileOrder({
+    const profileIds = resolveAuthProfileOrder({
       cfg: config,
       store,
       provider: NODE_TICKET_AUTH_PROVIDER,
       readinessMode: "read-only",
-    }).map((profileId) => resolveProfileUnusableUntilForDisplay(store, profileId) ?? 0);
-    return ends.length === 0 ? undefined : Math.max(now, Math.min(...ends));
+    });
+    if (profileIds.length === 0) {
+      return undefined;
+    }
+    // The auth store records a usage limit on the bare model id the CLI ran.
+    const modelId = model?.slice(model.indexOf("/") + 1);
+    if (profileIds.some((id) => !isProfileInCooldown(store, id, now, modelId))) {
+      return { at: now };
+    }
+    const ends = profileIds.map((id) => resolveProfileUnusableUntilForDisplay(store, id) ?? now);
+    const reason = resolveProfilesUnavailableReason({ store, profileIds, now });
+    return { at: Math.max(now, Math.min(...ends)), ...(reason ? { reason } : {}) };
   },
 };
 
@@ -68,15 +95,24 @@ function limitedTwice(card: WorkboardCard, now: number): boolean {
   return resetsAt !== undefined && resetsAt > now;
 }
 
-/** A node ticket held until its agent's Claude accounts reset. */
-export type NodeUsageLimitHold = { agentId: string; resetsAt: number };
+/**
+ * A node ticket held until its agent's Claude accounts are free for its
+ * model. Without `reason` the hold is a usage-limit reset a queued ticket
+ * of the same agent and model names.
+ */
+export type NodeUsageLimitHold = {
+  agentId: string;
+  resetsAt: number;
+  reason?: AuthProfileFailureReason;
+};
 
 /**
  * The node tickets among `candidates` that wait for their agent's Claude
- * accounts, on whichever node they run. An agent is held until its accounts
- * leave cooldown and the resets its queued tickets name (from `cards`) pass.
- * A ticket whose agent has an account outside cooldown starts on it, unless
- * a queued ticket's retry on that account hit the limit again.
+ * accounts, on whichever node they run. A ticket is held until its agent's
+ * accounts leave cooldown for its model and the resets queued tickets of the
+ * same agent and model name (from `cards`) pass. A ticket whose agent has an
+ * account free for its model starts on it, unless a queued ticket's retry on
+ * that account hit the limit again.
  */
 export async function nodeUsageLimitHolds(
   cards: readonly WorkboardCard[],
@@ -89,41 +125,45 @@ export async function nodeUsageLimitHolds(
     return new Map();
   }
   const config = await captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })();
-  const agentOf = (card: WorkboardCard) =>
-    resolveSessionAgentId({ config, sessionKey: workboardSessionKeyForCard(card) });
+  const scopeOf = (card: WorkboardCard) => {
+    const agentId = resolveSessionAgentId({ config, sessionKey: workboardSessionKeyForCard(card) });
+    const model = nodeTicketTarget(card)?.model;
+    return { agentId, model, key: `${agentId}\n${model ?? ""}` };
+  };
   const named = new Map<string, { resetsAt: number; limitedTwice: number }>();
   for (const card of cards) {
     const resetsAt = card.startRequest?.usageLimitResetsAt;
     if (resetsAt === undefined || resetsAt <= now || card.metadata?.archivedAt) {
       continue;
     }
-    const agentId = agentOf(card);
-    const entry = named.get(agentId) ?? { resetsAt: 0, limitedTwice: 0 };
-    named.set(agentId, {
+    const { key } = scopeOf(card);
+    const entry = named.get(key) ?? { resetsAt: 0, limitedTwice: 0 };
+    named.set(key, {
       resetsAt: Math.max(entry.resetsAt, resetsAt),
       limitedTwice: limitedTwice(card, now)
         ? Math.max(entry.limitedTwice, resetsAt)
         : entry.limitedTwice,
     });
   }
-  const until = new Map<string, number>();
+  const scopes = new Map<string, Omit<NodeUsageLimitHold, "agentId">>();
   const holds = new Map<string, NodeUsageLimitHold>();
   for (const card of candidates) {
-    const agentId = agentOf(card);
-    if (!until.has(agentId)) {
+    const { agentId, model, key } = scopeOf(card);
+    let hold = scopes.get(key);
+    if (!hold) {
       // An unreadable account store leaves the resets the queued tickets name.
-      const freeAt = await accounts.accountFreeAt(config, agentId, now).catch(() => undefined);
-      const reset = named.get(agentId);
-      until.set(
-        agentId,
-        freeAt !== undefined && freeAt <= now
-          ? (reset?.limitedTwice ?? 0)
-          : Math.max(freeAt ?? 0, reset?.resetsAt ?? 0),
-      );
+      const free = await accounts.accountFreeAt(config, agentId, now, model).catch(() => undefined);
+      const reset = named.get(key);
+      hold =
+        free && free.at <= now
+          ? { resetsAt: reset?.limitedTwice ?? 0 }
+          : free && free.at > (reset?.resetsAt ?? 0)
+            ? { resetsAt: free.at, ...(free.reason ? { reason: free.reason } : {}) }
+            : { resetsAt: reset?.resetsAt ?? 0 };
+      scopes.set(key, hold);
     }
-    const resetsAt = until.get(agentId) ?? 0;
-    if (resetsAt > now) {
-      holds.set(card.id, { agentId, resetsAt });
+    if (hold.resetsAt > now) {
+      holds.set(card.id, { agentId, ...hold });
     }
   }
   return holds;

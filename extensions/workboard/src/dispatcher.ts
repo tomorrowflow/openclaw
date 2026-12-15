@@ -129,7 +129,7 @@ type WorkboardDispatchStartParams = {
   worktrees?: WorkboardWorktreeRuntime;
   /** Gateway access for cards whose execution target is a paired node. */
   nodeTickets?: WorkboardNodeTicketRuntime;
-  /** When the Gateway can next run each agent on one of its model accounts. */
+  /** When the Gateway can next run each agent on one of its model accounts, per model. */
   modelAccounts?: WorkboardModelAccounts;
   options?: WorkboardDispatchStartOptions;
 };
@@ -358,6 +358,13 @@ async function runWorkboardDispatch(
     (card) => isWorkboardNodeTicket(card) && (directCard || card.status === "ready"),
   );
   const nodeTicketSlots = await params.store.nodeTicketSlots(nodeTicketCandidates);
+  const usageLimits = await nodeUsageLimitHolds(
+    cards,
+    nodeTicketCandidates,
+    now,
+    params.modelAccounts ?? gatewayModelAccounts,
+    assertOwnerCurrent,
+  );
   const selection = selectStartableCards(
     cards,
     maxStarts,
@@ -366,17 +373,18 @@ async function runWorkboardDispatch(
     now,
     directCardId ? "exact" : "scheduled",
     nodeTicketSlots,
-    await nodeUsageLimitHolds(
-      cards,
-      nodeTicketCandidates,
-      now,
-      params.modelAccounts ?? gatewayModelAccounts,
-      assertOwnerCurrent,
-    ),
+    usageLimits,
     { active: activeByOwner, limit: ownerSlotLimit },
   );
   // An exact start queues only on request, below.
-  await queueMergeWaits(params.store, directCard ? [] : candidates, cards, nodeTicketSlots, now);
+  await queueMergeWaits(
+    params.store,
+    directCard ? [] : candidates,
+    cards,
+    nodeTicketSlots,
+    usageLimits,
+    now,
+  );
   let wait = selection.wait;
   if (selection.rejection) {
     startFailures.push(selection.rejection);
