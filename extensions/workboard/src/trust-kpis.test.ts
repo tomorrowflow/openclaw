@@ -422,7 +422,10 @@ describe("projectWorkboardTrust", () => {
     });
   });
 
-  it("counts a round whose verifier gave no valid report as neither verified nor scored", () => {
+  it.each([
+    ["gave no valid report", { reportMissing: true }],
+    ["could not run the proof", { notRun: true }],
+  ])("counts a round whose verifier %s as neither verified nor scored", (_name, flag) => {
     const at = MONDAY + HOUR;
     const cards = [
       ticket("missing", {
@@ -433,7 +436,7 @@ describe("projectWorkboardTrust", () => {
             {
               round: 0,
               verdict: "missed",
-              verification: { verdict: "error", reportMissing: true },
+              verification: { verdict: "error", ...flag },
             },
           ],
         },

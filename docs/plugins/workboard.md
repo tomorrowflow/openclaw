@@ -2040,9 +2040,10 @@ scored), `verifierAgreedRounds` those where `pass` met no rework or a
 non-pass (`fail` or `error`) met one (the round right after, as for
 verdicts), `verifierEscapes` the `pass` verdicts a
 person then reworked, and `verifierCatches` the non-pass verdicts a person
-then reworked. A round whose verifier left no valid report even after the
-retry (`reportMissing`) is left out of `verifiedRounds` and of verifier
-scoring. These flow through `blind` and `sinceRung` like every other
+then reworked. A round whose verifier could not run the proof (`notRun`) or
+left no valid report even after the retry (`reportMissing`) is left out of
+`verifiedRounds` and of verifier scoring, so an operator accept of such a
+round is not verifier disagreement. These flow through `blind` and `sinceRung` like every other
 count, so a class's verifier agreement at its current rung is read from
 `sinceRung`.
 

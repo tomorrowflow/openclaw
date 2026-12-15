@@ -44,6 +44,7 @@ type PublishedVerification = {
   startedAt?: number;
   endedAt?: number;
   sessionKey?: string;
+  notRun?: true;
   reportMissing?: true;
 };
 
@@ -93,6 +94,7 @@ function publishedVerification(row: VerificationDecision | undefined) {
       endedAt: row.decidedAt,
       sessionKey: row.sessionKey,
       visual: row.visual,
+      notRun: row.notRun,
       reportMissing: row.reportMissing,
     })
   );
@@ -184,6 +186,7 @@ export function publishedRoundDecisions(
             model: record.model,
             startedAt: record.startedAt,
             visual: record.visual,
+            notRun: record.notRun,
             reportMissing: record.reportMissing,
           },
         ]
@@ -322,6 +325,7 @@ export function withVerificationDecision(
     decidedAt: verification.endedAt,
     model: verification.model,
     startedAt: verification.startedAt,
+    notRun: verification.notRun,
     reportMissing: verification.reportMissing,
   });
 }

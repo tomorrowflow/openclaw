@@ -309,7 +309,7 @@ describe("node ticket verification", () => {
       key: `agent:verifier-claude:${name}-x1`,
       agentId: "verifier-claude",
       model: "anthropic/claude-opus-5-5",
-      cwd: path.join(ticket.repos.target.worktreesRoot, name),
+      cwd: path.join(ticket.repos.target.worktreesRoot, `x${name}`),
     });
     expect(onReview).not.toHaveBeenCalled();
     await expect(ticket.verificationOf()).resolves.toMatchObject({
