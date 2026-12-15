@@ -452,13 +452,17 @@ export type WorkboardNodeHandoff =
  * `checks_rerun`, the failed jobs were re-run once at this head;
  * `operator_merge`, the operator delegate accepted it and the round's
  * verdict or verification did not pass; `conflict`, the PR conflicts with its
- * base after its one conflict round.
+ * base after its one conflict round. `checks_pending` records, without a
+ * notice, when the queue first saw a head's checks unfinished;
+ * `checks_stuck` is the notice that they still had not finished hours later.
  */
 export type WorkboardAutoMergeWait =
   | "base_red"
   | "checks_failed"
   | "checks_rerun"
   | "checks_missing"
+  | "checks_pending"
+  | "checks_stuck"
   | "conflict"
   | "head_moved"
   | "held_path"
@@ -467,11 +471,19 @@ export type WorkboardAutoMergeWait =
 /**
  * A held-path wait names the PR files that matched the board's `heldPaths`
  * and the head they were read at; a new accepted head is evaluated again. A
- * re-run names the head whose failed jobs it re-ran, so a new head gets one too.
+ * re-run names the head whose failed jobs it re-ran, so a new head gets one too,
+ * and unfinished checks name the head whose checks they are.
  */
 export type WorkboardAutoMergeWaitCause =
-  | { reason: Exclude<WorkboardAutoMergeWait, "held_path" | "checks_rerun"> }
+  | {
+      reason: Exclude<
+        WorkboardAutoMergeWait,
+        "held_path" | "checks_rerun" | "checks_pending" | "checks_stuck"
+      >;
+    }
   | { reason: "checks_rerun"; headCommit: string }
+  | { reason: "checks_pending"; headCommit: string }
+  | { reason: "checks_stuck"; headCommit: string }
   | { reason: "held_path"; headCommit: string; paths: string[] };
 
 export type WorkboardAutoMergeWaitRecord = WorkboardAutoMergeWaitCause & { since: number };
@@ -1022,7 +1034,10 @@ export type WorkboardOverviewCard = {
  * Why a card waits on the operator: a review only the operator may decide, a
  * PR an agent accepted into the human review sample, questions passed to the
  * operator (or with no automation job to answer them), a grilling question
- * only the operator answers, or a block.
+ * only the operator answers, a block, or a PR the merge queue leaves to the
+ * operator: it touches a held path, the operator delegate's accept did not
+ * earn a merge (`operator_merge`), or it still conflicts after its conflict
+ * round (`conflict`).
  */
 export type WorkboardOverviewWaitReason =
   | "decide"
@@ -1030,14 +1045,17 @@ export type WorkboardOverviewWaitReason =
   | "questions"
   | "grilling"
   | "blocked"
-  | "held_path";
+  | "held_path"
+  | "operator_merge"
+  | "conflict";
 
 export type WorkboardOverviewWaiting = WorkboardOverviewCard & {
   reason: WorkboardOverviewWaitReason;
   /** Absent when the card entered the wait before its newest 50 events. */
   waitingSince?: number;
-  /** With `held_path`: the PR files that matched the board's `heldPaths`, and the PR to merge by hand. */
+  /** With `held_path`: the PR files that matched the board's `heldPaths`. */
   heldPaths?: string[];
+  /** With a merge queue wait: the PR to merge or rework by hand. */
   pullRequestUrl?: string;
 };
 

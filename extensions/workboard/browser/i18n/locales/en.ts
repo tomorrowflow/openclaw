@@ -282,6 +282,8 @@ export default {
       grilling: "Grilling waiting for you",
       blocked: "Blocked",
       held_path: "Held path: merge by hand",
+      operator_merge: "Delegate accept: merge by hand",
+      conflict: "Still conflicts: move to todo",
     },
     overviewHeldPaths: "Touches {paths}",
     overviewOpenCount: "{count} {status}",

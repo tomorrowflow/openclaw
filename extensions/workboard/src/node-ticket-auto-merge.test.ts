@@ -416,7 +416,10 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
     await queue.run([queue.candidate(5, { checks: "FAILURE" })], undefined, true);
 
     expect(reruns(queue)).toEqual([]);
-    expect(waits(queue)).toEqual([]);
+    // Only the first sight of the unfinished run is recorded, with no notice.
+    expect(waits(queue)).toEqual([
+      ["card-5", { reason: "checks_pending", headCommit: "head-5" }, undefined],
+    ]);
   });
 
   it("names the failed checks on the card when GitHub refuses the re-run", async () => {

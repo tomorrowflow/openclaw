@@ -36,6 +36,7 @@ type WatchedMerge = {
   number: number;
   mergedAt: number;
   mergeCommit: string;
+  autoMerged: boolean;
 };
 
 /** A card's merged PR within its watch, with no regression recorded yet. */
@@ -64,6 +65,7 @@ function watchedMerge(card: WorkboardCard, now: number): WatchedMerge | undefine
         number: Number(match[2]),
         mergedAt: pullRequest.mergedAt,
         mergeCommit: pullRequest.mergeCommit,
+        autoMerged: pullRequest.autoMerged === true,
       }
     : undefined;
 }
@@ -270,6 +272,7 @@ export function mergeRegression(
 function regressionNotice(
   found: Pick<WorkboardMergeRegression, "kind" | "commit">,
   demotedClass: string | undefined,
+  stoppedMergeStep: boolean,
 ): string {
   const what =
     found.kind === "revert"
@@ -283,6 +286,12 @@ function regressionNotice(
           `Class ${demotedClass} moved from rung c to b (D37). The operator promotes it again with workboard.boards.upsert.`,
         ]
       : []),
+    ...(stoppedMergeStep
+      ? [
+          "",
+          "The board stopped merging accepted rounds (mergeAccepted is off). The operator turns it on again with workboard.boards.upsert.",
+        ]
+      : []),
     "",
     "If this is not a regression, the operator dismisses it with workboard.cards.dismissRegression; the trust KPIs then leave it out.",
   ].join("\n");
@@ -293,9 +302,10 @@ function regressionNotice(
  * paged read of each repository's default branch since its oldest watched
  * merge. A regression is recorded on the card with a notice, and a merge an
  * agent accepted at rung c moves its class back to b first, so a crash
- * between the two leaves the class demoted. A merge the PR state sync saw
- * before it recorded merge facts is not watched. A failure leaves every
- * merge watched and warns.
+ * between the two leaves the class demoted. Any other merge Workboard made
+ * came from the board's merge step and turns `mergeAccepted` off first. A
+ * merge the PR state sync saw before it recorded merge facts is not watched.
+ * A failure leaves every merge watched and warns.
  */
 export async function watchMergeRegressions(params: {
   store: WorkboardStore;
@@ -351,15 +361,17 @@ export async function watchMergeRegressions(params: {
       const { card } = merge;
       const merged = publishedReviewRounds(card).at(-1);
       const taskClass = workboardTaskClass(card.labels);
+      const rungC = merged?.decidedBy === "agent" && merged.rung === "c";
       const demoted =
-        merged?.decidedBy === "agent" &&
-        merged.rung === "c" &&
+        rungC &&
         taskClass !== undefined &&
         (await params.store.demoteClassFromRungC(cardBoardId(card), taskClass));
+      const stoppedMergeStep =
+        !rungC && merge.autoMerged && (await params.store.stopMergingAccepted(cardBoardId(card)));
       await params.store.recordMergeRegression(card.id, {
         pullRequestUrl: merge.url,
         regression: { ...found, at: params.now(), ...(demoted ? { demoted: true } : {}) },
-        notice: regressionNotice(found, demoted ? taskClass : undefined),
+        notice: regressionNotice(found, demoted ? taskClass : undefined, stoppedMergeStep),
       });
     }
   }

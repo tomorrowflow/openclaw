@@ -264,6 +264,60 @@ describe("merging accepted rounds on a mergeAccepted board", () => {
     );
   });
 
+  it("turns mergeAccepted off with one notice when a merge the merge step made regresses", async () => {
+    const ticket = await delegateAccepted(true);
+    await ticket.syncPass();
+    await ticket.syncPass();
+    const merge = expectDefined(ticket.github.merges[0], "merge");
+    const setting = async () => {
+      const orchestration = await ticket.store.boardOrchestration("default");
+      return [orchestration?.mergeAccepted, orchestration?.mergeAcceptedSince];
+    };
+    expect((await setting())[0]).toBe(true);
+
+    ticket.github.baseHistory.push(
+      {
+        oid: "r".repeat(40),
+        message: `Revert "fix parser (#7)"\n\nThis reverts commit ${merge.sha}.`,
+      },
+      { oid: merge.sha, message: "fix parser (#7)", checks: "SUCCESS", parentChecks: "SUCCESS" },
+    );
+    await ticket.syncPass();
+    await ticket.syncPass();
+
+    expect(ticket.warn).not.toHaveBeenCalled();
+    await expect(setting()).resolves.toEqual([undefined, undefined]);
+    expect((await ticket.handoff())?.pullRequest?.regression).toMatchObject({ kind: "revert" });
+    const notices = (await ticket.comments()).filter((body) => body.includes("**Regression:**"));
+    expect(notices).toEqual([
+      expect.stringContaining("The board stopped merging accepted rounds (mergeAccepted is off)"),
+    ]);
+  });
+
+  it("tells the operator once per head when the PR's checks stay pending for 6 hours", async () => {
+    const ticket = await delegateAccepted(true);
+    const { github } = ticket;
+    await ticket.syncPass();
+    github.queue.pullChecks.set(PR, "PENDING");
+    const stuck = async () =>
+      (await ticket.comments()).filter((body) => body.includes("have not finished"));
+
+    await ticket.syncPass();
+    vi.setSystemTime(Date.now() + 5 * 60 * 60_000);
+    await ticket.syncPass();
+    expect(await stuck()).toEqual([]);
+
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await ticket.syncPass();
+    await ticket.syncPass();
+    expect(await stuck()).toEqual([expect.stringContaining("the merge waits for them")]);
+
+    github.queue.pullChecks.set(PR, "SUCCESS");
+    await ticket.syncPass();
+    expect(ticket.warn).not.toHaveBeenCalled();
+    expect(github.merges).toHaveLength(1);
+  });
+
   it("leaves a board without mergeAccepted to the operator: the draft stays and nothing merges", async () => {
     const ticket = await delegateAccepted(false);
 

@@ -438,6 +438,27 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   }
 
   /**
+   * Turns `mergeAccepted` off after a regression of a merge the board's merge
+   * step made, the way a rung c regression demotes its class; the operator
+   * turns it on again with `workboard.boards.upsert`. Returns false when it is
+   * already off.
+   */
+  async stopMergingAccepted(boardId: string): Promise<boolean> {
+    return await this.enqueueMutation(async () => {
+      const existing = await this.boardStore.lookup(boardId);
+      if (!existing?.board.orchestration?.mergeAccepted) {
+        return false;
+      }
+      const board = normalizeBoardMetadata(
+        { id: boardId, orchestration: { mergeAccepted: false } },
+        existing.board,
+      );
+      await this.boardStore.register(boardId, { version: 1, board });
+      return true;
+    });
+  }
+
+  /**
    * Checks only writes that set the target or the assignee, so a board saved
    * before its agent's policy changed can still be renamed or archived;
    * dispatch still meets core's refusal for those.

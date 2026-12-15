@@ -170,9 +170,11 @@ function normalizeAutoMergeWait(value: unknown): WorkboardAutoMergeWaitRecord | 
     case "head_moved":
     case "operator_merge":
       return { reason: value.reason, since };
-    case "checks_rerun": {
-      const headCommit = normalizeBoundedString(value.headCommit, undefined, 64, "re-run head");
-      return headCommit ? { reason: "checks_rerun", since, headCommit } : undefined;
+    case "checks_rerun":
+    case "checks_pending":
+    case "checks_stuck": {
+      const headCommit = normalizeBoundedString(value.headCommit, undefined, 64, "checks head");
+      return headCommit ? { reason: value.reason, since, headCommit } : undefined;
     }
     case "held_path": {
       const headCommit = normalizeBoundedString(value.headCommit, undefined, 64, "held head");
