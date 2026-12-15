@@ -6,6 +6,7 @@ import {
   unmarkPullRequestRework,
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
+import type { NodeTicketStartWait } from "./node-ticket-start-queue.js";
 import {
   hostGit,
   nodeTicketReopen,
@@ -23,15 +24,17 @@ import type { WorkboardStore } from "./store.js";
 /**
  * Starts one card through the dispatcher's exact start path. `request`
  * queues it while its parents are not done or its slot is full; `drain`
- * starts it only while it is queued.
+ * starts it only while it is queued; `probe` reports what a queued card still
+ * waits for without starting it.
  */
 export type WorkboardNodeTicketStart = (
   cardId: string,
-  queue: "request" | "drain",
+  queue: "request" | "drain" | "probe",
 ) => Promise<{
   startFailures: ReadonlyArray<{ error: string; changed?: true }>;
   queued?: WorkboardCard;
   queuedForSlot?: WorkboardSlotFull;
+  wait?: NodeTicketStartWait;
 }>;
 
 /**
@@ -46,7 +49,7 @@ export type WorkboardNodeTicketStart = (
  * only for a conflict that has cleared since does not run while the PR head is
  * still the published one: an accepted publish goes back to done, any other
  * to backlog. On a head someone pushed, it re-runs the proof. A reopen that
- * queued for a slot runs again, with `queue: "drain"`, when the slot has room.
+ * queued runs again, with `queue: "drain"`, once nothing holds its start.
  */
 export async function reopenNodeTicket(params: {
   store: WorkboardStore;
@@ -54,7 +57,7 @@ export async function reopenNodeTicket(params: {
   start: WorkboardNodeTicketStart;
   card: WorkboardCard;
   now: () => number;
-  /** The card is queued and its slot has room: start it through the queue drain. */
+  /** The card is queued and nothing holds its start: start it through the queue drain. */
   queue?: "drain";
 }): Promise<WorkboardSlotFull | undefined> {
   const { store, card } = params;
@@ -114,8 +117,13 @@ export async function reopenNodeTicket(params: {
           now: params.now(),
         })) !== undefined));
   // A notice moves reviewFrom past the review comments, so a marking failure
-  // rides on the backlog notice or is a plain comment after the start.
+  // rides on the backlog notice or is a plain comment after the start, once per round.
   const unmarked = await markPullRequestRework({ github: params.github, pull, round });
+  const noteUnmarked = async () => {
+    if (unmarked && !nodeTicketReviewComments(card).some((comment) => comment.body === unmarked)) {
+      await store.addComment(card.id, { body: unmarked });
+    }
+  };
   if (!reviewed) {
     await store.addNodeTicketNotice(card.id, {
       worktreePath,
@@ -158,15 +166,11 @@ export async function reopenNodeTicket(params: {
   }
   if (params.queue) {
     const full = await drainStartQueue({ store, start: params.start, card });
-    if (unmarked) {
-      await store.addComment(card.id, { body: unmarked });
-    }
+    await noteUnmarked();
     return full;
   }
   const { startFailures, queued } = await params.start(card.id, "request");
-  if (unmarked) {
-    await store.addComment(card.id, { body: unmarked });
-  }
+  await noteUnmarked();
   const failure = startFailures[0];
   // A start that claimed the card already blocked it on failure; only a
   // refusal before the claim leaves the reopened card in todo.

@@ -2106,10 +2106,12 @@ and `workboard.cards.start` returns `{ queued: true, card }`. A reviewed
 rework or answer reopen that finds no free slot joins the same queue. A
 published or questions ticket without a review comment or answer is not
 queued; it goes back with the next step as described in the rework step above.
-A queued reopen runs those checks again when its slot has room, before it
+A queued reopen runs those checks again once nothing holds its start, before it
 starts, including the [PR read](#pr-state-sync) of a rework round: a round
 whose conflict cleared while it waited does not run. It reads GitHub once per
-start, not on each pass while the slot is full.
+start, not on each pass while a full slot, a usage limit on its node, or
+another wait holds it. A failure to mark the PR as not accepted is posted once
+per round.
 A first round also waits until each `done` node-ticket parent's PR is merged.
 Its worktree starts from the default branch, so a ticket started before that
 merge builds without its parent's work and duplicates or conflicts with it. A

@@ -47,7 +47,7 @@ import { cardBoardId } from "./store-card-helpers.js";
 import {
   MAX_BLOCK_REASON_CHARS,
   MAX_PROOF_NOTE_CHARS,
-  workboardSlotPlacement,
+  type WorkboardSlotFull,
 } from "./store-constants.js";
 import { capText } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
@@ -752,36 +752,33 @@ export function createNodeTicketHandoffs(params: {
       const slots = await params.store.nodeTicketSlots(queue);
       const fullSlots = new Set<string>();
       for (const card of queue) {
-        const slot = slots.get(card.id);
-        const key = slotKey(slot);
+        const key = slotKey(slots.get(card.id));
         if (inFlight.has(card.id) || fullSlots.has(POOL_SLOT) || fullSlots.has(key)) {
-          continue;
-        }
-        // A queued reopen rechecks its PR only once its slot has room, so a
-        // waiting card reads GitHub once per start, not on every pass.
-        // Accepted: a slot an earlier card took in this pass, or a usage
-        // limit another card hit on the node, costs one more read.
-        const recheck =
-          nodeTicketReopen(card, now()) !== undefined &&
-          (card.startRequest?.usageLimitResetsAt ?? 0) <= now();
-        const waiting =
-          recheck && slot ? workboardSlotPlacement(cards, slot, now()).full : undefined;
-        if (waiting) {
-          fullSlots.add(waiting === "slot_busy" ? POOL_SLOT : key);
           continue;
         }
         inFlight.add(card.id);
         try {
-          const full = recheck
-            ? await reopenNodeTicket({
-                store: params.store,
-                github: params.github,
-                start: params.start,
-                card,
-                now,
-                queue: "drain",
-              })
-            : await drainStartQueue({ store: params.store, start: params.start, card });
+          // A queued reopen reads its PR only when the dispatcher would start
+          // it now, so a card held by any wait reads GitHub once per start,
+          // not on every pass.
+          let full: WorkboardSlotFull | undefined;
+          if (!nodeTicketReopen(card, now())) {
+            full = await drainStartQueue({ store: params.store, start: params.start, card });
+          } else {
+            const { wait } = await params.start(card.id, "probe");
+            full = wait
+              ? wait.kind === "slot"
+                ? wait.full
+                : undefined
+              : await reopenNodeTicket({
+                  store: params.store,
+                  github: params.github,
+                  start: params.start,
+                  card,
+                  now,
+                  queue: "drain",
+                });
+          }
           if (full) {
             fullSlots.add(full === "slot_busy" ? POOL_SLOT : key);
           }

@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { workboardCardStage } from "./card-stage.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
+import { runSessionSweep } from "./lifecycle-sync.test-support.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import { PULL_REQUEST_SYNC_INTERVAL_MS } from "./node-ticket-pr-state.js";
 import {
+  createNodeCard,
   doneReport,
   endedSession,
   finishNodeTicket,
@@ -58,6 +60,21 @@ async function failedStartPass(
     start: async () => ({ startFailures: [{ error: "node offline" }] }),
     now,
   }).resume(ticket.warn);
+}
+
+/** How often the handoff passes read the PR itself, not the PR list. */
+function pullReads(ticket: Awaited<ReturnType<typeof finishNodeTicket>>) {
+  return ticket.github.requests.filter(
+    (request) => request.method === "GET" && request.url.endsWith("/pulls/7"),
+  ).length;
+}
+
+/** The card comments saying the PR could not be marked as not accepted. */
+async function unmarkedComments(ticket: Awaited<ReturnType<typeof finishNodeTicket>>) {
+  const card = await ticket.store.get(ticket.card.id);
+  return (card?.metadata?.comments ?? []).filter((comment) =>
+    comment.body.includes("could not be marked as not accepted"),
+  ).length;
 }
 
 /** Publishes a node ticket's draft PR through the handoff pass on a clock the test moves. */
@@ -407,14 +424,10 @@ describe("node ticket PR state sync", () => {
     const accepted = handoff?.phase === "published" ? handoff.headCommit : "";
     ticket.github.conflictingPulls.delete(PR);
     ticket.github.queue.pullHeads.set(PR, accepted);
-    const pullReads = () =>
-      ticket.github.requests.filter(
-        (request) => request.method === "GET" && request.url.endsWith("/pulls/7"),
-      ).length;
-    const reads = pullReads();
+    const reads = pullReads(ticket);
 
     await ticket.handoffs.resume(ticket.warn);
-    expect(pullReads()).toBe(reads);
+    expect(pullReads(ticket)).toBe(reads);
 
     ticket.store.nodeTicketConcurrency = 1;
     const sessions = ticket.gateway.respond.mock.calls.length;
@@ -425,6 +438,83 @@ describe("node ticket PR state sync", () => {
       `${PR} merges into its base branch again at the accepted head ${accepted.slice(0, 12)}`,
     );
     expect(ticket.gateway.respond.mock.calls.slice(sessions)).toEqual([]);
+  });
+
+  it("does not reread a queued conflict round's PR while another ticket's usage limit holds its node", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    ticket.github.failPullEdits.value = true;
+    await ticket.syncPass();
+    const other = await createNodeCard(ticket.store, ticket.repos.target);
+    const { started } = await dispatchAndStartWorkboardCards({
+      store: ticket.store,
+      subagent: { run: vi.fn() },
+      nodeTickets: ticket.gateway,
+      options: { cardId: other.id, maxStarts: 1 },
+    });
+    const run = expectDefined(started[0], "other ticket's run");
+    const limit = "You've hit your session limit · resets 11:10pm (Europe/Berlin)";
+    await syncWorkboardAgentEnded({
+      store: ticket.store,
+      event: { runId: run.runId, success: false, error: limit, messages: [] },
+      context: { runId: run.runId, sessionKey: run.sessionKey },
+      readSessions: async () => ({
+        sessions: [{ key: run.sessionKey, status: "running" as const, hasActiveRun: true }],
+        complete: true,
+      }),
+    });
+    await runSessionSweep({
+      store: ticket.store,
+      sessions: [
+        { key: run.sessionKey, status: "failed", hasActiveRun: false, updatedAt: Date.now() + 1 },
+      ],
+    });
+    expect((await ticket.store.get(other.id))?.startRequest?.usageLimitResetsAt).toBeGreaterThan(
+      Date.now(),
+    );
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
+    const reads = pullReads(ticket);
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      await ticket.handoffs.resume(ticket.warn);
+    }
+
+    expect(pullReads(ticket)).toBe(reads);
+    expect(await unmarkedComments(ticket)).toBe(1);
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("todo");
+  });
+
+  it("posts a queued conflict round's PR marking failure once while its start keeps waiting", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    ticket.github.failPullEdits.value = true;
+    await ticket.syncPass();
+    ticket.store.nodeTicketConcurrency = 0;
+    await ticket.handoffs.resume(ticket.warn);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
+    expect(await unmarkedComments(ticket)).toBe(1);
+    ticket.store.nodeTicketConcurrency = 1;
+    // A start that loses its claim to a concurrent card change leaves the card queued.
+    const handoffs = createNodeTicketHandoffs({
+      store: ticket.store,
+      runtime: ticket.gateway,
+      config: () => ({}),
+      github: ticket.github.access,
+      start: async (_cardId, queue) =>
+        queue === "drain"
+          ? { startFailures: [{ error: "Card changed.", changed: true as const }] }
+          : { startFailures: [] },
+    });
+
+    for (let pass = 0; pass < 5; pass += 1) {
+      await handoffs.resume(ticket.warn);
+    }
+
+    expect(await unmarkedComments(ticket)).toBe(1);
+    expect((await ticket.store.get(ticket.card.id))?.startRequest).toBeDefined();
   });
 
   it.each([
