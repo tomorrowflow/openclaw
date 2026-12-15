@@ -4,15 +4,18 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { parseProviderUsageLimit } from "openclaw/plugin-sdk/provider-usage-limit";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { nodeTicketUsageLimits } from "./node-ticket-start-queue.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
 
 // Node tickets run Claude CLI, whose subscription logins are Anthropic auth profiles.
 const NODE_TICKET_AUTH_PROVIDER = "anthropic";
 
-/** Whether the Gateway still has a model account to run an agent's next turn on. */
+/** When the Gateway can next run an agent's turn on one of its model accounts. */
 export type WorkboardModelAccounts = {
-  hasUsableAccount(config: OpenClawConfig, agentId: string, now: number): Promise<boolean>;
+  /**
+   * `now` when the agent has a Claude account outside cooldown, the soonest
+   * cooldown end when all of them cool down, or undefined when it has none.
+   */
+  accountFreeAt(config: OpenClawConfig, agentId: string, now: number): Promise<number | undefined>;
 };
 
 const loadAuthRuntime = createLazyRuntimeModule(async () => {
@@ -25,28 +28,29 @@ const loadAuthRuntime = createLazyRuntimeModule(async () => {
 
 /**
  * Reads the agent's Anthropic accounts in the Gateway's own order. A usage
- * limit puts the account that hit it in cooldown, so another account outside
- * cooldown is the one the next turn runs on.
+ * limit cools the account that hit it down until the reset, so another
+ * account outside cooldown is the one the next turn runs on.
  */
 export const gatewayModelAccounts: WorkboardModelAccounts = {
-  async hasUsableAccount(config, agentId, now) {
+  async accountFreeAt(config, agentId, now) {
     const {
-      isProfileInCooldown,
       loadAuthProfileStoreForRuntimeAsync,
       resolveAgentDir,
       resolveAuthProfileOrder,
+      resolveProfileUnusableUntilForDisplay,
     } = await loadAuthRuntime();
     const store = await loadAuthProfileStoreForRuntimeAsync(resolveAgentDir(config, agentId), {
       readOnly: true,
       config,
       externalCli: { mode: "none" },
     });
-    return resolveAuthProfileOrder({
+    const ends = resolveAuthProfileOrder({
       cfg: config,
       store,
       provider: NODE_TICKET_AUTH_PROVIDER,
       readinessMode: "read-only",
-    }).some((profileId) => !isProfileInCooldown(store, profileId, now));
+    }).map((profileId) => resolveProfileUnusableUntilForDisplay(store, profileId) ?? 0);
+    return ends.length === 0 ? undefined : Math.max(now, Math.min(...ends));
   },
 };
 
@@ -64,39 +68,63 @@ function limitedTwice(card: WorkboardCard, now: number): boolean {
   return resetsAt !== undefined && resetsAt > now;
 }
 
+/** A node ticket held until its agent's Claude accounts reset. */
+export type NodeUsageLimitHold = { agentId: string; resetsAt: number };
+
 /**
- * Nodes held for a usage limit. A usage limit cools down the Gateway account
- * that hit it, so a ticket whose agent still has another account outside
- * cooldown starts there instead of waiting out the reset.
+ * The node tickets among `candidates` that wait for their agent's Claude
+ * accounts, on whichever node they run. An agent is held until its accounts
+ * leave cooldown and the resets its queued tickets name (from `cards`) pass.
+ * A ticket whose agent has an account outside cooldown starts on it, unless
+ * a queued ticket's retry on that account hit the limit again.
  */
 export async function nodeUsageLimitHolds(
   cards: readonly WorkboardCard[],
+  candidates: readonly WorkboardCard[],
   now: number,
   accounts: WorkboardModelAccounts,
   assertOwnerCurrent: (() => void) | undefined,
-): Promise<Map<string, number>> {
-  const limited = cards.filter((card) => (card.startRequest?.usageLimitResetsAt ?? 0) > now);
-  if (limited.length === 0) {
+): Promise<Map<string, NodeUsageLimitHold>> {
+  if (candidates.length === 0) {
     return new Map();
   }
   const config = await captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })();
-  const byAgent = new Map<string, Promise<boolean>>();
-  const released = new Set<string>();
-  for (const card of limited) {
-    if (limitedTwice(card, now)) {
+  const agentOf = (card: WorkboardCard) =>
+    resolveSessionAgentId({ config, sessionKey: workboardSessionKeyForCard(card) });
+  const named = new Map<string, { resetsAt: number; limitedTwice: number }>();
+  for (const card of cards) {
+    const resetsAt = card.startRequest?.usageLimitResetsAt;
+    if (resetsAt === undefined || resetsAt <= now || card.metadata?.archivedAt) {
       continue;
     }
-    const agentId = resolveSessionAgentId({ config, sessionKey: workboardSessionKeyForCard(card) });
-    if (!byAgent.has(agentId)) {
-      // An unreadable account store keeps the hold, as before accounts were consulted.
-      byAgent.set(
+    const agentId = agentOf(card);
+    const entry = named.get(agentId) ?? { resetsAt: 0, limitedTwice: 0 };
+    named.set(agentId, {
+      resetsAt: Math.max(entry.resetsAt, resetsAt),
+      limitedTwice: limitedTwice(card, now)
+        ? Math.max(entry.limitedTwice, resetsAt)
+        : entry.limitedTwice,
+    });
+  }
+  const until = new Map<string, number>();
+  const holds = new Map<string, NodeUsageLimitHold>();
+  for (const card of candidates) {
+    const agentId = agentOf(card);
+    if (!until.has(agentId)) {
+      // An unreadable account store leaves the resets the queued tickets name.
+      const freeAt = await accounts.accountFreeAt(config, agentId, now).catch(() => undefined);
+      const reset = named.get(agentId);
+      until.set(
         agentId,
-        accounts.hasUsableAccount(config, agentId, now).catch(() => false),
+        freeAt !== undefined && freeAt <= now
+          ? (reset?.limitedTwice ?? 0)
+          : Math.max(freeAt ?? 0, reset?.resetsAt ?? 0),
       );
     }
-    if (await byAgent.get(agentId)) {
-      released.add(card.id);
+    const resetsAt = until.get(agentId) ?? 0;
+    if (resetsAt > now) {
+      holds.set(card.id, { agentId, resetsAt });
     }
   }
-  return nodeTicketUsageLimits(cards, now, released);
+  return holds;
 }

@@ -21,6 +21,7 @@ import {
 } from "./dispatcher-workspace.js";
 import {
   gatewayModelAccounts,
+  type NodeUsageLimitHold,
   nodeUsageLimitHolds,
   type WorkboardModelAccounts,
 } from "./node-ticket-accounts.js";
@@ -128,7 +129,7 @@ type WorkboardDispatchStartParams = {
   worktrees?: WorkboardWorktreeRuntime;
   /** Gateway access for cards whose execution target is a paired node. */
   nodeTickets?: WorkboardNodeTicketRuntime;
-  /** Which agents the Gateway can still run on another model account. */
+  /** When the Gateway can next run each agent on one of its model accounts. */
   modelAccounts?: WorkboardModelAccounts;
   options?: WorkboardDispatchStartOptions;
 };
@@ -162,7 +163,7 @@ function selectStartableCards(
   now: number,
   mode: "scheduled" | "exact",
   nodeTicketSlots: ReadonlyMap<string, WorkboardNodeTicketSlot>,
-  usageLimits: ReadonlyMap<string, number>,
+  usageLimits: ReadonlyMap<string, NodeUsageLimitHold>,
   ownerSlots: {
     active: ReadonlyMap<string, number>;
     limit: (card: WorkboardCard) => number;
@@ -190,8 +191,7 @@ function selectStartableCards(
     const placement =
       nodeTicketSlot && workboardSlotPlacement(nodeTicketOccupants, nodeTicketSlot, now);
     const nodeTicketFull = placement?.full;
-    const nodeId = nodeTicketSlot && (placement?.target ?? nodeTicketTarget(card))?.nodeId;
-    const resetsAt = nodeId ? usageLimits.get(nodeId) : undefined;
+    const usageLimit = nodeTicketSlot && usageLimits.get(card.id);
     const claimRefusal = mode === "exact" ? workboardClaimRefusal(card, false) : undefined;
     const parentsWait =
       nodeTicketSlot &&
@@ -226,8 +226,8 @@ function selectStartableCards(
       cardRefusal !== undefined
         ? undefined
         : (parentsWait ??
-          (nodeId && resetsAt !== undefined
-            ? { kind: "usage_limit", nodeId, resetsAt }
+          (usageLimit
+            ? { kind: "usage_limit", ...usageLimit }
             : nodeTicketSlot && nodeTicketFull
               ? { kind: "slot", slot: nodeTicketSlot, full: nodeTicketFull }
               : undefined));
@@ -354,11 +354,10 @@ async function runWorkboardDispatch(
   const maxAttempts = maxStarts * 2;
   let attemptedStarts = 0;
 
-  const nodeTicketSlots = await params.store.nodeTicketSlots(
-    candidates.filter(
-      (card) => isWorkboardNodeTicket(card) && (directCard || card.status === "ready"),
-    ),
+  const nodeTicketCandidates = candidates.filter(
+    (card) => isWorkboardNodeTicket(card) && (directCard || card.status === "ready"),
   );
+  const nodeTicketSlots = await params.store.nodeTicketSlots(nodeTicketCandidates);
   const selection = selectStartableCards(
     cards,
     maxStarts,
@@ -369,6 +368,7 @@ async function runWorkboardDispatch(
     nodeTicketSlots,
     await nodeUsageLimitHolds(
       cards,
+      nodeTicketCandidates,
       now,
       params.modelAccounts ?? gatewayModelAccounts,
       assertOwnerCurrent,

@@ -19,13 +19,13 @@ import type { WorkboardStore } from "./store.js";
 /**
  * Why an exact node-ticket start queues instead of refusing: its parents are
  * not done or their PRs are not merged, or an open ticket touches the same
- * paths, with the refusal a start without the queue gets; its node's login
- * waits for a usage limit to reset; or its slot is full.
+ * paths, with the refusal a start without the queue gets; its agent's Claude
+ * accounts wait for a usage limit to reset; or its slot is full.
  */
 export type NodeTicketStartWait =
   | { kind: "dependencies"; refusal: string }
   | { kind: "touches"; tickets: OverlappingTicket[] }
-  | { kind: "usage_limit"; nodeId: string; resetsAt: number }
+  | { kind: "usage_limit"; agentId: string; resetsAt: number }
   | { kind: "slot"; slot: WorkboardNodeTicketSlot; full: WorkboardSlotFull };
 
 /**
@@ -75,35 +75,6 @@ export function nodeTicketStartRequestPatch(
       },
     },
   };
-}
-
-/**
- * The nodes whose login hit a provider usage limit, each with when it
- * resets, read from the queued tickets that carry that reset. Nothing starts
- * on such a node until then, since every run there would fail the same way.
- * A released ticket's agent has another account the Gateway runs its next
- * turn on, so its limit holds nothing.
- */
-export function nodeTicketUsageLimits(
-  cards: readonly WorkboardCard[],
-  now: number,
-  released: ReadonlySet<string> = new Set(),
-): Map<string, number> {
-  const limits = new Map<string, number>();
-  for (const card of cards) {
-    const resetsAt = card.startRequest?.usageLimitResetsAt;
-    const nodeId = nodeTicketTarget(card)?.nodeId;
-    if (
-      nodeId &&
-      resetsAt !== undefined &&
-      resetsAt > now &&
-      !card.metadata?.archivedAt &&
-      !released.has(card.id)
-    ) {
-      limits.set(nodeId, Math.max(resetsAt, limits.get(nodeId) ?? 0));
-    }
-  }
-  return limits;
 }
 
 /** A usage-limit reset as notices name it, in UTC. */
@@ -202,7 +173,7 @@ export function nodeTicketStartWaitRefusal(wait: NodeTicketStartWait): string {
     case "touches":
       return `Card waits for open tickets touching the same paths to merge: ${overlapList(wait.tickets)}.`;
     case "usage_limit":
-      return `The model login on node ${wait.nodeId} hit its usage limit; nothing starts there until it resets at ${formatUsageLimitReset(wait.resetsAt)}.`;
+      return `The Claude accounts of agent ${wait.agentId} hit their usage limit; none of its node tickets starts until the reset at ${formatUsageLimitReset(wait.resetsAt)}.`;
     default:
       return workboardSlotBusyMessage(wait.slot, wait.full);
   }
@@ -293,7 +264,7 @@ export function nodeTicketStartWaitNotice(
     return `${what} waits for open tickets touching the same paths: ${overlapList(wait.tickets)}. It starts once their PRs are merged or closed (the board reads PR states from GitHub every 10 minutes) or they are archived, and a node-ticket slot is free.`;
   }
   if (wait.kind === "usage_limit") {
-    return `${what} waits for the model login on node ${wait.nodeId}, which hit its usage limit; it starts after the reset at ${formatUsageLimitReset(wait.resetsAt)}.`;
+    return `${what} waits for the Claude accounts of agent ${wait.agentId}, which hit their usage limit; it starts after the reset at ${formatUsageLimitReset(wait.resetsAt)}.`;
   }
   if (wait.kind === "dependencies") {
     const byId = new Map(cards.map((entry) => [entry.id, entry]));

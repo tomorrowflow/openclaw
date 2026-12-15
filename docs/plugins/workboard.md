@@ -2121,17 +2121,19 @@ queued, with one comment quoting the error and naming the reset; the next run
 reuses its worktree. The reset is the time the error names, read in its time
 zone as the next such time (five minutes from now when that time passed in the
 last 15 minutes), or 30 minutes later when the error names none.
-Until the reset, nothing starts on that node: the queue skips its tickets, a
-scheduled pass leaves them in `ready`, and the operator's **Start** queues with
-a comment naming the reset. Tickets on other nodes keep starting, but a
-multi-node route waits while the node it would place on is paused. The lifecycle sweep
-runs every minute, so the queue starts again within a minute after the reset.
-The hold applies only while the ticket's agent has no other Claude account to
-run on. A usage limit puts the Gateway account that hit it in cooldown, so when
-the agent's account order (`openclaw models auth order set --agent <id>
+Until the reset, no node ticket of that agent starts, on any node: the queue
+skips them, a scheduled pass leaves them in `ready`, and the operator's
+**Start** queues with a comment naming the reset. Tickets of other agents keep
+starting, on that node too. The lifecycle sweep runs every minute, so the queue
+starts again within a minute after the reset.
+The hold follows the agent's Claude accounts in the Gateway. A usage limit
+cools the account that hit it down until the reset the error names, and the
+dispatcher reads that cooldown before it picks the next ticket, so a ticket of
+the same agent waits even before the failed run's card is requeued. When the
+agent's account order (`openclaw models auth order set --agent <id>
 --provider anthropic ...`) lists another account outside cooldown, the queued
 ticket starts on the next pass and the Gateway runs it on that account. With
-two subscriptions in the order, a node pauses only once both are limited.
+two subscriptions in the order, the agent waits only once both are limited.
 Any other failed run blocks its card with the run's error as the comment.
 
 The request is a row in the Workboard database's `workboard_start_requests`

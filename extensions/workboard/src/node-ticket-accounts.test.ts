@@ -3,9 +3,11 @@ import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it } from "vitest";
 import { gatewayModelAccounts } from "./node-ticket-accounts.js";
 
+const HOUR = 60 * 60 * 1000;
+
 it.each([
-  { cooling: ["anthropic:work"], usable: true },
-  { cooling: ["anthropic:work", "anthropic:home"], usable: false },
+  { cooling: { "anthropic:work": 2 * HOUR }, freeIn: 0 },
+  { cooling: { "anthropic:work": 2 * HOUR, "anthropic:home": HOUR }, freeIn: HOUR },
 ])("reads the agent's Claude accounts from its auth store (cooling: $cooling)", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const now = Date.parse("2026-11-28T12:00:00Z");
@@ -24,15 +26,15 @@ it.each([
         },
         order: { anthropic: ["anthropic:work", "anthropic:home"] },
         usageStats: Object.fromEntries(
-          row.cooling.map((id) => [
+          Object.entries(row.cooling).map(([id, ms]) => [
             id,
-            { cooldownUntil: now + 60 * 60 * 1000, cooldownReason: "rate_limit" },
+            { cooldownUntil: now + ms, cooldownReason: "rate_limit" },
           ]),
         ),
       },
       "dev",
     );
 
-    expect(await gatewayModelAccounts.hasUsableAccount(config, "dev", now)).toBe(row.usable);
+    expect(await gatewayModelAccounts.accountFreeAt(config, "dev", now)).toBe(now + row.freeIn);
   });
 });
