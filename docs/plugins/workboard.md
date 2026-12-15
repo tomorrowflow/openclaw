@@ -1578,9 +1578,10 @@ model on its own, so a verdict always comes from a model the board names
    the reason, including GitHub's validation errors; move it to `done` again
    to retry, or to `todo` to rework the round instead. Archive a card instead of
    moving it to `done` to close it without a PR.
-   **Agent acceptance at rung b:** an agent's Workboard tools (every one that
-   can set `done`, such as `workboard_move`, `workboard_release` with a
-   status, and `workboard_complete`) can move an imported ticket to `done` only when the
+   **Agent acceptance at rung b:** an agent moves an imported ticket to `done`
+   with `workboard_move`; an accept through `workboard_release` with a status
+   or `workboard_complete` is refused, because only `workboard_move` runs the
+   base branch check first. The move succeeds only when the
    card's class is at rung b on the board at that moment, the round itself
    ran at rung b, and an agent posted `Verdict: accept` or
    `Verdict: rework: <finding>` since the import. On a board with a
