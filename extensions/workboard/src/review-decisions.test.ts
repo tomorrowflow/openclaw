@@ -186,6 +186,27 @@ it("counts a verdict posted before a retried decision, and drops a re-run verifi
   ]);
 });
 
+it("records a verification that could not run or left no report on its decision row", () => {
+  const card = { reviewDecisions: [] } as unknown as WorkboardCard;
+  const base = {
+    phase: "done" as const,
+    round: 0,
+    headCommit: "c".repeat(40),
+    startedAt: 11,
+    endedAt: 12,
+    verdict: "error" as const,
+    summary: "",
+    findings: [],
+  };
+  const [notRun] = withVerificationDecision(card, "verification", { ...base, notRun: true });
+  const [missing] = withVerificationDecision(card, "crossVerification", {
+    ...base,
+    reportMissing: true,
+  });
+  expect(notRun).toMatchObject({ kind: "verification", notRun: true });
+  expect(missing).toMatchObject({ kind: "cross_verification", reportMissing: true });
+});
+
 sqliteOnly(
   "upgrades a schema 5 file: published rounds and a waiting round become rows",
   async () => {
