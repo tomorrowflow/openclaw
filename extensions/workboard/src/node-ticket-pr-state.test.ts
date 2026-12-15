@@ -440,6 +440,28 @@ describe("node ticket PR state sync", () => {
     expect(ticket.gateway.respond.mock.calls.slice(sessions)).toEqual([]);
   });
 
+  it("starts a queued conflict round once the parent it waited on is done", async () => {
+    const ticket = await publishedTicket();
+    const parent = await ticket.store.create({ title: "Parent", boardId: "app", status: "done" });
+    await ticket.store.linkCards(parent.id, ticket.card.id);
+    await ticket.store.move(parent.id, "todo", undefined);
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+    await ticket.handoffs.resume(ticket.warn);
+    const queued = await ticket.store.get(ticket.card.id);
+    expect(queued?.status).toBe("todo");
+    expect(queued?.startRequest).toMatchObject({ source: "reopen" });
+
+    await ticket.store.move(parent.id, "done", undefined);
+    await ticket.handoffs.resume(ticket.warn);
+    await ticket.handoffs.resume(ticket.warn);
+
+    const started = await ticket.store.get(ticket.card.id);
+    expect(started?.status).toBe("running");
+    expect(started?.startRequest).toBeUndefined();
+  });
+
   it("does not reread a queued conflict round's PR while another ticket's usage limit holds its node", async () => {
     const ticket = await publishedTicket();
     ticket.github.openPulls.push(PR);

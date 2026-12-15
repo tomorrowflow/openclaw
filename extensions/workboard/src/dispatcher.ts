@@ -312,7 +312,7 @@ async function runWorkboardDispatch(
   const directCard = !directCardId
     ? undefined
     : probe
-      ? await params.store.get(directCardId)
+      ? await params.store.previewStart(directCardId, now)
       : await params.store.prepareStart(directCardId, now, assertOwnerCurrent);
   const queue = directCard ? params.options?.queue : undefined;
   if ((queue === "drain" || probe) && !directCard?.startRequest) {
