@@ -67,13 +67,14 @@ export async function reopenNodeTicket(params: {
     rework && worktree?.handoff?.phase === "published" ? worktree.handoff : undefined;
   const pull = published ? await readReworkPullRequest(params.github, card) : undefined;
   const live = pull && !("error" in pull) ? pull : undefined;
+  // Workboard's own comments, the conflict notice among them, carry no source.
+  const noFeedback = (current: WorkboardCard) =>
+    nodeTicketReviewComments(current).every((comment) => comment.source === undefined);
   const conflictCleared =
     published?.conflictReworkAt !== undefined &&
     live?.conflicts === false &&
     live.head !== undefined &&
-    nodeTicketReviewComments(card).every(
-      (comment) => comment.createdAt === published.conflictReworkAt,
-    );
+    noFeedback(card);
   const stale = conflictCleared && live.head === published.headCommit;
   if (stale && published.conflictReworkFromDone) {
     const unmarked = await unmarkPullRequestRework(params.github, live);
@@ -87,7 +88,8 @@ export async function reopenNodeTicket(params: {
       ]
         .filter(Boolean)
         .join(" "),
-      applies: (current) => nodeTicketReopen(current, params.now())?.kind === "rework",
+      applies: (current) =>
+        nodeTicketReopen(current, params.now())?.kind === "rework" && noFeedback(current),
     });
     return;
   }
@@ -128,7 +130,7 @@ export async function reopenNodeTicket(params: {
       // The conflict notice still counts as review until this notice passes it.
       applies: (current) => {
         const still = nodeTicketReopen(current, params.now());
-        return stale ? still?.kind === "rework" : still?.reviewed === false;
+        return stale ? still?.kind === "rework" && noFeedback(current) : still?.reviewed === false;
       },
     });
     return;
