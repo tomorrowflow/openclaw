@@ -436,18 +436,6 @@ export async function finalizeCronRun(params: {
     messageToolSentTargets: finalRunResult.messagingToolSentTargets,
   });
   const hasIntentionalSilentReply = replyDisposition === "silent";
-  // Opt-in: a run that ends with nothing to say has failed. NO_REPLY ("silent") stays success.
-  const emptyReplyError =
-    prepared.agentPayload?.failOnEmptyReply === true &&
-    replyDisposition === "empty" &&
-    deliveryDisposition.kind === "empty" &&
-    !hasFatalErrorPayload &&
-    !pendingContinuation &&
-    !spawnOnlyHandoff &&
-    !params.automationResult &&
-    !finalRunResult.didSendViaMessagingTool
-      ? "The run ended with an empty reply."
-      : undefined;
   if (hasFatalStructuredErrorPayload && prepared.deliveryRequested) {
     // Structured run error payloads belong in cron state and failure alerts,
     // not the normal completion announce path where provider JSON can leak.
@@ -487,8 +475,7 @@ export async function finalizeCronRun(params: {
     resolvedDelivery: prepared.resolvedDelivery,
     deliveryPlan: prepared.deliveryPlan,
     deliveryRequested: prepared.deliveryRequested,
-    undeliveredRunStatus:
-      hasFatalErrorPayload || pendingPresentationWarningError || emptyReplyError ? "error" : "ok",
+    undeliveredRunStatus: hasFatalErrorPayload || pendingPresentationWarningError ? "error" : "ok",
     executionReplyAlreadyVisible:
       prepared.inputProvenance === undefined &&
       prepared.agentSessionKey === prepared.runSessionKey &&
@@ -532,9 +519,6 @@ export async function finalizeCronRun(params: {
   if (pendingPresentationWarningError && deliveryResult.delivered !== true) {
     hasFatalErrorPayload = true;
     embeddedRunError = pendingPresentationWarningError;
-  } else if (emptyReplyError) {
-    hasFatalErrorPayload = true;
-    embeddedRunError = emptyReplyError;
   }
   return resolveRunOutcome({ ...deliveryResult, delivery: deliveryTrace });
 }

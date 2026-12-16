@@ -59,7 +59,6 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
     typeof payload.lightContext === "boolean" ||
     typeof payload.skipIfScratchEmpty === "boolean" ||
     typeof payload.includeReasoning === "boolean" ||
-    typeof payload.failOnEmptyReply === "boolean" ||
     typeof payload.allowUnsafeExternalContent === "boolean"
   );
 }
@@ -169,7 +168,6 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       delete next.lightContext;
       delete next.skipIfScratchEmpty;
       delete next.includeReasoning;
-      delete next.failOnEmptyReply;
       delete next.allowUnsafeExternalContent;
     }
     if (kind !== "command") {

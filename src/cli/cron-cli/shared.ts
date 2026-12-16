@@ -551,8 +551,6 @@ function formatCronPolicies(job: CronJob): string {
   const skipEmpty = job.payload?.kind === "agentTurn" ? job.payload.skipIfScratchEmpty : undefined;
   const includeReasoning =
     job.payload?.kind === "agentTurn" ? job.payload.includeReasoning : undefined;
-  const failOnEmptyReply =
-    job.payload?.kind === "agentTurn" ? job.payload.failOnEmptyReply : undefined;
   return sanitizeTerminalText(
     [
       active
@@ -563,7 +561,6 @@ function formatCronPolicies(job: CronJob): string {
       job.delivery?.directPolicy ? `direct policy=${job.delivery.directPolicy}` : undefined,
       skipEmpty !== undefined ? `skip if scratch empty=${skipEmpty}` : undefined,
       includeReasoning !== undefined ? `include reasoning=${includeReasoning}` : undefined,
-      failOnEmptyReply !== undefined ? `fail on empty reply=${failOnEmptyReply}` : undefined,
     ]
       .filter((value) => value !== undefined)
       .join("; "),

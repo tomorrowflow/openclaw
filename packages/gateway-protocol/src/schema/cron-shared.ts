@@ -36,7 +36,6 @@ export function cronAgentTurnPayloadSchema<
     lightContext: Type.Optional(Type.Boolean()),
     skipIfScratchEmpty: Type.Optional(Type.Boolean()),
     includeReasoning: Type.Optional(Type.Boolean()),
-    failOnEmptyReply: Type.Optional(Type.Boolean()),
     toolsAllow: Type.Optional(params.toolsAllow),
     // Server-managed marker for auto-stamped defaults; persisted so CLI cron
     // runs can drop only the cap that was never user-explicit.

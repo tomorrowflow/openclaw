@@ -60,9 +60,6 @@ The weekly Skill Workshop curator (declaration key `skill-collection-review:<age
 <ParamField path="--include-reasoning" type="boolean">
   Include reasoning returned by the agent alongside a meaningful result. Reasoning alone does not turn a quiet check into a notification. Use `--no-include-reasoning` to keep it out of delivery. This is separate from the model's thinking level.
 </ParamField>
-<ParamField path="--fail-on-empty-reply" type="boolean">
-  Record a run that ends with an empty reply as failed, with the error "The run ended with an empty reply." The failure alert fires, and a condition trigger keeps its previous state so the next evaluation fires again. An intentional `NO_REPLY`, a structured automation result, a message-tool send, or a handed-off child run still counts as success. Off by default; use `--no-fail-on-empty-reply` to turn it off. Stored as `payload.failOnEmptyReply`.
-</ParamField>
 <ParamField path="--tools" type="string">
   Restrict which tools the job can use, for example `--tools exec,read`. Pass `--tools ""` for an empty allowlist that disables all agent tools, including tools used by a condition trigger.
 </ParamField>

@@ -452,8 +452,7 @@ export function registerCronEditCommand(cron: Command) {
             Boolean(opts.clearThinking) ||
             typeof opts.lightContext === "boolean" ||
             typeof opts.skipIfScratchEmpty === "boolean" ||
-            typeof opts.includeReasoning === "boolean" ||
-            typeof opts.failOnEmptyReply === "boolean";
+            typeof opts.includeReasoning === "boolean";
           const hasScriptSpecificPayloadField =
             Boolean(scriptPath) ||
             scriptTimeoutSeconds !== undefined ||
@@ -488,7 +487,6 @@ export function registerCronEditCommand(cron: Command) {
           for (const [key, flag] of [
             ["skipIfScratchEmpty", "skip-if-scratch-empty"],
             ["includeReasoning", "include-reasoning"],
-            ["failOnEmptyReply", "fail-on-empty-reply"],
           ] as const) {
             if (
               typeof opts[key] === "boolean" &&
@@ -520,7 +518,6 @@ export function registerCronEditCommand(cron: Command) {
             assignIf(payload, "lightContext", opts.lightContext);
             assignIf(payload, "skipIfScratchEmpty", opts.skipIfScratchEmpty);
             assignIf(payload, "includeReasoning", opts.includeReasoning);
-            assignIf(payload, "failOnEmptyReply", opts.failOnEmptyReply);
           } else if (payloadKind === "command") {
             payload = {
               kind: "command",
