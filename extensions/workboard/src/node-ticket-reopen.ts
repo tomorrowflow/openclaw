@@ -218,9 +218,9 @@ export async function drainStartQueue(params: {
   if (!failure || queued || failure.changed) {
     return queuedForSlot;
   }
-  // A start that claimed the card already blocked it on failure.
+  // A start that claimed the card already blocked it on failure, or queued it again.
   const current = await params.store.get(params.card.id);
-  if (!current?.startRequest) {
+  if (current?.startRequest?.requestedAt !== params.card.startRequest?.requestedAt) {
     return undefined;
   }
   await params.store.block(

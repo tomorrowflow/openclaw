@@ -1108,15 +1108,9 @@ class at another rung, a ticket that already ran (its next round starts from
 the review decision), or the ceiling, with the time the next start is
 possible. A start request that was cancelled, for example by moving the card
 to backlog, still counts toward the ceiling. A start whose node went away
-before the round produced anything does not count: its run failed with
-`node disconnected` or `node not connected` (a deploy restarting the node,
-for example) and left no report. Once the card is back in todo or ready, the
-agent can start it again as the same first round, and the run continues in
-the worktree it left. A run that failed with its own error, or after it
-reported, counts. A node that drops mid-round reads the same on the card as
-one that drops before the round, so that start is also free. Saving refuses
-an `agentId` that is not a canonical agent id. `agentStarts: null` takes the
-grant back.
+before the round reported is [queued again once](#queued-starts) by the
+board, and the retry takes no slot of its own. Saving refuses an `agentId`
+that is not a canonical agent id. `agentStarts: null` takes the grant back.
 `rungs` reads the board's class rungs and the card's `class:` label, so it
 binds only an agent that cannot change them: leave `workboard_class_rung` out
 of that agent's tool policy, since it can set any class to any rung.
@@ -2313,14 +2307,26 @@ and waits once its retry hits the limit again.
 When reading the accounts takes longer than 5 seconds, the pass logs a warning
 and holds tickets only until the resets of queued tickets, so a stuck read
 does not stall the board.
+A node ticket whose node went away before its round reported is queued again
+once, with the source `node_gone_retry` and a comment quoting the error. That
+is a run that failed with `node disconnected` or `node not connected`, or a
+launch the dispatcher could not start because the node was not connected (a
+deploy restarting the node, for example). The retry runs the same round in
+the worktree it left: a rework or answer round stays that round. The queue
+holds it until the node is connected again, so it does not fail on the same
+restart. Only the first failure since the card's last run that ended well
+retries. A round that loses its node again, or a node drop after another
+failure, blocks the card with the error.
 Any other failed run blocks its card with the run's error as the comment.
 
 The request is a row in the Workboard database's `workboard_start_requests`
 table, and a card has at most one open row. Card reads return the open row as
 the card's `startRequest`, with its `requestedAt` and its `source`: `operator`,
-`reopen`, `merge_wait`, or `usage_limit_retry`. Only the
-operator's start, a reviewed reopen, a scheduled pass waiting on parent PRs,
-overlapping tickets, or the agent's Claude accounts, and a run that hit a usage limit (which adds `usageLimitResetsAt`) set it;
+`agent`, `reopen`, `merge_wait`, `usage_limit_retry`, or `node_gone_retry`.
+Only the operator's start, an agent's start, a reviewed reopen, a scheduled
+pass waiting on parent PRs, overlapping tickets, or the agent's Claude
+accounts, a run that hit a usage limit (which adds `usageLimitResetsAt`), and
+a round whose node went away set it;
 card updates, agent tools, and creates cannot. To cancel a queued start, move the card to `backlog`. Moving it
 away from `todo` or `ready`, archiving it, or a claim closes the request, and
 moving the card back does not restore it; start it again to requeue. A closed

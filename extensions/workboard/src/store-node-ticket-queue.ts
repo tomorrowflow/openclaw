@@ -6,27 +6,6 @@ import { workboardClassRung } from "./store-constants.js";
 import { WorkboardWorkflowStore } from "./store-workflow.js";
 
 const AGENT_START_WINDOW_MS = 24 * 60 * 60 * 1000;
-const NODE_GONE = /\bnode (?:disconnected|not connected)\b/;
-
-/**
- * Whether the card's last run, started at or after `since`, ended before it
- * produced a round because its node went away, as when a deploy restarts it:
- * the run failed on the node disconnecting or not being connected, and the
- * worktree holds no report or round. A run that failed on its own error, or
- * after it reported, produced its round.
- */
-function nodeLeftBeforeRound(card: WorkboardCard, since = 0): boolean {
-  const worktree = card.metadata?.automation?.target?.worktree;
-  const attempt = card.metadata?.attempts?.at(-1);
-  return (
-    !card.startRequest &&
-    !worktree?.handoff &&
-    !worktree?.rounds?.length &&
-    attempt?.status === "blocked" &&
-    attempt.startedAt >= since &&
-    NODE_GONE.test(attempt.error ?? "")
-  );
-}
 
 export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   /**
@@ -72,8 +51,6 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
    * at most `perDay` starts in any 24 hours. The queue starts it like the
    * operator's queued Start; `agentStart` stays on the card so the trust KPIs
    * can tell who started it. An agent start of a queued card changes nothing.
-   * A start whose node went away before the round neither counts nor makes the
-   * ticket one that already ran, so the agent starts it again.
    */
   async requestAgentNodeTicketStart(id: string, agentId: string): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
@@ -100,7 +77,7 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
       if (!target) {
         throw new Error("Only node tickets start through the start queue.");
       }
-      if (target.worktree && !nodeLeftBeforeRound(card)) {
+      if (target.worktree) {
         throw new Error(
           "This ticket already ran; its next round starts from the review decision, not a start.",
         );
@@ -115,11 +92,7 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
       const recent = (await this.list({ boardId }))
         .flatMap((entry) => {
           const start = entry.metadata?.automation?.agentStart;
-          return start?.agentId === agentId &&
-            start.requestedAt > since &&
-            !nodeLeftBeforeRound(entry, start.requestedAt)
-            ? [start.requestedAt]
-            : [];
+          return start?.agentId === agentId && start.requestedAt > since ? [start.requestedAt] : [];
         })
         .toSorted((a, b) => a - b);
       const oldest = recent[0];

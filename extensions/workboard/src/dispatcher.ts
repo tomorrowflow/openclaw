@@ -741,6 +741,7 @@ async function runWorkboardDispatch(
             { ownerId, token: claimValue },
           );
         }
+        await params.store.settleLaunchFailure(card.id, message);
       } catch {
         // Leave the original start failure visible; dispatch will diagnose stale claims later.
       }

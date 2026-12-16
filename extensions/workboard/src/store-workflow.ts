@@ -15,7 +15,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { runFailurePatch } from "./run-failure.js";
+import { nodeGoneRetryPatch, runFailurePatch } from "./run-failure.js";
 import { deriveChildIdempotencyKey } from "./store-automation.js";
 import {
   appendComment,
@@ -633,6 +633,19 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         { allowAutomationLaunch: true },
       );
       return result.updated ? result.card : undefined;
+    });
+  }
+
+  /**
+   * Settles a launch the dispatcher blocked before its run started: a node
+   * that was not connected queues the ticket once more, as a run's node drop
+   * does ({@link nodeGoneRetryPatch}).
+   */
+  async settleLaunchFailure(id: string, error: string): Promise<void> {
+    await this.enqueueMutation(async () => {
+      await this.updateLatestCard(id, (card) => nodeGoneRetryPatch(card, error, Date.now()), {
+        allowAutomationLaunch: true,
+      });
     });
   }
 
