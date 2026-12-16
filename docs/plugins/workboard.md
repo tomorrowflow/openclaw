@@ -1107,8 +1107,16 @@ a raw metadata patch cannot set. A refusal names the limit: another agent, a
 class at another rung, a ticket that already ran (its next round starts from
 the review decision), or the ceiling, with the time the next start is
 possible. A start request that was cancelled, for example by moving the card
-to backlog, still counts toward the ceiling. Saving refuses an `agentId` that
-is not a canonical agent id. `agentStarts: null` takes the grant back.
+to backlog, still counts toward the ceiling. A start whose node went away
+before the round produced anything does not count: its run failed with
+`node disconnected` or `node not connected` (a deploy restarting the node,
+for example) and left no report. Once the card is back in todo or ready, the
+agent can start it again as the same first round, and the run continues in
+the worktree it left. A run that failed with its own error, or after it
+reported, counts. A node that drops mid-round reads the same on the card as
+one that drops before the round, so that start is also free. Saving refuses
+an `agentId` that is not a canonical agent id. `agentStarts: null` takes the
+grant back.
 `rungs` reads the board's class rungs and the card's `class:` label, so it
 binds only an agent that cannot change them: leave `workboard_class_rung` out
 of that agent's tool policy, since it can set any class to any rung.
