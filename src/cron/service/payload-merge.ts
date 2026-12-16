@@ -111,6 +111,9 @@ function mergePayloadFields(existing: CronPayload, patch: CronPayloadPatch): Cro
     if (typeof patch.includeReasoning === "boolean") {
       next.includeReasoning = patch.includeReasoning;
     }
+    if (typeof patch.failOnEmptyReply === "boolean") {
+      next.failOnEmptyReply = patch.failOnEmptyReply;
+    }
     if (typeof patch.allowUnsafeExternalContent === "boolean") {
       next.allowUnsafeExternalContent = patch.allowUnsafeExternalContent;
     }

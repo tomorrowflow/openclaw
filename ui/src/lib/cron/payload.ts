@@ -71,6 +71,9 @@ export function buildCronPayload(
     ...(cloned?.allowUnsafeExternalContent !== undefined
       ? { allowUnsafeExternalContent: cloned.allowUnsafeExternalContent }
       : {}),
+    ...(cloned?.failOnEmptyReply !== undefined
+      ? { failOnEmptyReply: cloned.failOnEmptyReply }
+      : {}),
     ...(form.payloadIncludeReasoning || original?.includeReasoning !== undefined
       ? { includeReasoning: form.payloadIncludeReasoning }
       : {}),

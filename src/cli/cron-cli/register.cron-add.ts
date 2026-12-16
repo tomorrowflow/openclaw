@@ -199,6 +199,11 @@ export function registerCronAddCommand(cron: Command) {
                   "--include-reasoning/--no-include-reasoning require --message",
                 );
               }
+              if (typeof opts.failOnEmptyReply === "boolean" && !message) {
+                throw new CronCliError(
+                  "--fail-on-empty-reply/--no-fail-on-empty-reply require --message",
+                );
+              }
               if (systemEvent) {
                 if (opts.timeoutSeconds !== undefined) {
                   assertCronTimeoutSupported("systemEvent");
@@ -267,6 +272,9 @@ export function registerCronAddCommand(cron: Command) {
                   : {}),
                 ...(typeof opts.includeReasoning === "boolean"
                   ? { includeReasoning: opts.includeReasoning }
+                  : {}),
+                ...(typeof opts.failOnEmptyReply === "boolean"
+                  ? { failOnEmptyReply: opts.failOnEmptyReply }
                   : {}),
                 toolsAllow,
               };
