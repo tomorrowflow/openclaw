@@ -2,8 +2,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
-import { createNodeGateway, NODE_TARGET } from "./node-ticket.test-support.js";
+import { createNodeGateway, endedSession, NODE_TARGET } from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
@@ -52,7 +53,19 @@ describe("agent starts", () => {
       );
       return await tool.execute("call", { id });
     };
-    return { store, handoffs, create, startAs };
+    const failRun = async (id: string, error: string) => {
+      const running = expectDefined(await store.get(id), "running card");
+      const { sessionKey, runId } = expectDefined(running.execution, "execution");
+      await syncWorkboardAgentEnded({
+        store,
+        event: { runId, success: false, error, messages: [] },
+        context: { runId, sessionKey },
+        readSessions: endedSession(false),
+      });
+      expect((await store.get(id))?.status).toBe("blocked");
+      await store.move(id, "todo", undefined);
+    };
+    return { store, handoffs, create, startAs, failRun };
   }
 
   it("starts the agent's card through the queue and counts it apart in the trust KPIs", async () => {
@@ -105,5 +118,36 @@ describe("agent starts", () => {
     const after = await store.get(idea.id);
     expect(after?.status).toBe("backlog");
     expect(after?.startRequest).toBeUndefined();
+  });
+
+  it("frees the slot of a start whose node disconnected before it produced a round, and starts it again", async () => {
+    const { store, handoffs, create, startAs, failRun } = await board();
+    const dropped = await create("Fix the upload retry");
+    await startAs("chef", dropped.id);
+    await handoffs.resume(vi.fn());
+    await failRun(dropped.id, "node disconnected (agent.cli.claude.run.v1)");
+
+    await startAs("chef", (await create("Fix the upload timeout")).id);
+    await startAs("chef", dropped.id);
+    await handoffs.resume(vi.fn());
+
+    const retried = await store.get(dropped.id);
+    expect(retried?.status).toBe("running");
+    expect(retried?.metadata?.comments?.at(-1)?.body).toContain(
+      "Started by chef (agent start 2 of 2",
+    );
+  });
+
+  it("counts a start whose run failed on its own without a round", async () => {
+    const { handoffs, create, startAs, failRun } = await board();
+    const crashed = await create("Fix the upload retry");
+    await startAs("chef", crashed.id);
+    await handoffs.resume(vi.fn());
+    await failRun(crashed.id, "Claude CLI exited with code 1");
+
+    await startAs("chef", (await create("Fix the upload timeout")).id);
+    await expect(startAs("chef", (await create("Fix the upload size")).id)).rejects.toThrow(
+      "allows chef 2 starts in 24 hours, and all are used",
+    );
   });
 });
