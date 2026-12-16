@@ -566,6 +566,20 @@ export function createNodeTicketHandoffs(params: {
     config: params.config,
     now,
   });
+  /**
+   * A retry after its node went away waits until the node is connected again,
+   * so it does not fail on the same restart. A node that cannot say lets it start.
+   */
+  const retryNodeConnected = async (card: WorkboardCard) => {
+    const nodeId = nodeTicketTarget(card)?.nodeId;
+    if (card.startRequest?.source !== "node_gone_retry" || !nodeId) {
+      return true;
+    }
+    const node = await params.runtime
+      .request<{ connected?: boolean }>("node.describe", { nodeId })
+      .catch(() => undefined);
+    return node?.connected !== false;
+  };
   const verifiersOf = (card: WorkboardCard) => async () =>
     await params.store.boardOrchestration(cardBoardId(card));
   /**
@@ -753,7 +767,12 @@ export function createNodeTicketHandoffs(params: {
       const fullSlots = new Set<string>();
       for (const card of queue) {
         const key = slotKey(slots.get(card.id));
-        if (inFlight.has(card.id) || fullSlots.has(POOL_SLOT) || fullSlots.has(key)) {
+        if (
+          inFlight.has(card.id) ||
+          fullSlots.has(POOL_SLOT) ||
+          fullSlots.has(key) ||
+          !(await retryNodeConnected(card))
+        ) {
           continue;
         }
         inFlight.add(card.id);

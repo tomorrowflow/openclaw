@@ -172,10 +172,16 @@ export async function reopenNodeTicket(params: {
   const { startFailures, queued } = await params.start(card.id, "request");
   await noteUnmarked();
   const failure = startFailures[0];
-  // A start that claimed the card already blocked it on failure; only a
-  // refusal before the claim leaves the reopened card in todo.
+  // A start that claimed the card already blocked it on failure or queued it
+  // again for when its node is back; only a refusal before the claim leaves
+  // the reopened card in todo.
   const current = failure && !queued ? await store.get(card.id) : undefined;
-  if (!failure || !current || !nodeTicketReopen(current, params.now())?.reviewed) {
+  if (
+    !failure ||
+    !current ||
+    current.startRequest?.requestedAt !== card.startRequest?.requestedAt ||
+    !nodeTicketReopen(current, params.now())?.reviewed
+  ) {
     return undefined;
   }
   const what = nodeTicketReopenSubject(reopen);
@@ -218,9 +224,9 @@ export async function drainStartQueue(params: {
   if (!failure || queued || failure.changed) {
     return queuedForSlot;
   }
-  // A start that claimed the card already blocked it on failure.
+  // A start that claimed the card already blocked it on failure, or queued it again.
   const current = await params.store.get(params.card.id);
-  if (!current?.startRequest) {
+  if (current?.startRequest?.requestedAt !== params.card.startRequest?.requestedAt) {
     return undefined;
   }
   await params.store.block(
