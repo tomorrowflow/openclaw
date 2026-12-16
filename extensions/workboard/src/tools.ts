@@ -267,6 +267,7 @@ const toolSchemas = {
     ),
     token: claimTokenField("Claim token for claimed cards."),
   }),
+  reverify: strictObject({ id: cardIdField() }),
   reference: strictObject({
     id: cardIdField(),
     targetCardId: Type.String({ description: "Id of the card to reference." }),
@@ -554,6 +555,14 @@ export function createWorkboardTools(params: {
       execute: scopedCardMutation((id, record, scope) => store.verify(id, record, scope)),
     },
     {
+      name: "workboard_reverify",
+      label: "Workboard Reverify",
+      description:
+        "Re-run the verification of a node ticket waiting in review on an imported round, when it could not finish or its summary starts with `No full-suite proof:`. Only the board's operator delegate may, once per round.",
+      parameters: toolSchemas.reverify,
+      execute: scopedCardMutation((id) => store.dropNodeVerification(id, actor)),
+    },
+    {
       name: "workboard_attachment_add",
       label: "Workboard Attachment Add",
       description:
@@ -607,7 +616,7 @@ export function createWorkboardTools(params: {
       name: "workboard_move",
       label: "Workboard Move",
       description:
-        "Move a Workboard card to another status, change its priority, add or remove labels, or any combination; at least one of status, priority, addLabels, or removeLabels is required. `class:` labels route node tickets and stay operator-only. Claimed cards require matching claim scope.",
+        "Move a Workboard card to another status, change its priority, add or remove labels, or any combination; at least one of status, priority, addLabels, or removeLabels is required. `class:` labels route node tickets and stay operator-only, except that the board's operator delegate may swap `class:docs` for a rung a code class. Claimed cards require matching claim scope.",
       parameters: toolSchemas.move,
       execute: scopedCardMutation(async (id, record, scope) => {
         if (

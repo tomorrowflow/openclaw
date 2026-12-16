@@ -16,6 +16,7 @@ import {
   type WorkboardNodeRoundFacts,
   withNodeRound,
 } from "./node-ticket-rounds.js";
+import { NO_FULL_SUITE_PROOF } from "./node-ticket-verification.js";
 import { nodeTicketReviewComments } from "./node-ticket.js";
 import {
   withoutVerificationDecisions,
@@ -24,8 +25,8 @@ import {
   withVisualCheckDecision,
 } from "./review-decisions.js";
 import { type VerificationSlot, visualCheckVerification } from "./review-readiness.js";
-import { appendComment, assertCanMutateClaimedCard } from "./store-card-helpers.js";
-import type { WorkboardMutationScope } from "./store-inputs.js";
+import { appendComment, assertCanMutateClaimedCard, cardBoardId } from "./store-card-helpers.js";
+import type { WorkboardAgentActor, WorkboardMutationScope } from "./store-inputs.js";
 import { WorkboardNotificationStore } from "./store-notifications.js";
 import { type WorkboardNodeHandoffInput, withNodeHandoff } from "./store-target-normalizers.js";
 
@@ -397,9 +398,24 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
    * The operator's re-run: drops a finished verification of a ticket waiting
    * in review on its imported round, and its cross-verification, so the
    * handoff pass starts both afresh. The way back from an `error` verdict.
+   * `requestedBy` is the board's operator delegate asking instead, which it
+   * may once per round, for a verification that could not finish or has no
+   * full-suite proof.
    */
-  async dropNodeVerification(id: string): Promise<WorkboardCard> {
+  async dropNodeVerification(
+    id: string,
+    requestedBy?: WorkboardAgentActor,
+  ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
+      if (requestedBy) {
+        const board = await this.boardOrchestration(cardBoardId(await this.requireCard(id)));
+        const delegate = board?.operatorDelegate;
+        if (!delegate || requestedBy !== `agent:${delegate.agentId}`) {
+          throw new Error(
+            "Only the board's operator delegate can re-run a verification; the operator re-runs it otherwise.",
+          );
+        }
+      }
       const result = await this.updateLatestCard(
         id,
         (card) => {
@@ -427,10 +443,32 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
             );
           }
           const { verification: _dropped, crossVerification: _droppedCross, ...rest } = worktree;
+          if (requestedBy) {
+            const { verdict, summary } = worktree.verification;
+            if (
+              verdict !== "error" &&
+              !summary.replace(/^[\s`*]+/, "").startsWith(NO_FULL_SUITE_PROOF)
+            ) {
+              throw new Error(
+                "Only a verification that could not finish or has no full-suite proof can be re-run; decide the round on its verdict.",
+              );
+            }
+            if (worktree.handoff.reverifiedBy) {
+              throw new Error(
+                "This round's verification was already re-run once; leave the decision to the operator.",
+              );
+            }
+          }
+          const handoff = requestedBy
+            ? { ...worktree.handoff, reverifiedBy: requestedBy }
+            : worktree.handoff;
           return {
             metadata: {
               ...card.metadata,
-              automation: { ...card.metadata?.automation, target: { ...target, worktree: rest } },
+              automation: {
+                ...card.metadata?.automation,
+                target: { ...target, worktree: { ...rest, handoff } },
+              },
             },
             ownedReviewDecisions: withoutVerificationDecisions(card),
           };
