@@ -204,6 +204,31 @@ describe("agent starts", () => {
     });
   });
 
+  it("queues an answer round whose node is not connected at launch, and runs it as the same round once the node is back", async () => {
+    const { store, gateway, handoffs, create, startAs, endRun } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    expect((await endRun(card.id, { messages: questionsReport })).status).toBe("review");
+    await store.addComment(card.id, { body: "Return []." }, undefined, "operator");
+    gateway.node.connected = false;
+    await store.move(card.id, "todo", undefined);
+    await handoffs.resume(vi.fn());
+
+    const queued = await store.get(card.id);
+    expect(queued?.status).toBe("todo");
+    expect(queued?.startRequest?.source).toBe("node_gone_retry");
+    gateway.node.connected = true;
+    await handoffs.resume(vi.fn());
+
+    const retried = await store.get(card.id);
+    expect(retried?.status).toBe("running");
+    expect(retried?.metadata?.automation?.target?.worktree).toMatchObject({
+      feedback: { kind: "answer" },
+      questions: { rounds: 1, operatorAnswers: 1 },
+    });
+  });
+
   it("counts a start whose run failed on its own without a round", async () => {
     const { handoffs, create, startAs, failRun } = await board();
     const crashed = await create("Fix the upload retry");

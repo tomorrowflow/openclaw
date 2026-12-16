@@ -2313,8 +2313,8 @@ is a run that failed with `node disconnected` or `node not connected`, or a
 launch the dispatcher could not start because the node was not connected (a
 deploy restarting the node, for example). The retry runs the same round in
 the worktree it left: a rework or answer round stays that round. The queue
-holds it until the node is connected again, so it does not fail on the same
-restart. Only the first failure since the card's last run that ended well
+holds it until the node is connected again, with no time limit, so it does not
+fail on the same restart; moving the card to backlog cancels the wait. Only the first failure since the card's last run that ended well
 retries. A round that loses its node again, or a node drop after another
 failure, blocks the card with the error.
 Any other failed run blocks its card with the run's error as the comment.
