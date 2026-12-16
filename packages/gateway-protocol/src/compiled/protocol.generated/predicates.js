@@ -1175,7 +1175,7 @@ var External = [
     /(^script$|^once$)/u,
     /^session:.+/u,
     /(^kind$|^text$|^toolsAllow$|^toolsAllowIsDefault$)/u,
-    /(^kind$|^message$|^model$|^fallbacks$|^thinking$|^timeoutSeconds$|^allowUnsafeExternalContent$|^lightContext$|^skipIfScratchEmpty$|^includeReasoning$|^failOnEmptyReply$|^toolsAllow$|^toolsAllowIsDefault$)/u,
+    /(^kind$|^message$|^model$|^fallbacks$|^thinking$|^timeoutSeconds$|^allowUnsafeExternalContent$|^lightContext$|^skipIfScratchEmpty$|^includeReasoning$|^toolsAllow$|^toolsAllowIsDefault$)/u,
     /(^kind$|^argv$|^cwd$|^env$|^input$|^timeoutSeconds$|^noOutputTimeoutSeconds$|^outputMaxBytes$|^toolsAllow$|^toolsAllowIsDefault$)/u,
     /(^kind$|^script$|^timeoutSeconds$|^toolBudget$|^toolsAllow$|^toolsAllowIsDefault$)/u,
     /(^mode$|^channel$|^threadId$|^accountId$|^bestEffort$|^failureDestination$|^target$|^directPolicy$|^to$)/u,
@@ -1191,7 +1191,7 @@ var External = [
     /(^start$|^end$|^timezone$)/u,
     /(^script$|^once$)/u,
     /(^kind$|^text$|^toolsAllow$|^toolsAllowIsDefault$)/u,
-    /(^kind$|^message$|^model$|^fallbacks$|^thinking$|^timeoutSeconds$|^allowUnsafeExternalContent$|^lightContext$|^skipIfScratchEmpty$|^includeReasoning$|^failOnEmptyReply$|^toolsAllow$|^toolsAllowIsDefault$)/u,
+    /(^kind$|^message$|^model$|^fallbacks$|^thinking$|^timeoutSeconds$|^allowUnsafeExternalContent$|^lightContext$|^skipIfScratchEmpty$|^includeReasoning$|^toolsAllow$|^toolsAllowIsDefault$)/u,
     /(^kind$|^argv$|^cwd$|^env$|^input$|^timeoutSeconds$|^noOutputTimeoutSeconds$|^outputMaxBytes$|^toolsAllow$|^toolsAllowIsDefault$)/u,
     /(^kind$|^script$|^timeoutSeconds$|^toolBudget$|^toolsAllow$|^toolsAllowIsDefault$)/u,
     /(^mode$|^target$|^directPolicy$|^channel$|^threadId$|^accountId$|^bestEffort$|^failureDestination$|^completionDestination$|^to$)/u,
@@ -11232,9 +11232,6 @@ var External = [
     (value.includeReasoning === void 0 ||
       !("includeReasoning" in value) ||
       check_64(value.includeReasoning)) &&
-    (value.failOnEmptyReply === void 0 ||
-      !("failOnEmptyReply" in value) ||
-      check_64(value.failOnEmptyReply)) &&
     (value.toolsAllow === void 0 || !("toolsAllow" in value) || check_278(value.toolsAllow)) &&
     (value.toolsAllowIsDefault === void 0 ||
       !("toolsAllowIsDefault" in value) ||
@@ -11550,9 +11547,6 @@ var External = [
     (value.includeReasoning === void 0 ||
       !("includeReasoning" in value) ||
       check_64(value.includeReasoning)) &&
-    (value.failOnEmptyReply === void 0 ||
-      !("failOnEmptyReply" in value) ||
-      check_64(value.failOnEmptyReply)) &&
     (value.toolsAllow === void 0 || !("toolsAllow" in value) || check_1713(value.toolsAllow)) &&
     (value.toolsAllowIsDefault === void 0 ||
       !("toolsAllowIsDefault" in value) ||

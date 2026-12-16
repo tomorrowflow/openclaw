@@ -59,8 +59,6 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--no-skip-if-scratch-empty", "Run agent turns even with empty scratch")
     .option("--include-reasoning", "Include reasoning in agent job delivery")
     .option("--no-include-reasoning", "Keep reasoning out of agent job delivery")
-    .option("--fail-on-empty-reply", "Count an agent run that ends with an empty reply as failed")
-    .option("--no-fail-on-empty-reply", "Count an empty agent reply as a successful run")
     .option("--script <file|->", "Headless script payload file, or - for stdin")
     .option("--script-timeout-seconds <n>", "Script wall-clock timeout seconds")
     .option("--script-tool-budget <n>", "Maximum script tool calls")
