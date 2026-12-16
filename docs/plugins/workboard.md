@@ -666,7 +666,8 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_verify`                                                                                                                               | Record what a checker checked on a card and what it concluded. Evidence only; see Verification.                                                                                                                                                                                                                                                                                                                   |
 | `workboard_escalate`                                                                                                                             | Record that a node ticket's open questions went to the operator (`handoff.escalatedAt`), so automation reviews the round once                                                                                                                                                                                                                                                                                     |
 | `workboard_unblock`                                                                                                                              | Move blocked work back to `todo`.                                                                                                                                                                                                                                                                                                                                                                                 |
-| `workboard_move`                                                                                                                                 | Move a card to another status, set its `priority`, add or remove labels (`class:` labels stay operator-only), or any mix; claimed cards require the caller's agent claim scope.                                                                                                                                                                                                                                   |
+| `workboard_move`                                                                                                                                 | Move a card to another status, set its `priority`, add or remove labels (`class:` labels stay operator-only, except the operator delegate's swap of `class:docs` for a rung a code class), or any mix; claimed cards require the caller's agent claim scope.                                                                                                                                                      |
+| `workboard_reverify`                                                                                                                             | Re-run the verification of a node ticket round waiting in review once, when it ended with `error` or has no full-suite proof; only the board's operator delegate may.                                                                                                                                                                                                                                             |
 | `workboard_grill_done`                                                                                                                           | Hand a node ticket grilling's result back from its grill session; only that session may.                                                                                                                                                                                                                                                                                                                          |
 | `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                                                                                                                                                                                                                                                |
 | `workboard_start`                                                                                                                                | Start a node ticket's first round through the start queue, on a board whose `agentStarts` names the agent and within its ceiling.                                                                                                                                                                                                                                                                                 |
@@ -1083,6 +1084,27 @@ the round up. Saving refuses an `agentId` that is not a canonical agent id:
 up to 64 lower-case letters, digits, `_`, or `-`, starting with a letter or
 digit. `operatorDelegate: null` takes the delegation back,
 from the next move on.
+
+The delegate can also fix two things that otherwise wait on you:
+
+- **A docs card with a code change.** With `workboard_move`, the delegate may
+  swap `class:docs` for one class the board holds at rung a in `classRungs`,
+  other than `security`, `web-security`, and `evaluation`. It may not add a
+  class to an unclassified card, swap one code class for another, or go back
+  to `class:docs`. Rung a is the strictest gate, so the round waiting in
+  review still waits for your decision, made by you or the delegate. The swap
+  adds a Workboard comment such as "Relabeled class:docs to class:logic by
+  chef for the operator (board delegation).". The dispatcher routes the
+  card's next round on the new class.
+- **A verification that gave no answer.** `workboard_reverify` re-runs the
+  verification of a round waiting in review, as `workboard.cards.verify`
+  does, when the verification ended with `error` or its summary starts with
+  `No full-suite proof:`. The delegate may do this once per round. The round
+  records it as `reverifiedBy`, and a second request is refused, so the
+  round comes back to you.
+
+Both are refused for every other agent. `workboard_reverify` is optional, so
+add it to the delegate's `tools.allow`.
 
 A board's `orchestration.agentStarts`, operator-set the same way, lets one
 agent start the board's node tickets with `workboard_start`:

@@ -132,6 +132,7 @@
       "workboard_escalate",
       "workboard_proof",
       "workboard_verify",
+      "workboard_reverify",
       "workboard_worker_log",
       "workboard_protocol_violation",
       "workboard_unblock",
@@ -254,6 +255,9 @@
       "optional": true
     },
     "workboard_verify": {
+      "optional": true
+    },
+    "workboard_reverify": {
       "optional": true
     },
     "workboard_worker_log": {

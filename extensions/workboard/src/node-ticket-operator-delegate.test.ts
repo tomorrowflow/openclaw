@@ -198,6 +198,134 @@ describe("Workboard operator delegate", () => {
     expect(handoff).not.toHaveProperty("delegatedTo");
   });
 
+  it("lets only the delegate relabel class:docs to a rung a code class, and the round then waits for the operator's gate", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({
+      id: "default",
+      orchestration: {
+        operatorDelegate: CHEF,
+        classRungs: {
+          docs: { rung: "b" },
+          logic: { rung: "a" },
+          ui: { rung: "a" },
+          security: { rung: "a" },
+          infra: { rung: "b" },
+        },
+      },
+    });
+    const relabel = (agentId: string, id: string, from: string, to: string) =>
+      agentTool(store, agentId, "workboard_move").execute("relabel", {
+        id,
+        removeLabels: [`class:${from}`],
+        addLabels: [`class:${to}`],
+      });
+    const card = await importNodeRound(store, ["class:docs"]);
+
+    await expect(relabel("dev", card.id, "docs", "logic")).rejects.toThrow(
+      "class labels are operator-only",
+    );
+    for (const to of ["security", "infra", "absent"]) {
+      await expect(relabel("chef", card.id, "docs", to)).rejects.toThrow(
+        "The operator delegate may only relabel class:docs to a rung a code class",
+      );
+    }
+    await expect(
+      agentTool(store, "chef", "workboard_move").execute("add", {
+        id: card.id,
+        addLabels: ["class:logic"],
+      }),
+    ).rejects.toThrow("The operator delegate may only relabel class:docs to a rung a code class");
+
+    await relabel("chef", card.id, "docs", "logic");
+    const relabeled = expectDefined(await store.get(card.id), "relabeled card");
+    expect(relabeled.labels).toEqual(["class:logic"]);
+    expect(relabeled.status).toBe("review");
+    expect(relabeled.metadata?.comments?.at(-1)).toEqual({
+      id: expect.any(String),
+      body: "Relabeled class:docs to class:logic by chef for the operator (board delegation).",
+      createdAt: expect.any(Number),
+    });
+
+    for (const to of ["docs", "ui"]) {
+      await expect(relabel("chef", card.id, "logic", to)).rejects.toThrow(
+        "The operator delegate may only relabel class:docs to a rung a code class",
+      );
+    }
+
+    // The round ran at rung b, where chef's own verdict would let it accept as an agent;
+    // at rung a it decides for the operator, which waits for the board automation's verdict.
+    await comment(store, "chef", card.id, "Verdict: accept");
+    await expect(move(store, "chef", card.id, "done")).rejects.toThrow(
+      "The board automation hasn't posted its verdict on this round yet",
+    );
+  });
+
+  it("lets the delegate re-run an unfinished or proofless verification once per round", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({ id: "default", orchestration: { operatorDelegate: CHEF } });
+    const card = await importNodeRound(store);
+    const worktree = expectDefined(
+      nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree,
+      "worktree",
+    );
+    const settle = async (verdict: "pass" | "fail" | "error", summary: string) =>
+      await store.setNodeVerification(card.id, {
+        worktreePath: worktree.path,
+        verification: {
+          phase: "done",
+          round: 0,
+          headCommit: "b".repeat(40),
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          verdict,
+          summary,
+          findings: [],
+        },
+      });
+    const reverify = (agentId: string) =>
+      agentTool(store, agentId, "workboard_reverify").execute("reverify", { id: card.id });
+    const current = async () =>
+      nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree;
+
+    await settle("fail", "No full-suite proof: pytest timed out after 60 minutes.");
+    await expect(reverify("dev")).rejects.toThrow(
+      "Only the board's operator delegate can re-run a verification",
+    );
+    await reverify("chef");
+    expect((await current())?.verification).toBeUndefined();
+    expect((await current())?.handoff).toMatchObject({ reverifiedBy: "agent:chef" });
+
+    await settle("error", "The verifier session ended without a report.");
+    await expect(reverify("chef")).rejects.toThrow(
+      "This round's verification was already re-run once",
+    );
+    expect((await current())?.verification).toMatchObject({ verdict: "error" });
+
+    const other = await importNodeRound(store);
+    const otherWorktree = expectDefined(
+      nodeTicketTarget(expectDefined(await store.get(other.id), "card"))?.worktree,
+      "worktree",
+    );
+    for (const verdict of ["pass", "fail"] as const) {
+      await store.setNodeVerification(other.id, {
+        worktreePath: otherWorktree.path,
+        verification: {
+          phase: "done",
+          round: 0,
+          headCommit: "b".repeat(40),
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          verdict,
+          summary: "checked",
+          findings: [],
+        },
+      });
+      await expect(
+        agentTool(store, "chef", "workboard_reverify").execute("reverify", { id: other.id }),
+      ).rejects.toThrow("Only a verification that could not finish or has no full-suite proof");
+    }
+  });
+
   it("runs the delegate's job once when a verdict makes a rung a round decidable, never at rung b", async () => {
     const store = createWorkboardSqliteTestStore();
     await store.upsertBoard({

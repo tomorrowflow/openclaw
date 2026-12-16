@@ -389,6 +389,8 @@ export type WorkboardNodeHandoff =
       sampled?: boolean;
       /** The board's operator delegate made the operator's decision on this round. */
       delegatedTo?: `agent:${string}`;
+      /** The board's operator delegate re-ran this round's verification; it may once per round. */
+      reverifiedBy?: `agent:${string}`;
       /**
        * The session that posted the round's newest `Verdict:` comment. Operator
        * reads leave it out until the operator decides the round.
