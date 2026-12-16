@@ -141,11 +141,14 @@ monitoring jobs:
   Missing scratch still runs. `--no-skip-if-scratch-empty` turns this off.
 - `--include-reasoning` includes reasoning returned by an agent alongside a meaningful result;
   `--no-include-reasoning` keeps it out. This does not set the thinking level.
+- `--fail-on-empty-reply` records an agent run that ends with an empty reply as
+  failed, so its failure alert fires. An intentional `NO_REPLY` stays a success.
+  `--no-fail-on-empty-reply` turns this off.
 
 A new window requires both endpoints. An edit can update just one field of an
 existing window. `automations edit --clear-active-hours` removes the window;
 `--clear-idle-only` removes the stored idle policy. Do not combine a clear flag
-with its corresponding set flag. The scratch and reasoning flags require an
+with its corresponding set flag. The scratch, reasoning, and empty-reply flags require an
 agent-turn payload (`--message` on creation).
 
 Manual force-runs bypass cadence but still respect the execution window and

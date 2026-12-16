@@ -312,7 +312,7 @@ export function getInvalidPersistedCronJobReason(
   }
   if (
     payloadKind === "agentTurn" &&
-    ["skipIfScratchEmpty", "includeReasoning"].some(
+    ["skipIfScratchEmpty", "includeReasoning", "failOnEmptyReply"].some(
       (field) => payloadRecord[field] !== undefined && typeof payloadRecord[field] !== "boolean",
     )
   ) {
