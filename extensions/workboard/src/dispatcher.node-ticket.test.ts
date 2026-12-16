@@ -122,8 +122,8 @@ describe("dispatchAndStartWorkboardCards node-claude target", () => {
     ]);
     await expect(store.get(card.id)).resolves.toMatchObject({
       status: "running",
-      runId: "run-node",
-      execution: { engine: "anthropic", model: "anthropic/claude-sonnet-5-5", runId: "run-node" },
+      runId: "run-node-1",
+      execution: { engine: "anthropic", model: "anthropic/claude-sonnet-5-5", runId: "run-node-1" },
       metadata: {
         automation: {
           target: {

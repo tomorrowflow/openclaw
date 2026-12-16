@@ -44,6 +44,7 @@ export const NODE_TARGET = {
 export function createNodeGateway(options: { failGit?: string; existingBranch?: string } = {}) {
   /** Whether the node is connected; a deploy that restarts it drops it for a few seconds. */
   const node = { connected: true };
+  let runs = 0;
   const respond = vi.fn((method: string, params?: Record<string, unknown>): unknown => {
     if (method === "node.describe") {
       return { nodeId: params?.nodeId, connected: node.connected };
@@ -67,7 +68,8 @@ export function createNodeGateway(options: { failGit?: string; existingBranch?: 
       };
     }
     if (method === "sessions.create") {
-      return sessionsCreateReply(params);
+      runs += 1;
+      return sessionsCreateReply(params, `run-node-${runs}`);
     }
     throw new Error(`unexpected gateway method ${method}`);
   });
@@ -79,7 +81,7 @@ export function createNodeGateway(options: { failGit?: string; existingBranch?: 
   return { respond, request, node };
 }
 
-function sessionsCreateReply(params?: Record<string, unknown>, runId = "run-node") {
+function sessionsCreateReply(params: Record<string, unknown> | undefined, runId: string) {
   return {
     ok: true,
     key: params?.key,
