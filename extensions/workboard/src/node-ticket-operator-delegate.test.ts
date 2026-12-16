@@ -224,7 +224,7 @@ describe("Workboard operator delegate", () => {
     await expect(relabel("dev", card.id, "docs", "logic")).rejects.toThrow(
       "class labels are operator-only",
     );
-    for (const to of ["security", "infra", "absent"]) {
+    for (const to of ["security", "infra", "absent", " security"]) {
       await expect(relabel("chef", card.id, "docs", to)).rejects.toThrow(
         "The operator delegate may only relabel class:docs to a rung a code class",
       );
@@ -287,7 +287,7 @@ describe("Workboard operator delegate", () => {
     const current = async () =>
       nodeTicketTarget(expectDefined(await store.get(card.id), "card"))?.worktree;
 
-    await settle("fail", "No full-suite proof: pytest timed out after 60 minutes.");
+    await settle("fail", "`No full-suite proof:` pytest timed out after 60 minutes.");
     await expect(reverify("dev")).rejects.toThrow(
       "Only the board's operator delegate can re-run a verification",
     );
@@ -300,6 +300,14 @@ describe("Workboard operator delegate", () => {
       "This round's verification was already re-run once",
     );
     expect((await current())?.verification).toMatchObject({ verdict: "error" });
+
+    await store.setNodeHandoff(card.id, {
+      worktreePath: worktree.path,
+      handoff: { phase: "imported", headCommit: "c".repeat(40), importedAt: Date.now() },
+    });
+    await settle("error", "The verifier session ended without a report.");
+    await reverify("chef");
+    expect((await current())?.verification).toBeUndefined();
 
     const other = await importNodeRound(store);
     const otherWorktree = expectDefined(

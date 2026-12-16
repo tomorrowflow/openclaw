@@ -1,7 +1,7 @@
 import type { WorkboardCard, WorkboardOrchestrationSettings } from "@openclaw/workboard-contract";
 import { importedAcceptBaseCheck } from "./node-ticket-acceptance.js";
 import { appendComment, assertCanMutateClaimedCard, cardBoardId } from "./store-card-helpers.js";
-import { workboardClassRung } from "./store-constants.js";
+import { workboardClassRung, workboardTaskClass } from "./store-constants.js";
 import { WorkboardEnrichmentStore } from "./store-enrichment.js";
 import type {
   WorkboardAgentActor,
@@ -42,14 +42,15 @@ function assertClassLabelChange(
       `${field} cannot change ${added[0] ?? removed[0]}: class labels are operator-only.`,
     );
   }
-  const to = added[0]?.slice("class:".length);
+  const to = workboardTaskClass(added);
   if (
     added.length !== 1 ||
+    added[0] !== `class:${to}` ||
     removed.length !== 1 ||
     removed[0] !== "class:docs" ||
     !to ||
     GATED_CLASSES.has(to) ||
-    workboardClassRung(board, [`class:${to}`])?.rung !== "a"
+    workboardClassRung(board, added)?.rung !== "a"
   ) {
     throw new Error(DELEGATE_RELABEL_REFUSAL);
   }

@@ -445,7 +445,10 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
           const { verification: _dropped, crossVerification: _droppedCross, ...rest } = worktree;
           if (requestedBy) {
             const { verdict, summary } = worktree.verification;
-            if (verdict !== "error" && !summary.startsWith(NO_FULL_SUITE_PROOF)) {
+            if (
+              verdict !== "error" &&
+              !summary.replace(/^[\s`*]+/, "").startsWith(NO_FULL_SUITE_PROOF)
+            ) {
               throw new Error(
                 "Only a verification that could not finish or has no full-suite proof can be re-run; decide the round on its verdict.",
               );
