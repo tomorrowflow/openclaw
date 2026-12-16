@@ -42,7 +42,15 @@ export const NODE_TARGET = {
 } as const;
 
 export function createNodeGateway(options: { failGit?: string; existingBranch?: string } = {}) {
+  /** Whether the node is connected; a deploy that restarts it drops it for a few seconds. */
+  const node = { connected: true };
   const respond = vi.fn((method: string, params?: Record<string, unknown>): unknown => {
+    if (method === "node.describe") {
+      return { nodeId: params?.nodeId, connected: node.connected };
+    }
+    if (method === "node.invoke" && !node.connected) {
+      throw new Error("node not connected");
+    }
     if (method === "node.invoke") {
       const nodeParams = params?.params as { command?: string[] } | undefined;
       const argv = nodeParams?.command ?? [];
@@ -68,7 +76,7 @@ export function createNodeGateway(options: { failGit?: string; existingBranch?: 
     method: string,
     params?: Record<string, unknown>,
   ) => respond(method, params) as T;
-  return { respond, request };
+  return { respond, request, node };
 }
 
 function sessionsCreateReply(params?: Record<string, unknown>, runId = "run-node") {

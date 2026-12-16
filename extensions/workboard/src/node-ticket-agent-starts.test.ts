@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
-import { createNodeGateway, endedSession, NODE_TARGET } from "./node-ticket.test-support.js";
+import {
+  createNodeGateway,
+  endedSession,
+  NODE_TARGET,
+  questionsReport,
+} from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
@@ -53,19 +58,22 @@ describe("agent starts", () => {
       );
       return await tool.execute("call", { id });
     };
-    const failRun = async (id: string, error: string) => {
+    const endRun = async (id: string, end: { error: string } | { messages: unknown[] }) => {
       const running = expectDefined(await store.get(id), "running card");
       const { sessionKey, runId } = expectDefined(running.execution, "execution");
+      const success = "messages" in end;
       await syncWorkboardAgentEnded({
         store,
-        event: { runId, success: false, error, messages: [] },
+        event: success
+          ? { runId, success, messages: end.messages }
+          : { runId, success, error: end.error, messages: [] },
         context: { runId, sessionKey },
-        readSessions: endedSession(false),
+        readSessions: endedSession(success),
       });
-      expect((await store.get(id))?.status).toBe("blocked");
-      await store.move(id, "todo", undefined);
+      return expectDefined(await store.get(id), "ended card");
     };
-    return { store, handoffs, create, startAs, failRun };
+    const failRun = async (id: string, error: string) => await endRun(id, { error });
+    return { store, gateway, handoffs, create, startAs, endRun, failRun };
   }
 
   it("starts the agent's card through the queue and counts it apart in the trust KPIs", async () => {
@@ -120,22 +128,80 @@ describe("agent starts", () => {
     expect(after?.startRequest).toBeUndefined();
   });
 
-  it("frees the slot of a start whose node disconnected before it produced a round, and starts it again", async () => {
-    const { store, handoffs, create, startAs, failRun } = await board();
+  it("queues a start whose node disconnected before the round reported once more, for when the node is back, without another agent start", async () => {
+    const { store, gateway, handoffs, create, startAs, failRun } = await board();
     const dropped = await create("Fix the upload retry");
     await startAs("chef", dropped.id);
     await handoffs.resume(vi.fn());
-    await failRun(dropped.id, "node disconnected (agent.cli.claude.run.v1)");
+    gateway.node.connected = false;
 
-    await startAs("chef", (await create("Fix the upload timeout")).id);
-    await startAs("chef", dropped.id);
+    const queued = await failRun(dropped.id, "node disconnected (agent.cli.claude.run.v1)");
+    expect(queued.status).toBe("todo");
+    expect(queued.startRequest?.source).toBe("node_gone_retry");
+    await handoffs.resume(vi.fn());
+    expect((await store.get(dropped.id))?.status).toBe("todo");
+    gateway.node.connected = true;
     await handoffs.resume(vi.fn());
 
-    const retried = await store.get(dropped.id);
-    expect(retried?.status).toBe("running");
-    expect(retried?.metadata?.comments?.at(-1)?.body).toContain(
+    expect((await store.get(dropped.id))?.status).toBe("running");
+    const next = await create("Fix the upload timeout");
+    await startAs("chef", next.id);
+    expect((await store.get(next.id))?.metadata?.comments?.at(-1)?.body).toContain(
       "Started by chef (agent start 2 of 2",
     );
+  });
+
+  it("queues a start whose node was not connected at launch once more, for when the node is back", async () => {
+    const { store, gateway, handoffs, create, startAs } = await board();
+    const card = await create("Fix the upload retry");
+    gateway.node.connected = false;
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+
+    const queued = await store.get(card.id);
+    expect(queued?.status).toBe("todo");
+    expect(queued?.startRequest?.source).toBe("node_gone_retry");
+    gateway.node.connected = true;
+    await handoffs.resume(vi.fn());
+    expect((await store.get(card.id))?.status).toBe("running");
+  });
+
+  it("blocks a round whose node went away a second time instead of retrying it again", async () => {
+    const { handoffs, create, startAs, failRun } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    await failRun(card.id, "node disconnected (agent.cli.claude.run.v1)");
+    await handoffs.resume(vi.fn());
+
+    const blocked = await failRun(card.id, "node disconnected (agent.cli.claude.run.v1)");
+    expect(blocked.status).toBe("blocked");
+    expect(blocked.startRequest).toBeUndefined();
+    expect(blocked.metadata?.comments?.at(-1)?.body).toBe(
+      "The run failed: node disconnected (agent.cli.claude.run.v1)",
+    );
+  });
+
+  it("retries an answer round whose node disconnected as the same answer round", async () => {
+    const { store, handoffs, create, startAs, endRun, failRun } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    expect((await endRun(card.id, { messages: questionsReport })).status).toBe("review");
+    await store.addComment(card.id, { body: "Return []." }, undefined, "operator");
+    await store.move(card.id, "todo", undefined);
+    await handoffs.resume(vi.fn());
+
+    const queued = await failRun(card.id, "node disconnected (agent.cli.claude.run.v1)");
+    expect(queued.startRequest?.source).toBe("node_gone_retry");
+    await handoffs.resume(vi.fn());
+
+    const retried = await store.get(card.id);
+    expect(retried?.status).toBe("running");
+    expect(retried?.metadata?.automation?.target?.worktree).toMatchObject({
+      feedback: { kind: "answer" },
+      questions: { rounds: 1, operatorAnswers: 1 },
+    });
   });
 
   it("counts a start whose run failed on its own without a round", async () => {
