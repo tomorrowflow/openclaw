@@ -745,6 +745,33 @@ describe("WorkboardStore", () => {
     expect(cleared.execution).toBeUndefined();
   });
 
+  it("keeps run attempts when comments fill the metadata budget", async () => {
+    const store = createStore();
+    const sessionKey = "agent:main:dashboard:1";
+    const card = await createCard(store, "Long review thread", {
+      execution: codexExecution("exec-1", 1, { sessionKey, runId: "run-1", status: "done" }),
+    });
+    const retried = await store.update(card.id, {
+      execution: codexExecution("exec-2", 2, { sessionKey, runId: "run-2" }),
+    });
+    expect(retried.metadata?.attempts?.map((attempt) => attempt.runId)).toEqual(["run-1", "run-2"]);
+
+    const commentCount = Math.ceil(MAX_CARD_METADATA_BYTES / 2000) + 2;
+    let commented = retried;
+    for (let index = 0; index < commentCount; index += 1) {
+      commented = await store.addComment(card.id, { body: `${index} ${"c".repeat(1990)}` });
+    }
+
+    expect(commented.metadata?.attempts?.map((attempt) => attempt.runId)).toEqual([
+      "run-1",
+      "run-2",
+    ]);
+    expect(commented.metadata?.comments?.length).toBeLessThan(commentCount);
+    expect(Buffer.byteLength(JSON.stringify(commented.metadata), "utf8")).toBeLessThanOrEqual(
+      MAX_CARD_METADATA_BYTES,
+    );
+  });
+
   it("retains the correlated proof when metadata budget trimming is required", async () => {
     const store = createStore();
     const card = await createCard(store, "Keep proof under metadata pressure", {
