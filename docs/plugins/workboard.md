@@ -512,14 +512,15 @@ transcripts or GitHub issue history.
 Card create/update RPCs reject unsupported top-level `metadata` keys with an error
 naming the keys, rather than accepting data that will not be stored.
 
-New and edited comments are limited to 2000 characters. Unchanged stored comment
+New and edited comments are limited to 8000 characters. Unchanged stored comment
 bodies, including older oversized comments, retain their exact text during dispatch
 and other card updates. The existing per-card metadata budget still applies.
 
 A card's metadata has a 48 KiB budget. When a write would exceed it, Workboard
-drops the oldest entries until the card fits: a node ticket's round facts first,
-then diagnostics, notifications, proof, artifacts, attachments, worker logs,
-non-dependency links and comments, and run attempts last. The trust counts and
+shrinks a node ticket's round facts first, then drops the oldest diagnostics,
+notifications, proof, artifacts, attachments, worker logs, non-dependency links
+and comments, and run attempts last. The proof or notification being written and
+the grilling log stay. The trust counts and
 the factory digest read the attempts, so a long review thread costs its oldest
 comments, not the card's run history.
 
