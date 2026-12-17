@@ -963,9 +963,12 @@ For installed local Gateway skills, `skills_read({ name, relativePath })` and
 Code Mode's `await skills.read(name, relativePath)` read a companion file relative
 to the directory containing `SKILL.md`, for example `references/workflow.md`.
 Companions return plain UTF-8 text, capped at 256 KiB; invalid UTF-8 and NUL bytes
-are rejected. Reads reject traversal, symlinks, hardlinks, and replaced skill
-directories. This extends the existing skill-read grant to that skill's files;
-it does not list directories or execute scripts. Sandbox, remote workspace,
+are rejected. Reads reject traversal. Local Gateway reads also reject symlinks,
+hardlinks, and replaced skill directories. This extends the existing skill-read grant to that skill's files;
+it does not list directories or execute scripts. In a sandboxed run, companions
+are read through the sandbox filesystem from the skill directory the sandbox
+sees, with the same mount-boundary checks as the `read` tool; symlinks are
+followed only within the sandbox's mounts. Remote workspace,
 node-hosted, and required-workspace placements remain instruction-only.
 
 With `tools.fs.workspaceOnly`, the ordinary `read` tool can also read files in
