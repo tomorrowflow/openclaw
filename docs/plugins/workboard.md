@@ -516,6 +516,13 @@ New and edited comments are limited to 2000 characters. Unchanged stored comment
 bodies, including older oversized comments, retain their exact text during dispatch
 and other card updates. The existing per-card metadata budget still applies.
 
+A card's metadata has a 48 KiB budget. When a write would exceed it, Workboard
+drops the oldest entries until the card fits: a node ticket's round facts first,
+then diagnostics, notifications, proof, artifacts, attachments, worker logs,
+non-dependency links and comments, and run attempts last. The trust counts and
+the factory digest read the attempts, so a long review thread costs its oldest
+comments, not the card's run history.
+
 The plugin and Control UI use one Workboard card contract. Control UI refreshes
 therefore preserve workspace provenance and authority, claim state, diagnostic
 actions, and notification sequence numbers instead of projecting a smaller
@@ -739,7 +746,7 @@ them, proof statuses keep their meaning, dependency scheduling ignores them, and
 `disputed` verification on a `done` card leaves it `done`. Generic metadata writes
 (`workboard_create`, `workboard.cards.update`) cannot add, edit, or remove them. A card
 keeps its 4 newest verifications, and only in room its other records leave: when the
-card is near its 24 KiB metadata budget, Workboard drops the oldest verification
+card is near its 48 KiB metadata budget, Workboard drops the oldest verification
 first, never proof, attempts, comments, or artifacts. `workboard_verify` returns an
 error when a new verification cannot fit. Workboard versions before this one ignore
 the field and may drop it on their next write to the card.

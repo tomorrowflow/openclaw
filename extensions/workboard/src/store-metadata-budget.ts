@@ -95,8 +95,9 @@ export function trimMetadataToBudget(
       next = withTrimmedRound;
       continue;
     }
+    // Attempts go last: trust counts and the factory digest read them, and
+    // each is a few hundred bytes, so shedding them frees little room.
     for (const key of [
-      "attempts",
       "diagnostics",
       "notifications",
       "proof",
@@ -105,6 +106,7 @@ export function trimMetadataToBudget(
       "workerLogs",
       "links",
       "comments",
+      "attempts",
     ] as const) {
       const entries = next[key];
       if (!entries?.length) {
