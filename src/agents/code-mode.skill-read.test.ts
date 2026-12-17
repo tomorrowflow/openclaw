@@ -31,6 +31,7 @@ import { prepareInstalledSkillCatalog } from "./installed-skill-runtime.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
@@ -271,11 +272,6 @@ it("keeps restricted placements instruction-only for companion requests", async 
       },
       workspaceDir: dir,
     }),
-    prepareInstalledSkillCatalog({
-      snapshot,
-      workspaceDir: dir,
-      sandbox: createSandboxTestContext(),
-    }),
     bindHostSkillCatalog({
       snapshot,
       workspaceDir: dir,
@@ -314,6 +310,38 @@ it("keeps restricted placements instruction-only for companion requests", async 
       read.execute("restricted", { name: "guide", relativePath: "companion.md" }),
     ).rejects.toThrow("instruction-only");
   }
+});
+
+it("reads sandbox skill companions through the sandbox filesystem", async () => {
+  const root = tempDirs.make("skill-sandbox-companion-");
+  const skillDir = path.join(root, ".openclaw/sandbox-skills/skills/guide");
+  await fs.mkdir(path.join(skillDir, "references"), { recursive: true });
+  await fs.writeFile(path.join(skillDir, "SKILL.md"), "Read references/board.md.");
+  await fs.writeFile(path.join(skillDir, "references/board.md"), "Board class table");
+  const containerDir = "/workspace/.openclaw/sandbox-skills/skills/guide";
+  const skill = createCanonicalFixtureSkill({
+    name: "guide",
+    description: "Guide",
+    filePath: `${containerDir}/SKILL.md`,
+    baseDir: containerDir,
+    source: "bundled",
+  });
+  const catalog = prepareInstalledSkillCatalog({
+    snapshot: { prompt: "", skills: [{ name: "guide" }], discoverySkills: [skill] },
+    workspaceDir: root,
+    sandbox: createSandboxTestContext({
+      overrides: { workspaceDir: root, fsBridge: createHostSandboxFsBridge(root) },
+    }),
+  });
+  const read = createInstalledSkillTools(catalog).find((tool) => tool.name === "skills_read")!;
+
+  expect(
+    (await read.execute("companion", { name: "guide", relativePath: "references/board.md" }))
+      .content,
+  ).toEqual([{ type: "text", text: "Board class table" }]);
+  await expect(
+    read.execute("escape", { name: "guide", relativePath: "../other/SKILL.md" }),
+  ).rejects.toThrow("relativePath must stay inside the skill directory.");
 });
 
 it("reports bounded, redacted installed-skill failures returned by a Gateway", async () => {
