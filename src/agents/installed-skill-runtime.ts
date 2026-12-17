@@ -61,21 +61,37 @@ export function prepareInstalledSkillCatalog(params: {
       };
       let reader: CodeModeSkillReader | undefined;
       let readSearchContent: InstalledSkill["readSearchContent"];
+      let resourceRoot: InstalledSkill["resourceRoot"];
       if (sandbox?.enabled) {
-        const readInstructions = async (maxBytes: number | undefined, signal?: AbortSignal) => {
+        const readSandboxFile = async (
+          filePath: string,
+          maxBytes: number | undefined,
+          signal?: AbortSignal,
+        ) => {
           params.assertCurrent?.();
           if (!sandbox.fsBridge) {
             throw new Error("Sandbox filesystem bridge is unavailable for skill reads.");
           }
           const content = await sandbox.fsBridge.readFile({
-            filePath: skill.filePath,
+            filePath,
             cwd: sandbox.containerWorkdir,
             signal,
             maxBytes,
           });
           params.assertCurrent?.();
-          return content.toString("utf8");
+          return content;
         };
+        const readInstructions = async (maxBytes: number | undefined, signal?: AbortSignal) =>
+          (await readSandboxFile(skill.filePath, maxBytes, signal)).toString("utf8");
+        // Companions get the sandbox's own read authority, the same one the read tool uses.
+        resourceRoot = Promise.resolve({
+          read: async (relativePath: string, maxBytes: number) => ({
+            buffer: await readSandboxFile(
+              path.posix.join(path.posix.dirname(skill.filePath), relativePath),
+              maxBytes,
+            ),
+          }),
+        });
         reader = ({ signal }) =>
           readInstructions(
             promptListed.has(skill.name) ? undefined : MAX_SKILL_INSTRUCTION_BYTES,
@@ -103,17 +119,18 @@ export function prepareInstalledSkillCatalog(params: {
         };
         // This resource owner supports whole reads only. Its document bridge
         // is not a substitute for bounded skill-resource authority.
-      }
-      const resourceRoot =
-        !sandbox?.enabled &&
-        !reader &&
+      } else if (
         fileHost !== "workspace" &&
         (fileHost === "gateway" || !workspace?.loadSkills) &&
         path.isAbsolute(skill.filePath)
-          ? prepareSkillResourceRoot(path.dirname(skill.filePath), skill.resourceRootIdentity)
-          : undefined;
-      // Missing admission must not create an unhandled rejection before a companion read.
-      void resourceRoot?.catch(() => undefined);
+      ) {
+        resourceRoot = prepareSkillResourceRoot(
+          path.dirname(skill.filePath),
+          skill.resourceRootIdentity,
+        );
+        // Missing admission must not create an unhandled rejection before a companion read.
+        void resourceRoot.catch(() => undefined);
+      }
       const contentHash =
         sandbox?.enabled && typeof deliveredContent === "string"
           ? resource?.contentHash

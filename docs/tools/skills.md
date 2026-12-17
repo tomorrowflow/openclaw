@@ -965,7 +965,9 @@ to the directory containing `SKILL.md`, for example `references/workflow.md`.
 Companions return plain UTF-8 text, capped at 256 KiB; invalid UTF-8 and NUL bytes
 are rejected. Reads reject traversal, symlinks, hardlinks, and replaced skill
 directories. This extends the existing skill-read grant to that skill's files;
-it does not list directories or execute scripts. Sandbox, remote workspace,
+it does not list directories or execute scripts. In a sandboxed run, companions
+are read through the sandbox filesystem from the skill directory the sandbox
+sees, with the same boundary checks as the `read` tool. Remote workspace,
 node-hosted, and required-workspace placements remain instruction-only.
 
 With `tools.fs.workspaceOnly`, the ordinary `read` tool can also read files in

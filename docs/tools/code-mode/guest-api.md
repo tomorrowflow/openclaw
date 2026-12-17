@@ -307,7 +307,7 @@ or command result before running dependent validation.
 ## Reading skill companions
 
 Installed skills use `await skills.read(name)` for complete instructions.
-For local Gateway skills, `await skills.read(name, "references/workflow.md")`
+For local Gateway and sandboxed skills, `await skills.read(name, "references/workflow.md")`
 returns a text companion scoped to that skill's directory (256 KiB maximum).
 Traversal, symlinks, hardlinks, and binary content are rejected. Restricted
 placements remain instruction-only; see [skill reads](/tools/skills#search-installed-skills).
