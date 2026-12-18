@@ -544,6 +544,8 @@ describe("workboard board feed", () => {
       expect(first?.sessionKey).toBe(`agent:chef:workboard-thread:${card.id}`);
       expect(first?.message).toContain("operator: production host is zotac1070");
       expect(first?.message).toContain("operator: and keep port 8780");
+      // The board's agentStarts grant decides whether the feed's agent may start the card.
+      expect(first?.message).toContain("Start the card with workboard_start");
       expect(second?.message).toContain("operator: also note the backup host");
       expect(second?.message).not.toContain(
         "## The operator's messages to answer\n- operator: production",

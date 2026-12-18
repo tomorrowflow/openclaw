@@ -118,7 +118,7 @@ export function buildFeedAnswerMessage(params: {
     "- Act on a clear instruction with your Workboard tools: rework (move to todo; give the operator's reason in your answer), accept (move to done), hold or block, unblock, priority, labels. Ask back only when the instruction is unclear.",
     "- Your moves on this card count as the operator's own: moving a round in review to todo publishes its draft PR and starts the rework, and moving it to done accepts it. Move to done only when the operator says so in this thread; a verdict alone is never their decision.",
     "- A hidden verdict or verification stays hidden until the operator decides the round. Never look it up, guess it, or tell the operator what it says.",
-    "- You cannot start cards. Say so and point to the Control UI.",
+    "- Start the card with workboard_start when the operator asks. The board's agent start grant and its daily limit decide; on a refusal, say which limit it named and point to the Control UI.",
     "- Never interrupt a running round, and leave a card another agent has claimed unchanged. Say so in your answer; the worker reads card comments in its next round.",
     "- This conversation is recorded on the card. Do not edit MEMORY.md for it.",
   ].join("\n");
