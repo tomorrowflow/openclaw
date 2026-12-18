@@ -546,6 +546,8 @@ describe("workboard board feed", () => {
       expect(first?.message).toContain("operator: and keep port 8780");
       // The board's agentStarts grant decides whether the feed's agent may start the card.
       expect(first?.message).toContain("Start the card with workboard_start");
+      // Accept merges on mergeAccepted boards, so it waits for the operator's yes (FAC-54).
+      expect(first?.message).toContain("Accept (move to done) only after a yes");
       expect(second?.message).toContain("operator: also note the backup host");
       expect(second?.message).not.toContain(
         "## The operator's messages to answer\n- operator: production",
