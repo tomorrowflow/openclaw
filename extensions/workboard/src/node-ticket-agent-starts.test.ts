@@ -99,6 +99,18 @@ describe("agent starts", () => {
     expect(trust.total.tickets).toBe(2);
     expect(trust.agentStarted?.tickets).toBe(1);
     expect(trust.classes[0]?.agentStarted?.tickets).toBe(1);
+    // The event check's gate counts the agent's starts from workboard_list alone.
+    const list = expectDefined(
+      createWorkboardTools({ store, context: { agentId: "chef" } }).find(
+        (entry) => entry.name === "workboard_list",
+      ),
+      "workboard_list tool",
+    );
+    const listed = (await list.execute("call", { boardId: "app" })).details as {
+      cards: Array<{ id: string; agentStart?: { agentId: string } }>;
+    };
+    expect(listed.cards.find((card) => card.id === byAgent.id)?.agentStart?.agentId).toBe("chef");
+    expect(listed.cards.find((card) => card.id === byOperator.id)?.agentStart).toBeUndefined();
   });
 
   it("refuses a start beyond the ceiling, on a class outside the rungs, or by another agent", async () => {
