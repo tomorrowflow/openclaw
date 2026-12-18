@@ -66,7 +66,9 @@ if [ -d "$CLONE/.git" ]; then
 fi
 
 CARDS="$(mktemp)"
-trap 'rm -f "$CARDS"' EXIT
+RAW="$(mktemp)"
+MERGED="$(mktemp)"
+trap 'rm -f "$CARDS" "$RAW" "$MERGED"' EXIT
 # Word splitting of the command strings is intended: each is a command line.
 # shellcheck disable=SC2086
 $CARDS_CMD >"$CARDS"
@@ -81,23 +83,25 @@ quota() {
 # The Gateway computes a session's usage in the background on a cold read and
 # returns it as `computing`; one retry a minute later picks most of it up.
 verifier_usage() {
-  local agents agent attempt out
+  local agents agent attempt fetched=0
   agents="$(jq -r '[.cards[].metadata.automation.target.worktree? | objects
     | (.verification, .crossVerification) | .sessionKey? // empty | split(":")[1]] | unique[]' "$CARDS")" || return 1
-  out="$(mktemp)"
   for attempt in 1 2; do
-    : >"$out"
+    : >"$RAW"
     for agent in $agents; do
       # shellcheck disable=SC2086
       $CALL_CMD sessions.usage --params "{\"agentId\":\"$agent\",\"range\":\"30d\",\"limit\":1000}" \
-        </dev/null >>"$out" || { rm -f "$out"; return 1; }
+        </dev/null >>"$RAW" || break 2
     done
-    jq -s '{sessions: map(.sessions[])}' "$out" >"$DIGESTS/verifier-sessions.json" || { rm -f "$out"; return 1; }
+    # A failed second attempt leaves the first attempt's file in place.
+    jq -s '{sessions: map(.sessions[])}' "$RAW" >"$MERGED" || break
+    mv "$MERGED" "$DIGESTS/verifier-sessions.json"
+    fetched=1
     [ "$attempt" = 2 ] && break
     jq -e 'any(.sessions[]; .computing == true)' "$DIGESTS/verifier-sessions.json" >/dev/null || break
     sleep 60
   done
-  rm -f "$out"
+  [ "$fetched" = 1 ]
 }
 
 mkdir -p "$DIGESTS"
