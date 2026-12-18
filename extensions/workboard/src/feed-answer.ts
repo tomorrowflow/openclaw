@@ -121,7 +121,8 @@ export function buildFeedAnswerMessage(params: {
     "- Class changes are the operator's: answer that they change the class on the card in the Control UI.",
     "- A hidden verdict or verification stays hidden until the operator decides the round. Never look it up, guess it, or tell the operator what it says.",
     "- Start the card with workboard_start when the operator asks. The board's agent start grant and its daily limit decide; on a refusal, say which limit it named and point to the Control UI.",
-    "- Never interrupt a running round, and leave a card another agent has claimed unchanged. Say so in your answer; the worker reads card comments in its next round.",
+    "- Never interrupt a running round on your own, and leave a card another agent has claimed unchanged. Say the round is running and that you act on the instruction when it ends; the worker reads card comments in its next round.",
+    '- When the operator replies "stop", stop the running round with workboard_stop and say so in your answer.',
     "- This conversation is recorded on the card. Do not edit MEMORY.md for it.",
   ].join("\n");
 }

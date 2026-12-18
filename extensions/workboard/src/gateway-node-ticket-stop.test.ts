@@ -4,6 +4,8 @@ import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { createNodeGateway, NODE_TARGET, startNodeCard } from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import { createWorkboardTools } from "./tools.js";
+import { readPayload } from "./tools.test-support.js";
 
 function createGatewayMethodCapture() {
   const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>();
@@ -100,6 +102,58 @@ describe("workboard.cards.stop", () => {
     expect(stored?.metadata?.automation?.target?.worktree?.stopRequestedAt).toBe(
       first.card.metadata?.automation?.target?.worktree?.stopRequestedAt,
     );
+  });
+});
+
+describe("workboard_stop tool", () => {
+  async function setup() {
+    const store = createWorkboardSqliteTestStore();
+    const { card, sessionKey, runId } = await startNodeCard(store);
+    await store.upsertBoard({
+      id: "default",
+      orchestration: {
+        feed: { channel: "discord", to: "chan-1", operatorId: "op-1", agentId: "chef" },
+      },
+    });
+    const request = vi.fn(async () => ({ ok: true, aborted: true, runIds: [runId] }));
+    const stop = (toolSessionKey: string) =>
+      createWorkboardTools({
+        store,
+        context: { agentId: "chef", sessionKey: toolSessionKey },
+        gateway: { request } as never,
+      }).find((tool) => tool.name === "workboard_stop")!;
+    return { store, card, sessionKey, runId, request, stop };
+  }
+
+  it("stops the running round when the feed's agent answers the operator in the card's thread", async () => {
+    const { store, card, sessionKey, runId, request, stop } = await setup();
+
+    const result = readPayload(
+      await stop(`agent:chef:workboard-thread:${card.id}`).execute("stop", { id: card.id }),
+    );
+
+    expect(request).toHaveBeenCalledWith(
+      "chat.abort",
+      { sessionKey, runId },
+      { scopes: ["operator.write"] },
+    );
+    expect(result.card).toMatchObject({ id: card.id, status: "todo" });
+    const stored = await store.get(card.id);
+    expect(stored?.status).toBe("todo");
+    expect(stored?.metadata?.attempts?.at(-1)?.status).toBe("stopped");
+  });
+
+  it("refuses outside the card's own thread and leaves the round running", async () => {
+    const { store, card, request, stop } = await setup();
+
+    for (const toolSessionKey of ["agent:chef:main", "agent:chef:workboard-thread:other-card"]) {
+      await expect(stop(toolSessionKey).execute("stop", { id: card.id })).rejects.toThrow(
+        "workboard_stop works only in the card's own chat thread",
+      );
+    }
+
+    expect(request).not.toHaveBeenCalled();
+    expect((await store.get(card.id))?.status).toBe("running");
   });
 });
 
