@@ -17,10 +17,19 @@
 # container sees the clone read-only, so the fetch happens here. A failed fetch
 # only leaves the clone as it was.
 #
+# It also asks the Gateway, read-only, for the model quota (usage.status) and
+# for the token usage of the verifier agents' sessions of the last 30 days
+# (sessions.usage, one call per agent named in a card's verification record),
+# and passes both to the digest. The digest then reports each provider's weekly
+# window, warns under its title when 30% or less is left with a day or more to
+# the reset, and lists each card's verifier runs per round. A failed call drops
+# only its part. The inputs stay in $AGENTPLAY_DIGESTS, where the container
+# reads them through its home mount.
+#
 # Overrides (for fixtures): WORKBOARD_CARDS_CMD, AGENTPLAY_DIGEST_CMD,
 # AGENTPLAY_DIGESTS (where the digest command writes), FACTORY_DIGEST_DEST,
 # FACTORY_DIGEST_INSTALL, FACTORY_REVIEW_REPO, FACTORY_REVIEW_CLONE,
-# CRON_RUNS_CMD. Output is appended to $FACTORY_DIGEST_LOG.
+# CRON_RUNS_CMD, GATEWAY_CALL_CMD. Output is appended to $FACTORY_DIGEST_LOG.
 #
 # It also writes cron-usage-latest.json: the dev agent's cron runs of the last
 # 7 days per job, with token totals and how many runs ended silent (NO_REPLY,
@@ -44,6 +53,7 @@ REPO="${FACTORY_REVIEW_REPO:-tomorrowflow/voice-diary}"
 CLONE="${FACTORY_REVIEW_CLONE:-$HOME/factory-repos/${REPO##*/}}"
 LOG="${FACTORY_DIGEST_LOG:-$HOME/logs/factory-digest.log}"
 RUNS_CMD="${CRON_RUNS_CMD:-sudo -n -u openclaw -i openclaw cron runs --all --sort desc --limit 200 --json}"
+CALL_CMD="${GATEWAY_CALL_CMD:-sudo -n -u openclaw -i openclaw gateway call --timeout 120000 --json}"
 
 mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
@@ -55,9 +65,56 @@ if [ -d "$CLONE/.git" ]; then
   REPO_ARGS=(--repo-path "$CLONE")
 fi
 
+CARDS="$(mktemp)"
+trap 'rm -f "$CARDS"' EXIT
 # Word splitting of the command strings is intended: each is a command line.
 # shellcheck disable=SC2086
-$CARDS_CMD | $DIGEST_CMD --cards - "${REPO_ARGS[@]}"
+$CARDS_CMD >"$CARDS"
+
+# Called from an || list, where set -e is off, so each step returns on failure.
+quota() {
+  # shellcheck disable=SC2086
+  $CALL_CMD usage.status </dev/null >"$DIGESTS/usage-status.json" || return 1
+  jq -e '.providers | type == "array"' "$DIGESTS/usage-status.json" >/dev/null || return 1
+}
+
+# The Gateway computes a session's usage in the background on a cold read and
+# returns it as `computing`; one retry a minute later picks most of it up.
+verifier_usage() {
+  local agents agent attempt out
+  agents="$(jq -r '[.cards[].metadata.automation.target.worktree? | objects
+    | (.verification, .crossVerification) | .sessionKey? // empty | split(":")[1]] | unique[]' "$CARDS")" || return 1
+  out="$(mktemp)"
+  for attempt in 1 2; do
+    : >"$out"
+    for agent in $agents; do
+      # shellcheck disable=SC2086
+      $CALL_CMD sessions.usage --params "{\"agentId\":\"$agent\",\"range\":\"30d\",\"limit\":1000}" \
+        </dev/null >>"$out" || { rm -f "$out"; return 1; }
+    done
+    jq -s '{sessions: map(.sessions[])}' "$out" >"$DIGESTS/verifier-sessions.json" || { rm -f "$out"; return 1; }
+    [ "$attempt" = 2 ] && break
+    jq -e 'any(.sessions[]; .computing == true)' "$DIGESTS/verifier-sessions.json" >/dev/null || break
+    sleep 60
+  done
+  rm -f "$out"
+}
+
+mkdir -p "$DIGESTS"
+USAGE_ARGS=()
+if quota; then
+  USAGE_ARGS+=(--quota "$DIGESTS/usage-status.json")
+else
+  echo "usage.status failed; the digest has no quota section"
+fi
+if verifier_usage; then
+  USAGE_ARGS+=(--session-usage "$DIGESTS/verifier-sessions.json")
+else
+  echo "sessions.usage failed; the digest has no verifier runs"
+fi
+
+# shellcheck disable=SC2086
+$DIGEST_CMD --cards - "${REPO_ARGS[@]}" "${USAGE_ARGS[@]}" <"$CARDS"
 
 for ext in md json; do
   # shellcheck disable=SC2086
