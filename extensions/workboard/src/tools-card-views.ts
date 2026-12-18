@@ -38,6 +38,8 @@ export function summarizeCard(card: WorkboardCard) {
     diagnostics: card.metadata?.diagnostics?.map(({ kind, severity }) => ({ kind, severity })),
     archivedAt: card.metadata?.archivedAt,
     stage: workboardCardStage(card),
+    // The event check counts these against the board's agentStarts perDay without a read per card.
+    agentStart: card.metadata?.automation?.agentStart,
     operatorCommentUnanswered: operatorCommentUnanswered(card) || undefined,
     updatedAt: card.updatedAt,
   };
