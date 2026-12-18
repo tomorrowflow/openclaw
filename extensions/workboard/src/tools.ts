@@ -19,6 +19,7 @@ import { answersOperatorInThread } from "./feed-answer.js";
 import type { WorkboardHealthReader } from "./health.js";
 import { relatedCardIds } from "./node-ticket-artifacts.js";
 import { readNodeTicketChangeDiff } from "./node-ticket-changes.js";
+import { stopNodeTicket, type NodeTicketStopGateway } from "./node-ticket-stop.js";
 import { nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeCommentSource } from "./store-value-normalizers.js";
@@ -53,6 +54,8 @@ function redactedProofResult(card: WorkboardCard) {
 }
 
 const ScopedClaimTokenField = claimTokenField("Claim token for claimed cards.");
+
+const CardIdOnlySchema = strictObject({ id: cardIdField() });
 
 const CardIdSchema = strictObject({
   id: cardIdField(),
@@ -313,7 +316,8 @@ export function createWorkboardTools(params: {
   context?: OpenClawPluginToolContext;
   store: WorkboardStore;
   health?: WorkboardHealthReader;
-  gateway?: Parameters<typeof createWorkboardOrchestrationTools>[0]["gateway"];
+  gateway?: Parameters<typeof createWorkboardOrchestrationTools>[0]["gateway"] &
+    NodeTicketStopGateway;
 }): AnyAgentTool[] {
   const { store } = params;
   const ownerId = contextOwner(params.context);
@@ -648,6 +652,22 @@ export function createWorkboardTools(params: {
           removeLabels: record.removeLabels,
         });
       }),
+    },
+    {
+      name: "workboard_stop",
+      label: "Workboard Stop",
+      description:
+        "Stop a node ticket's running round, as the operator's Stop does: the card goes back to todo and a restart continues in the same worktree. Only for the operator, from the card's own chat thread.",
+      parameters: CardIdOnlySchema,
+      execute: async (_toolCallId, rawParams) => {
+        const id = readStringParam(rawParams as Record<string, unknown>, "id", { required: true });
+        if (!params.gateway || !(await answersOperatorInThread(store, params.context, id))) {
+          throw new Error(
+            "workboard_stop works only in the card's own chat thread, when the operator asks to stop the round; the operator can also stop it in the Control UI.",
+          );
+        }
+        return jsonResult({ card: summarizeCard(await stopNodeTicket(store, params.gateway, id)) });
+      },
     },
     {
       name: "workboard_grill_done",

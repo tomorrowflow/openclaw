@@ -679,6 +679,7 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_grill_done`                                                                                                                           | Hand a node ticket grilling's result back from its grill session; only that session may.                                                                                                                                                                                                                                                                                                                          |
 | `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                                                                                                                                                                                                                                                |
 | `workboard_start`                                                                                                                                | Start a node ticket's first round through the start queue, on a board whose `agentStarts` names the agent and within its ceiling.                                                                                                                                                                                                                                                                                 |
+| `workboard_stop`                                                                                                                                 | Stop a node ticket's running round, as the Control UI's Stop does; only the feed's agent answering the operator in the card's thread may.                                                                                                                                                                                                                                                                         |
 
 A card tool's `id` (and `workboard_link`'s `parentId` and `childId`) also takes the
 card's key from the front of its title, such as `GLB-1.62` or `FAC-35`, in any letter
@@ -2884,7 +2885,9 @@ board stays the record; the chat is a copy.
   card comment, which the feed posts under its name; this works on a card
   another agent has claimed for its round. The agent acts on clear instructions
   with its own Workboard tools, moves a card to done only after an accept or
-  your explicit say-so, never starts cards, and leaves a running round alone. A card gets one turn at a
+  your explicit say-so, never starts cards, and leaves a running round alone
+  until you reply "stop": then it stops the round with `workboard_stop`, as the
+  Control UI's Stop does. A card gets one turn at a
   time; replies sent meanwhile are answered together by the next turn. A turn that
   fails, or ends without a comment within 5 minutes, posts one line saying why and
   counts as a feed failure. The session is deleted when the card is archived.

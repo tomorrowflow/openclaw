@@ -75,6 +75,7 @@ export const WORKBOARD_CARD_TOOL_NAMES = [
   "workboard_protocol_violation",
   "workboard_unblock",
   "workboard_move",
+  "workboard_stop",
   "workboard_grill_done",
 ] as const;
 
