@@ -18,6 +18,8 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { withEnvAsync } from "../test-utils/env.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { resolveDecisionModelSetting } from "./decision-model-setting.js";
+import { resolveTieredModel } from "./embedded-agent-runner/model-resolution.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { buildAllowedModelSet } from "./model-selection.js";
 import {
   catalogInput,
@@ -99,8 +101,6 @@ async function captureGeneration(
   const variant = catalog.routeVariants.find(
     (model) => model.provider === PROVIDER_ID && model.id === modelId,
   );
-  // The fixture's live provider returns sqlite-model; remote rows enter through metadata.
-  // Track that independently published runtime object, not an absent runtime discovery row.
   const runtimeModel = snapshot!.readPublishedModels!()
     ?.get(PROVIDER_ID)
     ?.find((model) => model.id === "sqlite-model");
@@ -157,7 +157,6 @@ it("carries published task facts through HTTP, SQLite and prepared role selectio
   const nativeBaseUrl = "https://native-worker-catalog.invalid/v1";
   const manifestFile = path.join(fixture.root, "plugin/openclaw.plugin.json");
   const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
-  // Installed transport owns the route, but cannot supply the task facts being proved.
   manifest.modelCatalog.providers = {
     [PROVIDER_ID]: {
       ...route,
@@ -265,7 +264,6 @@ it("carries published task facts through HTTP, SQLite and prepared role selectio
           status: "updated",
           models: 204,
         });
-        // A download is inert until the existing rows/pricing publication owner adopts it.
         expect(captureRemoteModelCatalogStartupSnapshot()).toBeNull();
         expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
         await using lease = await acquireAgentRunPreparedModelRuntime(input);
@@ -328,7 +326,6 @@ it("releases remote catalog predecessors while the current publication and its c
       readStoredCatalog: () => stored,
     });
     try {
-      // Workers start with absence, so an inherited startup snapshot cannot pin A.
       expect(await prepareRemoteModelCatalogStartupSnapshot({ env: fixture.env })).toBeNull();
       await publishPreparedModelRuntimeSnapshot(input, {
         provenance: "configured",
@@ -346,7 +343,6 @@ it("releases remote catalog predecessors while the current publication and its c
       expectLeaseRevision(leases.get(100)!, 100);
       expectLeaseRevision(leases.get(200)!, 200);
       await releaseLease(leases, 100);
-      // Fixture spies must not retain worker/build arguments after their work settles.
       vi.clearAllMocks();
       await collectForRetentionCheck("remote-publication-a-b");
       const afterB = { a: liveReferences(a), b: liveReferences(b) };
@@ -372,7 +368,6 @@ it("releases remote catalog predecessors while the current publication and its c
       await collectForRetentionCheck("remote-publication-a-b-c");
       const afterC = { a: liveReferences(a), b: liveReferences(b), c: liveReferences(c) };
 
-      // C stays published throughout collection. Closing the runtime would hide a chain.
       expect(getPreparedModelRuntimeSnapshot(input)?.isCurrent()).toBe(true);
       const released = Object.fromEntries(Object.keys(afterB.a.owned).map((name) => [name, false]));
       const retained = Object.fromEntries(Object.keys(afterB.b.owned).map((name) => [name, true]));
@@ -383,7 +378,6 @@ it("releases remote catalog predecessors while the current publication and its c
         a: released,
         b: released,
       });
-      // Raw catalog data also has a pricing-deadline owner, separate from the callbacks above.
       expect([afterB.a.remote, afterC.a.remote, afterC.b.remote]).toEqual(
         Array.from({ length: 3 }, () => ({ root: false, row: false })),
       );
@@ -417,11 +411,59 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
 
     hosted.stored = storedCatalog(100);
     expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
-    // Neither the provider's config nor its credentials changed; adoption still relists it.
     expect(listings()).toBe(before + 1);
-    // The adopted generation publishes that listing; reading it starts no other listing.
     const { entries: rows } = await getPreparedModelRuntimeSnapshot(input)!.loadFullModelCatalog!();
     expect(rows.some((row) => row.id.startsWith(`proof-refresh-${before + 1}-`))).toBe(true);
     expect(listings()).toBe(before + 1);
+  });
+});
+
+it("keeps HF policy suffixes on the wire while using the router's base size", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0, {
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+  });
+  const provider = "huggingface";
+  const id = "test/chat";
+  await withEnvAsync(fixture.env, async () => {
+    for (const parameterCount of [4_000_000_000, 70_000_000_000, undefined]) {
+      const config: OpenClawConfig = {
+        plugins: {
+          allow: [provider],
+          entries: { huggingface: { enabled: true, config: { discovery: { enabled: false } } } },
+        },
+        models: {
+          providers: {
+            huggingface: {
+              auth: "none",
+              api: "openai-completions",
+              baseUrl: "https://router.huggingface.co/v1",
+              models: [modelDefinition(id, { contextWindow: 65536, parameterCount })],
+            },
+          },
+        },
+      };
+      const input = catalogInput({ ...fixture, config });
+      await publishPreparedModelRuntimeSnapshot(input, {
+        provenance: "configured",
+        catalogMode: "static",
+      });
+      await using lease = await acquireAgentRunPreparedModelRuntime(input);
+      await lease.run(async () => {
+        for (const suffix of ["fastest", "cheapest"]) {
+          const modelId = id + ":" + suffix;
+          const { resolution } = await resolveTieredModel({
+            provider,
+            modelId,
+            config,
+            agentDir: input.agentDir,
+            workspaceDir: fixture.workspaceDir,
+            preparedModelRuntime: lease.snapshot,
+          });
+          expect(resolution.modelRegistry.find(provider, id)?.parameterCount).toBe(parameterCount);
+          expect(resolution.model?.id).toBe(modelId);
+          expect(resolution.model?.parameterCount).toBe(parameterCount);
+        }
+      });
+    }
   });
 });

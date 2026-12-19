@@ -63,7 +63,6 @@ export function createRetainedOutputLedger(
   };
 }
 
-/** Frames arbitrary stdout chunks while bounding each individual raw JSONL line. */
 export function frameBoundedCliJsonlChunk(
   state: { pending: string },
   chunk: string,
@@ -82,7 +81,6 @@ export function frameBoundedCliJsonlChunk(
       return true;
     }
     const line = state.pending;
-    // Control-response writes can synchronously reenter stdout framing.
     state.pending = "";
     offset = newlineIndex + 1;
     if (onLine(line) === false) {

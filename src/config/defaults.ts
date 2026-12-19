@@ -11,6 +11,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { DEFAULT_CONTEXT_TOKENS, resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
+import { SELF_HOSTED_DEFAULT_CONTEXT_WINDOW } from "../agents/self-hosted-provider-defaults.js";
+import {
+  projectOpenAICompatibleDefaults,
+  resolveVendorAlias,
+} from "../agents/vendor-model-alias.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
   DEFAULT_SUBAGENT_ARCHIVE_AFTER_MINUTES,
@@ -59,7 +64,6 @@ const DEFAULT_MODEL_COST: ModelDefinitionConfig["cost"] = {
   cacheWrite: 0,
 };
 const DEFAULT_MODEL_INPUT: ModelDefinitionConfig["input"] = ["text"];
-// Mistral rejects output caps that fill the context window; keep its repair value conservative.
 const MISTRAL_UNKNOWN_MODEL_SAFE_MAX_TOKENS = 8_192;
 const MISTRAL_SAFE_MAX_TOKENS_BY_MODEL = {
   "devstral-medium-latest": 32_768,
@@ -153,7 +157,6 @@ export function applySessionDefaults(cfg: OpenClawConfig): OpenClawConfig {
   return next;
 }
 
-/** Catalog metadata eligible to fill fields the operator did not author. */
 type CatalogSeedModel = Pick<
   ModelDefinitionConfig,
   | "api"
@@ -168,12 +171,6 @@ type CatalogSeedModel = Pick<
   | "compat"
 >;
 
-/**
- * Indexes plugin manifest catalog rows so configured model entries can inherit
- * metadata the operator omitted. Without this, materialization would turn an
- * override entry that pins only sizing fields into a text-only, non-reasoning,
- * zero-cost model — silently dropping vision-gated tools downstream.
- */
 function buildManifestCatalogModelLookup(
   manifestRegistry: Pick<PluginManifestRegistry, "plugins"> | undefined,
   policies: ReturnType<typeof collectManifestModelIdNormalizationPolicies> | undefined,
@@ -228,10 +225,19 @@ export function applyModelDefaults(
     const modelIdNormalizationPolicies = manifestRegistry
       ? collectManifestModelIdNormalizationPolicies(manifestRegistry.plugins)
       : undefined;
+    const catalogProviders = new Set(Object.keys(providerConfig).map(normalizeProviderId));
+    for (const provider of Object.values(providerConfig)) {
+      for (const model of provider.models ?? []) {
+        const vendor = resolveVendorAlias(model.id);
+        if (vendor) {
+          catalogProviders.add(vendor.provider);
+        }
+      }
+    }
     const resolveCatalogModel = buildManifestCatalogModelLookup(
       manifestRegistry,
       modelIdNormalizationPolicies,
-      new Set(Object.keys(providerConfig).map(normalizeProviderId)),
+      catalogProviders,
     );
     for (const [providerId, provider] of Object.entries(providerConfig)) {
       const normalizedProvider = materializeConfiguredProviderModelRows(
@@ -260,12 +266,20 @@ export function applyModelDefaults(
         const raw = model as ModelDefinitionLike;
         const id = raw.id;
 
-        // Config entries are overrides, not full definitions: authored fields
-        // win, the owning catalog row fills omitted fields, and only then do
-        // generic defaults apply. Defaulting straight past the catalog would
-        // erase field absence (for example turning an entry that pins only
-        // contextWindow into a text-only model, dropping vision-gated tools).
-        const catalogModel = resolveCatalogModel(providerId, id);
+        const api = raw.api ?? providerApi;
+        const exact = resolveCatalogModel(providerId, id);
+        const vendor = !exact && api === "openai-completions" ? resolveVendorAlias(id) : undefined;
+        const defaults =
+          vendor &&
+          projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
+        const catalogModel: Partial<CatalogSeedModel> | undefined =
+          exact ??
+          (defaults && {
+            ...defaults,
+            api,
+            baseUrl: raw.baseUrl ?? normalizedProvider.baseUrl,
+            ...(raw.reasoning === false && { compat: undefined, thinkingLevelMap: undefined }),
+          });
         const reasoning =
           typeof raw.reasoning === "boolean" ? raw.reasoning : (catalogModel?.reasoning ?? false);
 
@@ -281,13 +295,15 @@ export function applyModelDefaults(
           raw.cost.tieredPricing !== cost.tieredPricing;
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow);
+          asPositiveFiniteNumber(catalogModel?.contextWindow) ??
+          (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
+            ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
+            : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
           asPositiveFiniteNumber(catalogModel?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        // An authored provider cap wins; otherwise size the invented cap to the usable window.
         const defaultMaxTokens =
           providerMaxTokens !== undefined
             ? Math.min(providerMaxTokens, maxTokenContextWindow)
@@ -304,7 +320,6 @@ export function applyModelDefaults(
           contextWindow: maxTokenContextWindow,
           rawMaxTokens,
         });
-        const api = raw.api ?? providerApi;
 
         const thinkingLevelMap =
           raw.thinkingLevelMap === undefined && catalogModel?.thinkingLevelMap !== undefined
@@ -339,10 +354,10 @@ export function applyModelDefaults(
             input,
             cost,
             contextWindow,
-            contextTokens,
             maxTokens,
             api,
           },
+          contextTokens !== undefined || raw.contextTokens !== undefined ? { contextTokens } : {},
           thinkingLevelMap !== undefined ? { thinkingLevelMap } : {},
           compat !== undefined ? { compat } : {},
         ) as ModelDefinitionConfig;
@@ -400,7 +415,6 @@ export function applyModelDefaults(
           modelRef !== target &&
           normalizeLowercaseStringOrEmpty(candidate.alias) === normalizedAlias,
       );
-      // Preserve explicit alias ownership when a newer default target is also configured.
       if (aliasAlreadyOwned) {
         continue;
       }

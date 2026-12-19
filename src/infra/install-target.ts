@@ -1,16 +1,27 @@
 import fs from "node:fs/promises";
 import { formatErrorMessage } from "./errors.js";
 import { pathExists } from "./fs-safe.js";
-import { assertCanonicalPathWithinBase, resolveSafeInstallDir } from "./install-safe-path.js";
+import {
+  assertCanonicalPathWithinBase,
+  assertInstallStagingOutsideSource,
+  resolveSafeInstallDir,
+} from "./install-safe-path.js";
 
-/** Resolves and verifies an install target directory under a canonical base directory. */
 export async function resolveCanonicalInstallTarget(params: {
   baseDir: string;
+  sourceDir?: string;
   id: string;
   invalidNameMessage: string;
   boundaryLabel: string;
   nameEncoder?: (id: string) => string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+  try {
+    if (params.sourceDir) {
+      assertInstallStagingOutsideSource(params.sourceDir, params.baseDir);
+    }
+  } catch (err) {
+    return { ok: false, error: formatErrorMessage(err) };
+  }
   await fs.mkdir(params.baseDir, { recursive: true });
   const targetDirResult = resolveSafeInstallDir({
     baseDir: params.baseDir,
@@ -33,7 +44,6 @@ export async function resolveCanonicalInstallTarget(params: {
   return { ok: true, targetDir: targetDirResult.path };
 }
 
-/** Ensures install mode does not overwrite an existing target; update mode may reuse it. */
 export async function ensureInstallTargetAvailable(params: {
   mode: "install" | "update";
   targetDir: string;

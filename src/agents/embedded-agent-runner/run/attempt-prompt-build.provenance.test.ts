@@ -1,5 +1,3 @@
-// Prompt-build hook context must carry the turn's typed input provenance so
-// plugins can distinguish inter-session deliveries from human messages.
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -230,9 +228,15 @@ describe("prompt-build hook context input provenance", () => {
     sessionVersion: number | undefined,
     provenance: NonNullable<EmbeddedRunAttemptParams["inputProvenance"]>,
     prompt: string,
+    sessionForkRequest?: EmbeddedRunAttemptParams["sessionForkRequest"],
   ) {
     const { attempt, assembly, prompts } = await assembleWithCapturedHookCtx({
-      attempt: { prompt, transcriptPrompt: prompt, inputProvenance: provenance },
+      attempt: {
+        prompt,
+        transcriptPrompt: prompt,
+        inputProvenance: provenance,
+        sessionForkRequest,
+      },
     });
     const context = await prepareEmbeddedAttemptPromptContext({
       sessionVersion,
@@ -258,10 +262,28 @@ describe("prompt-build hook context input provenance", () => {
       context,
       prompts,
       runtimeContext,
-      // Worker turns send the boundary prompt plus the same runtime context.
       worker: [context.llmBoundaryPromptForPrecheck, runtimeContext].join("\n"),
     };
   }
+
+  it("keeps the cached reply free of refreshed dates without muting the next turn", async () => {
+    const provenance = {
+      kind: "inter_session",
+      sourceSessionKey: "agent:main:a",
+      sourceTool: "sessions_send",
+    } as const;
+    const cached = await prepareRelay(4, provenance, "Checkpoint", {
+      ownOutputLimit: true,
+      cachedReply: true,
+    });
+    expect(
+      cached.context.runtimeContextFragments.map((fragment) => fragment.text).join("\n"),
+    ).not.toContain("Current date:");
+    const next = await prepareRelay(4, provenance, "Continue");
+    expect(
+      next.context.runtimeContextFragments.map((fragment) => fragment.text).join("\n"),
+    ).toContain("Current date:");
+  });
 
   function expectOneEnvelope(sent: string) {
     expect(sent.match(ENVELOPE_HEADER)).toHaveLength(1);
@@ -289,7 +311,6 @@ describe("prompt-build hook context input provenance", () => {
         prompt,
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // Embedded: the provider sees the stored user turn (replay restores its envelope).
       const [userTurn] = normalizeMessagesForLlmBoundary([
         {
           role: "user",
@@ -319,7 +340,6 @@ describe("prompt-build hook context input provenance", () => {
         "Reply with RECEIVED.",
       );
       expect(prompts).toEqual(["Reply with RECEIVED."]);
-      // The stored turn keeps the bare text; the model gets the envelope as runtime context.
       expect(context.promptForSession).toBe("Reply with RECEIVED.");
       expectOneEnvelope([context.promptForModel, runtimeContext].join("\n"));
       expectOneEnvelope(worker);

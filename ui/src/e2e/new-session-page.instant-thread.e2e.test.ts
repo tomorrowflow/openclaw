@@ -37,17 +37,70 @@ function createParams(request: { params?: unknown }): Record<string, unknown> {
 }
 
 suite.define(() => {
+  it("reports unavailable first-turn permission recovery without changing permissions", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: ["chat.metadata", "chat.startup", "config.get", "sessions.create"],
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+      });
+      await page.goto(suite.server.baseUrl + "new?agent=main");
+      await page.locator(".new-session-page__message").fill("Start a synthetic session");
+      await gateway.deferNext("sessions.create");
+      await page.getByRole("button", { name: "Start session", exact: true }).click();
+      const params = createParams(await gateway.waitForRequest("sessions.create"));
+      const sessionId = "synthetic-native-permissions";
+      await gateway.setMethodResponse("config.get", {
+        __mockError: { code: "UNAVAILABLE", message: "Synthetic configuration read failure" },
+      });
+      await gateway.resolveDeferred("sessions.create", {
+        key: params.key,
+        entry: { key: params.key, sessionId },
+        runStarted: false,
+        runError: {
+          code: "INVALID_REQUEST",
+          message: "Synthetic first-turn refusal",
+          details: {
+            code: "AGENT_RUNTIME_RESTRICTED",
+            runtimeId: "synthetic-runtime",
+            runtimeLabel: "Synthetic runtime",
+            reason: "permission-mode",
+            recovery: {
+              action: "use-native-permissions",
+              sessionId,
+              expectedPermissionMode: null,
+              expectedSandboxMode: null,
+              expectedNativeRuntimeConsent: null,
+            },
+          },
+        },
+      });
+      const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
+        hasText: "Couldn’t change this session’s execution permissions.",
+      });
+      await toast.waitFor();
+      await captureUiProof(suite, page, "first-turn-permission-recovery-failure.png", {
+        surface: page.locator(".shell"),
+        content: [toast],
+      });
+      expect(await toast.locator("details, summary").count()).toBe(0);
+      expect(await toast.textContent()).toContain("Try again.");
+      expect(await toast.textContent()).not.toContain("Synthetic configuration read failure");
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+    });
+  });
+
   it.each([
     { incognito: false, canonicalReplacement: false },
     { incognito: true, canonicalReplacement: true },
   ])(
     "attaches chat before admission and commits only the confirmed URL (incognito: $incognito, replacement: $canonicalReplacement)",
     async ({ incognito, canonicalReplacement }) => {
+      const viewport = incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 };
       await suite.withPage(
         {
           locale: "en-US",
           serviceWorkers: "block",
-          viewport: incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 },
+          viewport,
         },
         async ({ page }) => {
           const gateway = await installMockGateway(page, {
@@ -95,14 +148,20 @@ suite.define(() => {
           await followUpComposer.fill("Still writing my next message");
           expect(await page.locator(".chat-queue__text").allTextContents()).toEqual(followers);
           expect(await page.locator(".chat-pane__incognito").count()).toBe(incognito ? 1 : 0);
-          // The dashed frame must hold while the session is still being created.
           expect(await page.locator('.agent-chat__input[data-incognito="true"]').count()).toBe(
             incognito ? 1 : 0,
           );
           if (!incognito) {
             await navigationDrawerToggle(page).click();
-            // The sliding drawer can hover a tooltip under the stationary pointer.
-            await page.mouse.move(0, 0);
+            // Park over the exposed backdrop, outside the sliding drawer. An open
+            // tooltip owns Escape before the drawer's document listener does.
+            await page.locator(".shell-nav-backdrop").hover({
+              position: { x: viewport.width - 12, y: viewport.height / 2 },
+            });
+            await expect
+              .poll(() => page.locator('.shell-nav[aria-modal="true"]:focus-within').count())
+              .toBe(1);
+            await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");
@@ -110,7 +169,6 @@ suite.define(() => {
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("false");
-            // Resume writing through the native editor after using the drawer.
             await followUpComposer.click();
             await page
               .locator(
@@ -452,7 +510,6 @@ suite.define(() => {
         });
         const composer = page.locator(".new-session-page__message");
         if (readiness) {
-          // Accepted input retires even while preview readiness is pending.
           await expect.poll(() => composer.inputValue()).toBe("");
         }
         await composer.fill(message);
@@ -516,8 +573,6 @@ suite.define(() => {
       await gateway.setOnline(true);
       const second = createParams(await gateway.waitForRequest("sessions.create", { after: 1 }));
       expect(second).toEqual(first);
-      // Deferred responses are FIFO, including the retired socket. Release
-      // both explicitly so the resumed request receives its own response.
       await gateway.resolveDeferred("sessions.create", { key: second.key });
       await gateway.resolveDeferred("sessions.create", { key: second.key });
       await waitForCommittedChatRoute(page);
@@ -678,7 +733,6 @@ suite.define(() => {
         sessionKeys.add(sessionKey);
         await expect.poll(() => page.locator("openclaw-chat-page").count()).toBe(1);
         if (storageFailure) {
-          // Count only the rejected turn's admission, not earlier draft autosaves.
           await page.evaluate(() => {
             window.instantThreadBlockedWrites = 0;
           });

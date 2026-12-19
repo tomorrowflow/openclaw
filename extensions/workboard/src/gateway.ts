@@ -30,6 +30,7 @@ import { stopNodeTicket } from "./node-ticket-stop.js";
 import { presentWorkboardBoards, sessionReferenceKeys } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
+import { WorkboardBoardNotEmptyError } from "./store-boards.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
 import { assertSupportedMetadataKeys } from "./store-metadata-keys.js";
 import { WorkboardCardConflictError, WorkboardStore } from "./store.js";
@@ -82,6 +83,9 @@ export function respondError(respond: GatewayRespond, error: unknown) {
   respond(false, undefined, {
     code: "workboard_error",
     message: formatErrorMessage(error),
+    ...(error instanceof WorkboardBoardNotEmptyError
+      ? { details: { type: "workboard_board_not_empty" } }
+      : {}),
   });
 }
 
@@ -138,7 +142,6 @@ function resolveGatewayWorkboardWorkspaceAccess(params: {
   context: GatewayMethodContext["context"];
   client: GatewayMethodContext["client"];
 }): WorkboardWorkspaceAccess {
-  // Connected write-scope clients stay within configured workspaces.
   if (callerHasAdmin(params.client)) {
     return { unrestricted: true };
   }
@@ -248,10 +251,6 @@ function sessionsBoardPage(
   };
 }
 
-/**
- * Interactive Sessions-board writes wait in the store's mutation queue. Keep
- * the request lifetime and session fences immediately before the SQLite write.
- */
 function sessionsBoardCaller(
   context: Pick<
     GatewayMethodContext,
@@ -480,8 +479,6 @@ export function registerWorkboardGatewayMethods(params: {
     const result = await store.listCards(input.boardId, sessionKey, after);
     const since = input.sinceRevision;
     const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
-    // Session grants can change independently of the card-store revision, so the
-    // revision also includes a hash of the caller's readable board references.
     const references = boards.some((board) => sessionReferenceKeys(board).length)
       ? createHash("sha256")
           .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))

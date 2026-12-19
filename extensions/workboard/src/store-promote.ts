@@ -91,8 +91,6 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
       const result = await this.updateLatestCard(
         id,
         (current) => {
-          // Recheck after every cross-host CAS conflict so a worker cannot move
-          // a card claimed between the read and write.
           assertCanMutateClaimedCard(current, scope);
           if (relabelNotice && !current.labels.includes("class:docs")) {
             throw new Error(DELEGATE_RELABEL_REFUSAL);

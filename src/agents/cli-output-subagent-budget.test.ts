@@ -50,7 +50,6 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number)
 // there is no per-turn line cap. cli-output-partial-messages covers retained deltas.
 describe("Claude subagent output budget", () => {
   it("keeps the parent reply after subagent traffic far beyond the raw limit", () => {
-    // 12 MiB of forwarded subagent tool results, which the parser never keeps.
     const { parser, progress } = runTurn(AGENT_CALL, 300, 40 * 1024);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()?.text).toBe("completed");

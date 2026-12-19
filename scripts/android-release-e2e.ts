@@ -25,6 +25,7 @@ import {
   androidReleaseCommandFacts,
   androidReleaseErrorFacts,
   androidReleaseNativeFacts,
+  androidReleasePhoneReaderFacts,
 } from "./lib/android-release-e2e-diagnostics.js";
 import {
   ANDROID_RELEASE_APPLICATION_ID,
@@ -236,7 +237,13 @@ export async function main(argv = process.argv.slice(2)) {
     bin: string,
     args: string[],
     timeoutMs = 60_000,
-    extra: { input?: string; cleanup?: boolean; binaryFile?: string; cwd?: string } = {},
+    extra: {
+      input?: string;
+      cleanup?: boolean;
+      binaryFile?: string;
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+    } = {},
   ) {
     let stdout = "";
     let stderr = "";
@@ -249,7 +256,7 @@ export async function main(argv = process.argv.slice(2)) {
         bin,
         args,
         cwd: extra.cwd ?? repo,
-        env,
+        env: extra.env ?? env,
         timeoutMs,
         shell: false,
         signal: extra.cleanup ? undefined : abort.signal,
@@ -401,8 +408,6 @@ export async function main(argv = process.argv.slice(2)) {
     ) {
       throw new Error("dirty-source");
     }
-    // Git status and the untracked bytes hashed by source evidence must come
-    // from the same checkout, not candidate status paired with stable files.
     const clientCommand = (bin: string, args: string[]) =>
       command(bin, args, 60_000, { cwd: clientRoot });
     if (evidence.client) {
@@ -418,6 +423,15 @@ export async function main(argv = process.argv.slice(2)) {
       if (!evidence.client.source.clean) {
         throw new Error("dirty-client-source");
       }
+    }
+    const gradleLauncher = ["--import", "./scripts/tsx.mjs", "scripts/run-android-gradle.mts"];
+    const gradleOptions = {
+      cwd: clientRoot,
+      env: compatibility ? { ...env, GRADLE_USER_HOME: path.join(root, "gradle") } : env,
+    };
+    if (compatibility) {
+      phase("gradle-bootstrap");
+      await command(process.execPath, [...gradleLauncher, "--version"], 120_000, gradleOptions);
     }
     phase("build");
     const fixturePaths = compatibility
@@ -445,18 +459,17 @@ export async function main(argv = process.argv.slice(2)) {
       await command(
         process.execPath,
         [
-          "--import",
-          "./scripts/tsx.mjs",
-          "scripts/run-android-gradle.mts",
+          ...gradleLauncher,
           ":app:assemblePlayDebug",
           ":app:assemblePlayDebugAndroidTest",
           ":wear:assembleDebug",
           ":wear:assembleDebugAndroidTest",
           "--no-daemon",
           "--max-workers=2",
+          ...(compatibility ? ["--stacktrace"] : []),
         ],
         1_200_000,
-        { cwd: clientRoot },
+        gradleOptions,
       );
     } finally {
       await Promise.all(overlays.map(({ target, frozen }) => writeFile(target, frozen)));
@@ -524,8 +537,6 @@ export async function main(argv = process.argv.slice(2)) {
     let mockOutput = "";
     if (process.platform === "linux") {
       phase("gateway-process-owner");
-      // Linux custody requires a built subreaper without loader children. Compile
-      // this target's owner so its protocol matches the source-loaded fixture.
       const name = "process/supervisor/service-child-group-anchor";
       const entry = standaloneRuntimeProcessBuildEntries[name];
       if (!entry) {
@@ -571,7 +582,6 @@ export async function main(argv = process.argv.slice(2)) {
         }
       },
     );
-    // Scheduled turns would add unrelated provider calls to this application proof.
     const config = { gateway: { controlUi: { enabled: false } }, cron: { enabled: false } };
     applyMockOpenAiModelConfig(config, {
       mockPort: await poll(async () => mockPort, 30_000),
@@ -718,7 +728,6 @@ export async function main(argv = process.argv.slice(2)) {
           "2",
           "-memory",
           role === "phone" ? "2048" : "1024",
-          // 64 KiB VSOCK packets can fail contiguous guest allocations and disconnect ADB.
           "-qemu",
           "-append",
           `${vsockParameter}=${vsockPacketBytes}`,
@@ -780,7 +789,6 @@ export async function main(argv = process.argv.slice(2)) {
         "animator_duration_scale",
         "0",
       ]);
-      // Match screenshot automation: a fresh Wear display can sleep while the phone is onboarding.
       await deviceCommand(device, ["shell", "svc", "power", "stayon", "true"]);
       await deviceCommand(device, ["install", "-t", "-g", role === "phone" ? phoneApk : wearApk]);
       await deviceCommand(device, ["install", "-t", "-g", role === "phone" ? phoneTest : wearTest]);
@@ -809,7 +817,6 @@ export async function main(argv = process.argv.slice(2)) {
       phone: `android-36/google_apis/${abi}`,
       wear: `android-34/android-wear/${abi}`,
       vsockPacketBytes,
-      // Metadata must use the same headless backend as the CI emulators.
       sdkEmulator: await command(path.join(sdk, "emulator/emulator"), ["-no-window", "-version"]),
     };
     const setup = await rpc<{ setupCode: string }>("device.pair.setupCode", {
@@ -1042,8 +1049,6 @@ export async function main(argv = process.argv.slice(2)) {
       error instanceof Error ? (error.stack ?? error.message) : String(error),
     );
     for (const device of devices) {
-      // Failure screens can include a setup credential. Keep them private, outside
-      // the published screenshot directory, and collect before emulator teardown.
       try {
         const health = await fetch(`http://127.0.0.1:${device.forward}/health`, {
           signal: AbortSignal.timeout(5_000),
@@ -1052,9 +1057,7 @@ export async function main(argv = process.argv.slice(2)) {
           path.join(root, `${device.role}-transport.private.json`),
           JSON.stringify(health),
         );
-      } catch {
-        /* The test may already have closed its endpoint. */
-      }
+      } catch {}
       {
         const captureNames =
           device.role === "wear"
@@ -1076,7 +1079,13 @@ export async function main(argv = process.argv.slice(2)) {
               10_000,
               { cleanup: true },
             );
-            JSON.parse(facts);
+            const capture: unknown = JSON.parse(facts);
+            if (device.role === "phone" && stage === "phone-reader") {
+              const summary = androidReleasePhoneReaderFacts(capture);
+              if (summary) {
+                diagnostic(captureName, summary);
+              }
+            }
             await writeFile(path.join(root, `${captureName}.private.json`), facts);
             await command(
               adb,
@@ -1092,9 +1101,7 @@ export async function main(argv = process.argv.slice(2)) {
               10_000,
               { cleanup: true, binaryFile: path.join(root, `${captureName}.private.png`) },
             );
-          } catch {
-            /* Only the failing phase has an app-private capture. */
-          }
+          } catch {}
         }
       }
       try {
@@ -1120,17 +1127,13 @@ export async function main(argv = process.argv.slice(2)) {
           10_000,
           true,
         );
-      } catch {
-        /* Teardown still joins the owning processes below. */
-      }
+      } catch {}
     }
     process.stderr.write(
       `Android release validation failed at ${stage}; private diagnostics: ${root}\n`,
     );
   } finally {
     closing = true;
-    // Disconnect releases ADB's device forwards too. Remove live routes before stopping
-    // only the emulator process trees launched by this invocation.
     for (const device of devices) {
       try {
         const forwards = await command(adb, ["forward", "--list"], 10_000, { cleanup: true });
@@ -1154,48 +1157,9 @@ export async function main(argv = process.argv.slice(2)) {
     for (const child of services) {
       child.stop.abort();
     }
-    const observeCleanup = async (
-      operation: "gateway-drain" | "candidate-disposal" | "fixture-services-drain",
-      settle: () => Promise<PromiseSettledResult<void | undefined>[]>,
-      active: boolean,
-    ) => {
-      if (!compatibility || !active) {
-        return settle();
-      }
-      const report = (details: object) => {
-        diagnostic("teardown", details);
-        process.stderr.write("[android-release-teardown] " + JSON.stringify(details) + "\n");
-      };
-      const started = performance.now();
-      report({ operation, event: "start" });
-      const results = await settle();
-      const failures = results.flatMap((entry) =>
-        entry.status === "rejected" ? [androidReleaseErrorFacts(entry.reason)] : [],
-      );
-      report({
-        operation,
-        event: "finish",
-        outcome: failures.length > 0 ? "rejected" : "fulfilled",
-        elapsedMs: Math.round(performance.now() - started),
-        failures,
-      });
-      return results;
-    };
-    const gatewayCleanup = await observeCleanup(
-      "gateway-drain",
-      () => Promise.allSettled([instance?.cleanup()]),
-      Boolean(instance),
-    );
-    const isolatedCleanup = await observeCleanup(
-      "candidate-disposal",
-      () => Promise.allSettled([disposeGateway?.()]),
-      Boolean(disposeGateway),
-    );
-    const cleanup = await observeCleanup(
-      "fixture-services-drain",
-      () => Promise.allSettled(services.map((child) => child.done)),
-      services.length > 0,
-    );
+    const gatewayCleanup = await Promise.allSettled([instance?.cleanup()]);
+    const isolatedCleanup = await Promise.allSettled([disposeGateway?.()]);
+    const cleanup = await Promise.allSettled(services.map((child) => child.done));
     const cleanupFailed =
       gatewayCleanup.some((entry) => entry.status === "rejected") ||
       isolatedCleanup.some((entry) => entry.status === "rejected") ||

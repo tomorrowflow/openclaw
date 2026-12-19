@@ -331,8 +331,6 @@ export class WorkboardStore extends WorkboardNodeProbeStore {
         let metadata: Record<string, unknown> | undefined;
         const launch = card.metadata?.automation?.launch;
         const association = input.association;
-        // Run IDs fence late hooks even while a retry is prepared. Runless recovery
-        // observations belong to the accepted launch only while its session is linked.
         const retiredAttempt =
           launch &&
           association &&
@@ -532,11 +530,9 @@ export class WorkboardStore extends WorkboardNodeProbeStore {
       const orchestrated: WorkboardCard[] = [];
       const orchestratedByBoard = new Map<string, number>();
       for (const card of await this.list({ boardId })) {
-        // Archived cards remain readable and restorable, but must never re-enter automation.
         if (card.metadata?.archivedAt) {
           continue;
         }
-        // Keep the batch FIFO, but accepted work on one card cannot admit the next.
         await this.withMutationAuthority(async () => {
           let latest = await this.promoteDependencyReady(await this.requireCard(card.id), now);
           const wasPromoted = latest.status !== card.status;

@@ -13,7 +13,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import type { SessionFileSandboxWorkspace } from "../session-file-workspace.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
-import type { WorkspaceRoot } from "./workspace-fs.js";
+import { literalHomeRelativePath, type WorkspaceRoot } from "./workspace-fs.js";
 
 /** The container->host mapping used to translate container paths back to this root. */
 export type SessionSandboxPaths = { mounts: readonly SandboxContainerMount[] };
@@ -21,7 +21,6 @@ export type SessionSandboxPaths = { mounts: readonly SandboxContainerMount[] };
 export type SessionFileReadBoundary = {
   root?: string;
   fileRoot?: string;
-  /** Physical live backing; root/fileRoot retain the public workspace namespace. */
   readRoot?: string;
   authorizeHostRead?: () => Promise<boolean>;
   sandbox?: SessionSandboxPaths;
@@ -77,7 +76,6 @@ export function resolveSessionRootFilePath(
   });
 }
 
-/** Translate a sandbox reference only after its existing allocation proves the same backing. */
 export async function prepareSessionFileReadPath(
   params: SessionFileReadBoundary & {
     filePath?: string;
@@ -170,7 +168,6 @@ export async function prepareSessionFileReadPath(
   }
 }
 
-/** Containment is decided before probing host paths, including paths that do not exist. */
 export async function resolveSessionFileReadTarget(
   boundary: SessionFileReadBoundary,
   filePath: string,
@@ -186,7 +183,7 @@ export async function resolveSessionFileReadTarget(
   if (inRootPath) {
     return {
       root: boundary.readRoot ?? boundary.root,
-      path: path.relative(boundary.root, inRootPath),
+      path: literalHomeRelativePath(path.relative(boundary.root, inRootPath)),
       absolutePath: inRootPath,
       outside: false,
     };
@@ -199,7 +196,6 @@ export async function resolveSessionFileReadTarget(
     const { canonicalPath } = await resolveAbsolutePathForRead(absolutePath, {
       symlinks: "follow",
     });
-    // A host read uses a local fs-safe handle, never another workspace's remote adapter.
     const root = await fsSafeRoot(path.dirname(canonicalPath), {
       hardlinks: "allow",
       symlinks: "reject",

@@ -33,7 +33,6 @@ function inlinePromptText(
   return source.text;
 }
 
-/** Render canonical values with their origins; null still has an authoritative origin. */
 export function prepareModelProfilePrompt(
   resolved: AgentProfileV2Resolved,
 ): PreparedModelProfilePrompt {
@@ -68,11 +67,10 @@ export function prepareModelProfilePrompt(
   });
 }
 
-/** The existing personality switch controls only the shared default, never authored text. */
 export function resolveModelProfilePrompt(
   prompt: PreparedModelProfilePrompt | undefined,
   config: OpenClawConfig | undefined,
-  providerId: string,
+  providerId: string | undefined,
 ): ProviderSystemPromptContribution | undefined {
   const contribution = prompt?.contribution;
   if (
@@ -84,5 +82,5 @@ export function resolveModelProfilePrompt(
   }
   const sectionOverrides = { ...contribution.sectionOverrides };
   delete sectionOverrides.interaction_style;
-  return { ...contribution, sectionOverrides };
+  return Object.freeze({ ...contribution, sectionOverrides: Object.freeze(sectionOverrides) });
 }

@@ -3,6 +3,7 @@ package ai.openclaw.releasevalidation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
@@ -105,29 +106,66 @@ internal class ReleaseValidationUi(
     device.waitForIdle(500)
   }
 
+  private var lastReplyMarker: String? = null
+
   fun reveal(
     selector: BySelector,
     label: String,
     attempts: Int = 36,
+    reacquire: Boolean = false,
+    restoringWearHistory: Boolean = false,
   ): UiObject2 {
-    repeat(attempts) { index ->
+    fun visibleTarget(): UiObject2? =
       try {
-        device.findObject(selector)?.let { node ->
-          if (node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8) return node
+        device.findObject(selector)?.takeIf { node ->
+          node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8
         }
       } catch (_: StaleObjectException) {
         // Read-only viewport observations can disappear during Compose layout.
+        null
       }
-      // Follow the product's latest-message control before searching the viewport.
-      val latest = device.findObject(By.pkg(candidatePackage).desc("Jump to latest")) ?: device.findObject(By.pkg(candidatePackage).text("New ↓"))
-      if (latest != null && index == 0) {
-        latest.click()
+
+    // Let Compose restore history or replace the streaming row before scrolling.
+    // Borrow from the final exact lookup rather than extending the deadline.
+    val reacquireMillis = if (reacquire || restoringWearHistory) 2_000L else 0L
+    if (reacquireMillis > 0) {
+      device.wait(Condition<UiDevice, UiObject2?> { visibleTarget() }, reacquireMillis)?.let { return it }
+    }
+    val finalForwardStart = 22
+    var jumped = false
+    repeat(attempts) { index ->
+      visibleTarget()?.let { return it }
+      // History arriving during the backward sweep can expose New ↓ after launch.
+      val checkLatest = index == 0 || (restoringWearHistory && !jumped && index == finalForwardStart)
+      if (checkLatest && jumpToLatestIfAvailable()) {
+        jumped = true
         device.waitForIdle(500)
       } else {
-        swipe(forward = index < 6 || index >= 22)
+        swipe(forward = index < 6 || index >= finalForwardStart)
       }
     }
-    return requireObject(selector, label, 5_000)
+    return requireObject(selector, label, 5_000L - reacquireMillis)
+  }
+
+  private fun jumpToLatestIfAvailable(): Boolean {
+    val description = By.pkg(candidatePackage).desc("Jump to latest").enabled(true)
+    val text = By.pkg(candidatePackage).text("New ↓").enabled(true)
+    var clicked = false
+    device.wait(
+      Condition<UiDevice, Boolean> {
+        try {
+          val latest = device.findObject(description) ?: device.findObject(text) ?: return@Condition true
+          if (latest.visibleBounds.isEmpty) return@Condition false
+          latest.click()
+          clicked = true
+          true
+        } catch (_: StaleObjectException) {
+          false
+        }
+      },
+      1_500,
+    )
+    return clicked
   }
 
   fun clickRevealed(
@@ -138,7 +176,14 @@ internal class ReleaseValidationUi(
     assertTrue("$label: native click was rejected", nativeClick(selector, label))
   }
 
-  fun reply(marker: String): UiObject2 = reveal(By.pkg(candidatePackage).text(marker), "Candidate assistant reply was not visible: $marker")
+  fun reply(marker: String): UiObject2 =
+    reveal(
+      By.pkg(candidatePackage).text(marker),
+      "Candidate assistant reply was not visible: $marker",
+      reacquire = lastReplyMarker == marker,
+      restoringWearHistory =
+        lastReplyMarker == null && context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH),
+    ).also { lastReplyMarker = marker }
 
   fun capture(name: String) {
     val directory = File(checkNotNull(context.getExternalFilesDir(null)), "release-validation").apply { mkdirs() }
@@ -472,6 +517,8 @@ internal class ReleaseValidationUi(
     }
 
     fun currentPager(): AccessibilityNodeInfo? {
+      // Refreshing individual Compose nodes can leave their parent/children cached at
+      // different layout generations. Observe each transition from one fresh tree.
       if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
       return automation.rootInActiveWindow?.let(::outerPager)
     }

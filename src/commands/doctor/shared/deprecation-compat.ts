@@ -13,13 +13,9 @@ type DoctorDeprecationCompatOwner =
   | "tts";
 
 export type DoctorDeprecationCompatRecord = {
-  /** Stable inventory code for a doctor compatibility surface. */
   code: string;
-  /** Current lifecycle state for the compatibility surface. */
   status: DoctorDeprecationCompatStatus;
-  /** Area that owns the deprecated input or migration. */
   owner: DoctorDeprecationCompatOwner;
-  /** Date or release window when the compatibility surface first shipped. */
   introduced: string;
   deprecated?: string;
   warningStarts?: string;
@@ -72,12 +68,7 @@ function julyDeprecatedCompatRecord(
   });
 }
 
-// Doctor migrations and repair shims can outlive the runtime/config compatibility
-// path they repair. Release removals must check this inventory before deleting
-// doctor fixes, and replacement notes should be revalidated against the current
-// architecture because ownership and config footprint can shift during rollout.
 const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
-  // Keep this repair until a bridge release can import the 2026.5.26 state.
   {
     code: "doctor-pre-july-retired-state",
     status: "removal-pending",
@@ -425,9 +416,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",
     introduced: "2026-04-26",
-    source: "tools.web.x_search.apiKey",
+    source: "tools.web.x_search",
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
-    replacement: "plugins.entries.xai.config.webSearch.apiKey",
+    replacement:
+      "plugins.entries.xai.config.xSearch for settings, plugins.entries.xai.config.webSearch.apiKey for the API key",
+    notes:
+      "v2026.6.35 accepted six X Search options. Preserve them on upgrade and keep explicit plugin values.",
     docsPath: "/tools/grok-search",
   }),
   compatRecord("doctor-talk-provider-shape", "removal-pending", {
@@ -448,7 +442,6 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   }),
 ] as const satisfies readonly DoctorDeprecationCompatRecord[];
 
-/** List every doctor compatibility record, including removed or still-active entries. */
 export function listDoctorDeprecationCompatRecords(): readonly DoctorDeprecationCompatRecord[] {
   return DOCTOR_DEPRECATION_COMPAT_RECORDS;
 }

@@ -1,4 +1,5 @@
 import "./test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -107,9 +108,26 @@ it("refreshes only the visible session and ignores stale lookups after navigatio
     sessionKey,
     sinceRevision: { ...revision, sessionKey },
   });
+  request.mockRejectedValueOnce(new GatewayProtocolRequestError({ code: "FORBIDDEN" }));
+  fixture.emit("plugin.workboard.changed", {});
+  await vi.advanceTimersByTimeAsync(0);
+  const refused = request.mock.calls.length;
+  mounted?.update?.({ ...context, presented: false });
+  mounted?.update?.(context);
+  fixture.emit("plugin.workboard.changed", {});
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).toHaveBeenCalledTimes(refused);
+  mounted?.update?.({ ...context, props: { sessionKey: "agent:main:other" } });
+  fixture.emit("plugin.workboard.changed", {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledTimes(refused);
   const pending = createDeferred<unknown>();
   request.mockReturnValueOnce(pending.promise);
-  mounted?.update?.({ ...context, props: { sessionKey: "agent:main:other" } });
+  fixture.connection.canAdmin = !fixture.connection.canAdmin;
+  fixture.notify();
+  expect(request).toHaveBeenLastCalledWith("workboard.cards.list", {
+    sessionKey: "agent:main:other",
+  });
   mounted?.update?.({ ...context, presented: false });
   pending.resolve({ cards: [card] });
   await vi.advanceTimersByTimeAsync(0);

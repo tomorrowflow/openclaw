@@ -45,7 +45,7 @@ import {
   resolveDirectIncognitoTargets,
   resolveDirectSessionTargets,
 } from "../session-sharing-target-input.js";
-import { isGatewayAdmin, SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import type { SessionSubscribePhase } from "../slow-request-diagnostics.js";
 import { gatewayRouterUploadPolicyError } from "./core-handlers.js";
 import { authorizeAuthenticatedProfileForMethod } from "./gateway-client-identity.js";
@@ -65,7 +65,6 @@ import type {
   SessionMutationAuthorization,
 } from "./types.js";
 
-/** Applies the router-owned authorization fence before any transport or typed dispatch. */
 export async function authorizeGatewayRequestPreDispatch(params: {
   method: string;
   requestParams: unknown;
@@ -84,7 +83,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     target: { sessionKey: string; agentId?: string; sessionId: string };
     consume: (entry: InternalSessionEntry) => unknown;
   };
-  /** Set by session authorization inside a request that already passed run admission. */
   admitted?: true;
 }): Promise<{
   error: ErrorShape | null;
@@ -120,13 +118,11 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   if (scopeAuthorization.error) {
     return { error: scopeAuthorization.error };
   }
-  // Card actions keep their admin gate above and also need ordinary chat authority.
   const cardSessionKey =
     params.method === "plugins.install" || params.method === "mcp.authLogin"
       ? readSessionSharingStringParam(params.requestParams, "sessionKey")
       : undefined;
   const sessionMethod = cardSessionKey ? "chat.send" : params.method;
-  // Check once: a run's authority is decided when its request starts and holds until it ends.
   const runtimeIdentity = params.client?.internal?.agentRuntimeIdentity;
   if (
     !params.admitted &&
@@ -151,7 +147,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (!pending) {
       return null;
     }
-    // Admitted runs can use their tools while startup retains external input admission.
     if (getGatewayToolCallerIdentity()?.operationalRunInstance) {
       return null;
     }
@@ -172,8 +167,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (uploadError) {
       return { error: uploadError };
     }
-    // GitHub-backed connections receive hello before remote account resolution. Profile-owned
-    // methods must cross this single router fence before session authorization or handler work.
     const profileError = await authorizeAuthenticatedProfileForMethod({
       client: params.client,
       sessionScope: scopeAuthorization.sessionScope,
@@ -202,8 +195,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       }
       throw error;
     }
-    // Startup gating precedes session authorization: session stores are not loaded yet,
-    // so an authorization read here would deny with a misleading non-retryable error.
     const unavailableError = startupError();
     if (unavailableError) {
       return { error: unavailableError };
@@ -252,8 +243,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       if (refusal) {
         const error = createAgentDatabaseAdmissionErrorShape(refusal);
         if (error.retryable && !params.consumeSessionTurn) {
-          // Only initial dispatch proves no handler work occurred. A client may safely
-          // resend this refusal, but must never time out a write parked on readiness.
           error.details = { ...gatewayStartupUnavailableDetails(), method: params.method };
         }
         return { error };
@@ -341,7 +330,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
           } finally {
             observation.abort();
           }
-          // Discovery and preparation publish facts only into a fresh authorization iteration.
           continue;
         }
       }
@@ -383,9 +371,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       requestParams = normalized.value;
     }
     const projection =
-      !sessionPolicy &&
-      resolveDirectSessionTargets(sessionMethod, requestParams).length > 0 &&
-      (params.consumeSessionTurn || sessionMethod === "chat.send" || !isGatewayAdmin(params.client))
+      params.consumeSessionTurn && resolveDirectSessionTargets(sessionMethod, requestParams).length
         ? getSessionRowProjection(params.context)
         : undefined;
     const sessionAuthorizationParams = {
@@ -434,18 +420,15 @@ export async function authorizeGatewayRequestPreDispatch(params: {
           });
     let transferred = false;
     try {
-      const authorizeSession = () => workerSessionMutation;
       const authorizeSessionAndConsume = params.consumeSessionTurn
         ? (sessionRowRead?: SessionRowReadView) => {
-            // Consume transient incognito rows before their prepared view closes.
             if (!sessionRowRead) {
               return { error: errorShape(ErrorCodes.UNAVAILABLE, "Session facts are unavailable") };
             }
-            const result = authorizeSession();
+            const result = workerSessionMutation;
             if (result.error) {
               return result;
             }
-            // A participant turn never lends the owner's unrestricted host-file authority.
             if (result.authorization?.participationCeiling) {
               return { error: errorShape(ErrorCodes.FORBIDDEN, "outside session boundary") };
             }
@@ -482,7 +465,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
             }
             return result;
           }
-        : authorizeSession;
+        : () => workerSessionMutation;
       const subscriptionAccessOnly =
         params.method === "sessions.messages.subscribe" &&
         resolveDirectIncognitoTargets(params.method, params.requestParams).length === 0;
@@ -490,7 +473,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         subscriptionAccessOnly ? "accessFacts" : "projectionReadiness",
       );
       const sessionMutation =
-        projection && params.consumeSessionTurn && !subscriptionAccessOnly
+        projection && params.consumeSessionTurn
           ? await projection.withPreparedExactRows((cfg) => {
               signal?.throwIfAborted();
               assertChatRoutingCurrent?.();

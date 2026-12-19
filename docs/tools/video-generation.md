@@ -38,17 +38,21 @@ active mode before submission and reports supported modes in `action=list`.
 
 <Steps>
   <Step title="Configure auth">
-    Set an API key for any supported provider:
+    For Google's Gemini Omni, set a Gemini API key:
 
     ```bash
     export GEMINI_API_KEY="your-key"
     ```
 
   </Step>
-  <Step title="Pick a default model (optional)">
+  <Step title="Select Gemini Omni">
+    Google requires explicit selection. Set the default below or name
+    `google/gemini-omni-1.2-flash` in each request.
+
     ```bash
-    openclaw config set agents.defaults.mediaModels.video.primary "google/veo-3.1-fast-generate-preview"
+    openclaw config set agents.defaults.mediaModels.video.primary "google/gemini-omni-1.2-flash"
     ```
+
   </Step>
   <Step title="Ask the agent">
     > Generate a 5-second cinematic video of a friendly lobster surfing at sunset.
@@ -299,6 +303,11 @@ If a candidate fails during generation, its provider, model, and error log at
 | `status`   | Check the state of the in-flight video task for the current session without starting another generation. |
 | `list`     | Show available providers, models, and their capabilities.                                                |
 
+Exact retries reuse active or recently completed tasks. Local image, video, and
+audio references are loaded before duplicate detection, so replacing a file at
+the same path starts new work. Remote reference URLs are passed to the provider
+and remain URL-based identities; OpenClaw does not download them to detect changes.
+
 ## Model selection
 
 For `video_generate`, OpenClaw resolves the model in this order:
@@ -322,9 +331,9 @@ OpenClaw does not append auto-detected providers.
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "google/gemini-omni-1.2-flash",
           fallbacks: ["runway/gen4.5", "qwen/wan2.6-t2v"],
-          timeoutMs: 180000, // optional per-tool provider request timeout override
+          timeoutMs: 600000, // optional per-tool provider request timeout override
         },
       },
     },
@@ -404,10 +413,21 @@ OpenClaw does not append auto-detected providers.
     models accept up to 9 images, 3 videos, and 3 audio references, with
     at most 12 total reference files.
   </Accordion>
-  <Accordion title="Google (Gemini / Veo)">
-    Supports one image or one video reference. Generated-audio requests are
-    ignored with a warning on the Gemini API path because that API rejects
-    the `generateAudio` parameter for current Veo video generation.
+  <Accordion title="Google (Gemini Omni Flash)">
+    Uses Gemini Omni Flash through the Interactions API and needs a Gemini API
+    key on a paid-tier project. Supports one local image. With the default
+    `first_frame` role, OpenClaw asks Omni to start from the image, but the
+    model decides how to use it; `reference_image` sends it as a guide. Other image roles such as `last_frame`,
+    remote image URLs, and video inputs are rejected. Durations run from 3 to 15 seconds. Omni always
+    generates audio, so the `audio` toggle is reported as ignored. Retired
+    `google/veo-*` models fail before any request is sent. Google stores each
+    request, including the prompt and any reference image, as an interaction
+    for its [retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention).
+    Choose `google/gemini-omni-1.2-flash` explicitly per request or in
+    `agents.defaults.mediaModels.video`. A Gemini API key alone leaves
+    Google out of automatic video selection.
+    A custom Google base URL must serve both the Interactions API and the
+    Files API; Veo-only endpoints don't work.
   </Accordion>
   <Accordion title="Kie AI">
     Uses Kie's market task API for Kling, Grok Imagine, Wan, Hailuo, and
@@ -444,9 +464,9 @@ OpenClaw does not append auto-detected providers.
     Wan 2.6 reference-to-video images require remote `http(s)` URLs.
   </Accordion>
   <Accordion title="Runway">
-    Supports local files via data URIs. Video-to-video requires
-    `runway/aleph2`. Text-only runs expose `16:9` and `9:16` aspect
-    ratios.
+    Sends small files inline and uses [temporary uploads](/providers/runway#supported-modes-and-models)
+    for larger files. Video-to-video requires `runway/aleph2`. Text-only runs
+    support `16:9` and `9:16` aspect ratios.
   </Accordion>
   <Accordion title="Together">
     Single first-frame image only with `Wan-AI/wan2.7-i2v`. Wan 2.7 requests

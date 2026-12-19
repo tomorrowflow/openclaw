@@ -126,7 +126,6 @@ async function snapshotFiles(root: string) {
   const entries = (await listDirectoryTreeStrict(root)).map((walkEntry) => walkEntry.dirent);
   return await Promise.all(
     entries
-      // Read-only WAL access may create coordination sidecars without changing committed state.
       .filter((entry) => entry.isFile() && !/\.sqlite-(?:wal|shm)$/.test(entry.name))
       .map((entry) => path.join(entry.parentPath, entry.name))
       .toSorted((left, right) => left.localeCompare(right))
@@ -157,6 +156,68 @@ function archiveRow(kind: "published" | "pending") {
 }
 
 describe("reset canonical sessions", () => {
+  it.each(["sessions", "newer-state"] as const)(
+    "previews the config-selected state for %s without publishing its environment",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const selectedState = state.path("selected-state");
+        const defaultState = path.join(state.home, ".openclaw");
+        const selectedStore = path.join(
+          selectedState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        const defaultStore = path.join(
+          defaultState,
+          "agents",
+          "main",
+          "agent",
+          "openclaw-agent.sqlite",
+        );
+        for (const [stateDir, storePath, sessionId] of [
+          [selectedState, selectedStore, "selected-preview"],
+          [defaultState, defaultStore, "default-decoy"],
+        ] as const) {
+          await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+            await seedTranscript(sessionScope(state, "main", storePath), sessionId);
+            await closeOpenClawAgentDatabaseByPathAsync(storePath, "main");
+          });
+        }
+        const stateDatabase = path.join(selectedState, "state", "openclaw.sqlite");
+        if (kind === "newer-state") {
+          await fs.mkdir(path.dirname(stateDatabase), { recursive: true });
+          using db = new DatabaseSync(stateDatabase);
+          db.exec("PRAGMA user_version = 9999");
+        }
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_STATE_DIR: selectedState } },
+          agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
+        });
+        const before = await snapshotFiles(state.root);
+        const { runtime, log, error } = silentRuntime();
+
+        await withEnvAsync({ OPENCLAW_STATE_DIR: undefined }, async () => {
+          await reset(runtime, true);
+          expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
+        });
+
+        const output = log.mock.calls.flat().join("\n");
+        expect(error).not.toHaveBeenCalled();
+        expect(output).not.toContain(path.relative(state.home, defaultStore));
+        if (kind === "sessions") {
+          expect(output).toContain(selectedStore);
+          expect(output).toContain("agent:main:chat");
+        } else {
+          expect(output).toContain(`Skipping ${stateDatabase} (schema 9999;`);
+          expect(output).toContain("[dry-run] Partial reset only; nothing was removed.");
+          expect(output).not.toContain("remove session history");
+        }
+        expect(await snapshotFiles(state.root)).toEqual(before);
+      }),
+  );
+
   it.each(["default", "custom"])(
     "previews and removes %s session history while preserving unrelated state",
     (store) =>
@@ -221,7 +282,6 @@ describe("reset canonical sessions", () => {
           coldPath = resolveSessionColdArchivePath(mainStore, cold!.archive_name);
           embeddedColdPath = resolveSessionColdArchivePath(mainStore, embedded!.archive_name);
           const embeddedBytes = await fs.readFile(embeddedColdPath);
-          // Restored backups own embedded bytes, not a coincident file at the old archive path.
           writeSessions(options, (db) =>
             db
               .updateTable("session_transcript_cold_archives")
@@ -392,6 +452,52 @@ describe("reset canonical sessions", () => {
       }),
   );
 
+  it.each(["workspace", "active", "retired", "-wal", "-shm", "-journal"])(
+    "refuses overlapping credentials before clearing any history: %s",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const root = state.path("project");
+        const workspace = path.join(root, "work");
+        await fs.mkdir(workspace, { recursive: true });
+        await state.writeConfig({
+          agents: {
+            entries: { main: { workspace: kind === "workspace" ? workspace : state.workspaceDir } },
+          },
+        });
+        const main = sessionScope(state);
+        const retired = sessionScope(state, "retired");
+        for (const scope of [main, retired]) {
+          await seedTranscript(scope, scope.agentId);
+          await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+        }
+        const oauth =
+          kind === "active"
+            ? path.dirname(main.storePath)
+            : kind === "retired"
+              ? path.dirname(retired.storePath)
+              : root;
+        const marker = path.join(workspace, kind.startsWith("-") ? `old.sqlite${kind}` : "notes");
+        await fs.writeFile(marker, "keep");
+        const config = await fs.readFile(state.configPath, "utf8");
+        await withEnvAsync({ OPENCLAW_OAUTH_DIR: oauth }, async () => {
+          for (const dryRun of [true, false]) {
+            const { runtime, error, log } = silentRuntime();
+            await expect(reset(runtime, dryRun)).rejects.toMatchObject({
+              name: "ExitError",
+              code: 1,
+            });
+            expect(error).toHaveBeenCalledWith(expect.stringContaining("OPENCLAW_OAUTH_DIR"));
+            expect(log.mock.calls.flat().join("\n")).not.toContain("remove session history");
+            await expectFileText(marker, "keep");
+            await expectFileText(state.configPath, config);
+            for (const scope of [main, retired]) {
+              expect(loadSessionEntry(scope)?.sessionId).toBe(scope.agentId);
+            }
+          }
+        });
+      }),
+  );
+
   it("refuses to remove an OAuth directory that contains the active state lock", () =>
     withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
       const marker = await state.writeText("fixture", "keep state");
@@ -401,7 +507,7 @@ describe("reset canonical sessions", () => {
       });
       expect(error).toHaveBeenCalledWith(expect.stringContaining("contains an active state lock"));
       await expectFileText(marker, "keep state");
-      await expectMissing(state.configPath);
+      await fs.access(state.configPath);
     }));
 
   it("preserves a colliding archive's history while resetting other agents and independent paths", () =>

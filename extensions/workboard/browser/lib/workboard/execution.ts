@@ -57,7 +57,6 @@ export function canStartWorkboardCard(card: WorkboardCard): boolean {
 
 function assertCurrentCard(state: WorkboardUiState, card: WorkboardCard): void {
   const current = state.cards.find((candidate) => candidate.id === card.id);
-  // Page hiding closes admission; an existing action still owns this revision.
   if (!current || current.updatedAt !== card.updatedAt) {
     throw new Error(t("workboard.cardChanged"));
   }
@@ -122,7 +121,7 @@ export async function startWorkboardCard(
       }
       if (mode === "autonomous") {
         const separator = model?.indexOf("/") ?? -1;
-        const payload = await client.request("workboard.cards.start", {
+        const payload = await client.request<{ sessionKey: string }>("workboard.cards.start", {
           id: params.card.id,
           ...(separator > 0
             ? { provider: model?.slice(0, separator), model: model?.slice(separator + 1) }
@@ -131,8 +130,7 @@ export async function startWorkboardCard(
         assertCurrentCard(state, params.card);
         const card = normalizeCardPayload(payload);
         replaceCard(state, card);
-        const sessionKey = workboardCardSessionKey(card);
-        return sessionKey ?? null;
+        return normalizeOptionalString(payload.sessionKey) ?? workboardCardSessionKey(card) ?? null;
       }
       const shouldClearManualSchedule = params.card.metadata?.automation?.scheduledAt !== undefined;
       const shouldUnscheduleManual = params.card.status === "scheduled";
@@ -217,7 +215,6 @@ export async function stopWorkboardCard(
         });
         assertCurrent();
         sessionAborted = workboardRunWasAborted(targetedAbort);
-        // A stale card run id aborts nothing; retry session-wide before giving up.
         if (!sessionAborted && runId) {
           sessionAborted = workboardRunWasAborted(await client.request("chat.abort", session));
         }

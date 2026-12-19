@@ -11,9 +11,7 @@ export type SandboxRegistryEntry = {
   image: string;
   configLabelKind?: string;
   configHash?: string;
-  /** Original provider workspace, retained so pending cleanup can replay the same request. */
   workspaceDir?: string;
-  /** Allocation-owned classification used when recovering managed projection writes. */
   workspaceSource?: "managed-worktree";
   /**
    * Gateway-local container->host mounts this container was created with.
@@ -24,7 +22,6 @@ export type SandboxRegistryEntry = {
   mounts?: { hostPath: string; containerPath: string }[];
   /** Last-use stamp whose container was stopped; later admissions invalidate this fact. */
   idleStoppedAtLastUsedMs?: number;
-  /** Provisioning and removal state for backends that retain unfinished allocations. */
   runtimeState?: "pending" | "ready" | "removing" | "removing-pending";
 };
 
@@ -33,7 +30,6 @@ export type SandboxRegistry = {
 };
 
 export type SandboxBrowserRegistryEntry = {
-  /** Exact workspace mount retained before browser allocation for local reconciliation. */
   workspaceDir?: string;
   containerName: string;
   sessionKey: string;

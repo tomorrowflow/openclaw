@@ -75,8 +75,6 @@ async function deliverPrimaryWebhook(
   deliveryAttemptFence?: CronCompletionDeliveryFence,
 ): Promise<CronCoreRunOutcome> {
   const settle = (settledResult: CronCoreRunOutcome) => {
-    // Publish the terminal delivery fact before this async function resolves;
-    // cancellation can win the outer race during the following microtask.
     progress.settledDeliveryResult ??= settledResult;
     return progress.settledDeliveryResult;
   };
@@ -84,7 +82,6 @@ async function deliverPrimaryWebhook(
   if (
     plan.mode !== "webhook" ||
     result.triggerEval?.fired === false ||
-    // A run that never started has status text, not output, even after a fired trigger.
     (result.status !== "error" && result.executionStarted === false)
   ) {
     return result;
@@ -235,7 +232,6 @@ async function deliverPrimaryWebhook(
   }
 }
 
-/** Executes cron job core logic with the configured wall-clock timeout and watchdog cleanup. */
 async function executeJobCoreWithTimeoutUnfinalized(
   state: CronServiceState,
   job: CronJob,
@@ -243,6 +239,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let hadPotentialSideEffects = false;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -316,17 +313,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
       job.sessionTarget === "isolated" &&
       isSetupTimeoutErrorText(error) &&
       !watchdog?.observedLaneWait()
-        ? { error, timeoutMs: CRON_AGENT_SETUP_WATCHDOG_MS, otherCronJobsActiveAtTimeout: false }
+        ? {
+            error,
+            timeoutMs: watchdog?.setupTimeoutMs() ?? CRON_AGENT_SETUP_WATCHDOG_MS,
+            otherCronJobsActiveAtTimeout: false,
+          }
         : undefined;
     const result: CronCoreRunOutcome = {
       status: "error",
       error,
       interruptedByRestart:
         resolveAgentRunAbortLifecycleFields(runAbortController.signal).stopReason === "restart",
-      // A timeout raised by this service-owned watchdog is authoritative even
-      // when the interrupted main-session turn has no model attribution.
       errorClassification,
-      // The abort race must retain attribution already reported by the runner.
       ...(execution && {
         provider: execution.provider,
         model: execution.model,
@@ -364,7 +362,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
     }
     const timeout = createDeferredCore<CronRunTimeout>();
 
-    // Ordinary turns report admission separately for the shorter setup watchdog.
     const deferTimeoutUntilExecutionStart =
       job.payload.kind === "agentTurn" ||
       job.payload.kind === "systemEvent" ||
@@ -373,7 +370,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       jobTimeoutMs === undefined
         ? undefined
         : createCronAgentWatchdog({
-            executionKind: job.payload.kind === "command" ? "command" : "agent",
+            executionKind:
+              job.payload.kind === "command"
+                ? "command"
+                : job.payload.kind === "agentTurn" && job.sessionTarget === "isolated"
+                  ? "isolated"
+                  : "agent",
             deferUntilRunner: deferTimeoutUntilExecutionStart,
             jobTimeoutMs,
             triggerTimeout: (reason) => {
@@ -383,7 +385,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
               timeout.resolve({ timeoutMs: jobTimeoutMs, reason });
             },
           });
-    // Unlimited runs still retain attribution when cancellation wins the race.
     let untimedExecution: CronAgentExecutionStarted | undefined;
     const accumulateExecution = (info?: CronAgentExecutionStarted) => {
       if (info) {
@@ -420,6 +421,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onPotentialSideEffects: () => {
+        hadPotentialSideEffects = true;
+      },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
       onReplyCommitted:
@@ -452,7 +456,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
     watchdog?.start();
     const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
-    // Cancellation returns early, but the launch still owns the core's cleanup and delivery tail.
     const runPromise = trackAsyncWork(async () => {
       const result = await corePromise;
       progress.completedCoreResult = result;
@@ -467,7 +470,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
         deliveryAttemptFence,
       );
     });
-    // Abort-ignoring work remains tracked by the task owner for shutdown cleanup.
     trackActiveCronTaskRunSettlement(
       runPromise,
       runAbortController.signal,
@@ -490,14 +492,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
             watchdog?.activeExecution() ?? untimedExecution,
           )),
           executionSettlement: runPromise,
+          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         };
       }
-      return "status" in first
-        ? first
-        : {
-            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-            executionSettlement: runPromise,
-          };
+      const result =
+        "status" in first
+          ? first
+          : {
+              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+              executionSettlement: runPromise,
+            };
+      return result.status === "error" && hadPotentialSideEffects
+        ? { ...result, hadPotentialSideEffects: true }
+        : result;
     } finally {
       watchdog?.dispose();
     }
@@ -543,7 +550,6 @@ export function authorCronRunCompletion<
   };
 }
 
-/** Authors completion after execution and primary delivery have both settled. */
 export async function executeJobCoreWithTimeout(
   state: CronServiceState,
   job: CronJob,
@@ -556,8 +562,6 @@ export async function executeJobCoreWithTimeout(
     resolveCronDeliveryPlan(job).mode === "webhook" &&
     result.deliveryState?.status === "not-delivered"
   ) {
-    // The payload stays aborted. Its terminal notice belongs to the still-admitted
-    // scheduler run, with a short delivery budget inside the shutdown drain.
     const controller = new AbortController();
     const timeout = setTimeout(() => {
       const error = new Error("cron restart webhook delivery deadline exceeded");

@@ -5,6 +5,7 @@ import type {
   TranscriptsGetResult,
   TranscriptsListResult,
 } from "@openclaw/gateway-protocol";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createLoadingBoundary } from "@solidjs/signals";
 import {
   action,
@@ -25,7 +26,9 @@ import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { showToast } from "../../lib/toast.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../config/settings-targets.ts";
 import {
   transcriptListParams,
@@ -36,6 +39,8 @@ import {
 } from "./route-state.ts";
 import { TranscriptsView } from "./view.tsx";
 
+const STOPPED_SPEECH_CONTINUATION_LIMIT = 100;
+
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 type ArchiveReadResults = {
   "transcripts.list": TranscriptsListResult;
@@ -43,27 +48,32 @@ type ArchiveReadResults = {
   "transcripts.export": TranscriptsExportResult;
 };
 type LibraryOrigin = { selector: string; listParams: string; rowTop: number };
-// Cancellation settles presentation even when the retired RPC replies later.
 type Operation = {
   abort: AbortController;
   completion: ReturnType<typeof Promise.withResolvers<void>>;
 };
-// Requests stay synchronous; Solid observes the already-admitted completion.
-function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promise<void>) {
+function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promise<void>) {
   const [receipt, setReceipt] = createSignal<Promise<void> | null>(null, { ownedWrite: true });
   const read = createMemo(() => receipt());
-  // Attribute consumers need a local fallback too, without suspending the page chrome.
   const loading = createLoadingBoundary(
     () => isPending(read),
     () => true,
   );
   const request = createPageRequest(() => {}, {
-    task: (search: string | undefined, { signal }) => run(signal, search),
+    task: (search: string | undefined, { signal }) => load(signal, search),
     onComplete: () => {},
     onError: (cause) => {
       throw cause;
     },
   });
+  let manualRefreshKey: string | undefined;
+  function run(search?: string, refreshKey?: string) {
+    manualRefreshKey = refreshKey;
+    const completion = request.run(search);
+    void completion.catch(() => {});
+    void setReceipt(completion);
+    return completion;
+  }
   const cancel = () => {
     request.reset();
     setReceipt(null);
@@ -76,18 +86,16 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     read,
     loading,
     abort: cancel,
-    run(search?: string) {
-      const completion = request.run(search);
-      // Inactive tabs may not consume their read until later; the memo owns visible errors.
-      void completion.catch(() => {});
-      void setReceipt(completion);
-      return completion;
+    run,
+    refresh(search: string, key: string) {
+      if (!request.pending || manualRefreshKey !== key) {
+        void run(search, key);
+      }
     },
   };
 }
 
 export function MeetingsPage(props: { routeSearch?: string }) {
-  // Navigation can advance while a presentation action awaits its admitted request.
   const routeSearch = () => latest(() => props.routeSearch ?? "");
   const context = useApplication();
   const projection = projectGateway(context.gateway);
@@ -106,33 +114,28 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [readerDenial, setReaderDenial] = createSignal<unknown>(null, { ownedWrite: true });
   let accessGeneration = 0;
   let readerCursor: string | null = null;
+  let readerOffset = 0;
+  let readerLimit = TRANSCRIPT_PAGE_SIZE;
+  let useSmallPages = false;
   let loadedReaderCursor: string | null = null;
   let lastReaderRefresh = 0;
   const [now, setNow] = createSignal(Date.now());
   const [summary, setSummary] = createSignal<TranscriptsGetResult | null>(null, {
     ownedWrite: true,
   });
-  let summaryAttempted = false;
-  const [summaryCompletion, setSummaryCompletion] = createSignal<Promise<void> | null>(null, {
-    ownedWrite: true,
-  });
-  const summaryCompleted = createMemo(() => summaryCompletion()?.then(() => true) ?? false);
   let summaryOperation: Operation | null = null;
   const [generating, setGenerating] = createOptimistic(false);
   const presentSummary = action(function* (completion: Promise<void>) {
     setGenerating(true);
-    yield completion.catch(() => {});
+    yield completion;
   });
   const [readerPages, setReaderPages] = createStore<TranscriptsGetResult[]>([]);
-  const [exportCompletion, setExportCompletion] = createSignal<Promise<void> | null>(null, {
-    ownedWrite: true,
-  });
-  const exportCompleted = createMemo(() => exportCompletion()?.then(() => true) ?? false);
+  const [downloadStarted, setDownloadStarted] = createSignal(false, { ownedWrite: true });
   let exportOperation: Operation | null = null;
   const [exporting, setExporting] = createOptimistic(false);
   const presentExport = action(function* (completion: Promise<void>) {
     setExporting(true);
-    yield completion.catch(() => {});
+    yield completion;
   });
   let focusSelection = false;
   let libraryOrigin: LibraryOrigin | null = null;
@@ -212,7 +215,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         onSettled(() => {
           focusCurrentTarget();
           if (current()) {
-            void generateMissingSummary(false, result);
+            void generateMissingSummary(result);
           }
         });
       },
@@ -225,22 +228,36 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     if (!client || !selector) {
       return;
     }
+    const params = {
+      selector,
+      includeUtterances: true,
+      query: query || undefined,
+      cursor: cursor ?? undefined,
+      limit: readerLimit,
+    };
     await readArchive({
       client,
       method: "transcripts.get",
-      params: {
-        selector,
-        includeUtterances: true,
-        query: query || undefined,
-        cursor: cursor ?? undefined,
-        limit: TRANSCRIPT_PAGE_SIZE,
+      params,
+      fallback: (error) => {
+        const rejection = asNullableRecord(error);
+        if (
+          params.limit === TRANSCRIPT_PAGE_SIZE ||
+          document.visibilityState === "hidden" ||
+          rejection?.gatewayCode !== "INVALID_REQUEST" ||
+          asNullableRecord(rejection.details)?.type !== "transcript_result_too_large"
+        ) {
+          return undefined;
+        }
+        useSmallPages = true;
+        readerLimit = TRANSCRIPT_PAGE_SIZE;
+        return { ...params, limit: readerLimit };
       },
       signal,
       current: () =>
         selection().selector === selector && selection().query === query && readerCursor === cursor,
       accept: (result, current) => {
         setReaderDenial(null);
-        // A background read replaces the current page; only forward paging appends.
         setReaderPages((pages) => {
           if (!cursor) {
             pages.length = 0;
@@ -251,15 +268,23 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         });
         loadedReaderCursor = cursor;
         onSettled(focusCurrentTarget);
-        if (
-          document.visibilityState !== "hidden" &&
-          result.nextCursor &&
-          result.nextCursor !== cursor
-        ) {
+        if (result.nextCursor && result.nextCursor !== cursor) {
           const nextCursor = result.nextCursor;
           queueMicrotask(() => {
-            if (current()) {
-              readerCursor = nextCursor;
+            if (!current()) {
+              return;
+            }
+            readerCursor = nextCursor;
+            readerOffset += readerLimit;
+            readerLimit =
+              !query &&
+              !useSmallPages &&
+              Object.is(result.session.active, false) &&
+              result.session.stoppedAt &&
+              result.session.utteranceCount - readerOffset > STOPPED_SPEECH_CONTINUATION_LIMIT
+                ? STOPPED_SPEECH_CONTINUATION_LIMIT
+                : TRANSCRIPT_PAGE_SIZE;
+            if (document.visibilityState !== "hidden") {
               void readerTask.run();
             }
           });
@@ -316,6 +341,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     client: GatewayClient;
     method: Method;
     params: unknown;
+    fallback?: (error: unknown) => unknown;
     signal: AbortSignal;
     current: () => boolean;
     accept: (result: ArchiveReadResults[Method], current: () => boolean) => void;
@@ -323,13 +349,21 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     const requestScope = captureArchiveRequest(request.client);
     const current = () => !request.signal.aborted && requestScope.isCurrent() && request.current();
     try {
-      const result = await request.client.request<ArchiveReadResults[Method]>(
-        request.method,
-        request.params,
-        {
+      const send = (params: unknown) =>
+        request.client.request<ArchiveReadResults[Method]>(request.method, params, {
           signal: request.signal,
-        },
-      );
+        });
+      let result: ArchiveReadResults[Method];
+      try {
+        result = await send(request.params);
+      } catch (error) {
+        const fallback =
+          current() && !isArchiveAccessDeniedError(error) && request.fallback?.(error);
+        if (!fallback) {
+          throw error;
+        }
+        result = await send(fallback);
+      }
       if (!current()) {
         return;
       }
@@ -339,8 +373,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         return;
       }
       if (isArchiveAccessDeniedError(error)) {
-        // Archive access is shared across these RPCs. Retire every older request,
-        // but leave cursor intent alone: denial requires an explicit retry.
         accessGeneration++;
         cancelSummaryGeneration();
         setListDenial(error);
@@ -375,6 +407,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   function resetReader() {
     readerCursor = null;
+    readerOffset = 0;
+    readerLimit = TRANSCRIPT_PAGE_SIZE;
+    useSmallPages = false;
     loadedReaderCursor = null;
     setReaderPages((pages) => {
       pages.length = 0;
@@ -386,7 +421,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     exportOperation = null;
     previous?.abort.abort();
     previous?.completion.resolve();
-    setExportCompletion(null);
+    setDownloadStarted(false);
   }
 
   function cancelSummaryGeneration() {
@@ -394,11 +429,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     summaryOperation = null;
     previous?.abort.abort();
     previous?.completion.resolve();
-    summaryAttempted = false;
-    setSummaryCompletion(null);
   }
 
-  async function generateMissingSummary(retry = false, page = summary()) {
+  async function generateMissingSummary(page = summary()) {
     const client = requestClient();
     const { selector } = selection();
     const requestScope = captureArchiveRequest(client);
@@ -411,8 +444,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       !page ||
       page.summary ||
       page.session.utteranceCount === 0 ||
-      summaryOperation !== null ||
-      (!retry && summaryAttempted)
+      summaryOperation !== null
     ) {
       return;
     }
@@ -421,16 +453,11 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       completion: Promise.withResolvers<void>(),
     };
     summaryOperation = operation;
-    summaryAttempted = true;
-    void setSummaryCompletion(operation.completion.promise);
-    // A hidden or retired summary may never consume its error boundary.
-    void operation.completion.promise.catch(() => {});
     const current = () =>
       !operation.abort.signal.aborted &&
       summaryOperation === operation &&
       requestScope.isCurrent() &&
       selection().selector === selector;
-    // Live authority and result publication stay outside the action's held snapshot.
     const completed = (async () => {
       try {
         const result = await client.request<TranscriptsGetResult>(
@@ -438,7 +465,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           { selector },
           {
             signal: operation.abort.signal,
-            // Allow the shared summary lane to drain an earlier generation before inference.
             timeoutMs: 120000,
           },
         );
@@ -447,14 +473,22 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }
         summaryTask.abort();
         setSummary(result);
-      } catch (error) {
+      } catch {
         if (current()) {
-          operation.completion.reject(error);
+          showToast({
+            severity: "error",
+            message: t("transcripts.summaryError"),
+            actionLabel: t("common.retry"),
+            signal: operation.abort.signal,
+            onAction: () => {
+              if (summaryOperation === operation && selection().selector === selector) {
+                cancelSummaryGeneration();
+                void generateMissingSummary();
+              }
+            },
+          });
         }
       } finally {
-        if (summaryOperation === operation) {
-          summaryOperation = null;
-        }
         operation.completion.resolve();
       }
     })();
@@ -480,7 +514,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }
       }
     }
-    // Clear/submit must also synchronize when the URL value was already equal.
     setDrafts((draft) => {
       for (const [key, value] of Object.entries(patch)) {
         draft[key] = value ?? "";
@@ -492,20 +525,19 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   }
 
   function refresh() {
+    const search = routeSearch();
     cancelExport();
-    // Refresh the selected speech page in place, as live updates do. A denied
-    // reader has no accepted pages and must recover from its first page.
     if (!readerPages.length) {
       resetReader();
     }
-    // A refresh starts a new cursor snapshot, rather than reusing an old list page.
-    if (new URLSearchParams(routeSearch()).has("cursor")) {
+    if (new URLSearchParams(search).has("cursor")) {
       navigate({ cursor: null });
     } else {
       void listTask.run();
     }
-    void summaryTask.run();
-    void readerTask.run();
+    const { selector, query } = selection(search);
+    summaryTask.refresh(search, JSON.stringify([accessGeneration, selector]));
+    readerTask.refresh(search, JSON.stringify([accessGeneration, selector, query, readerCursor]));
   }
 
   function refreshLive(foreground = false) {
@@ -531,7 +563,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       session?.stoppedAt &&
       storedSummary?.generatedAt &&
       Date.parse(storedSummary.generatedAt) < Date.parse(session.stoppedAt);
-    // Interim notes remain visible while the final summary is being generated.
     const interval = session?.active || !storedSummary || interimSummary ? 3000 : 15000;
     if (!foreground && currentTime - lastReaderRefresh < interval) {
       return;
@@ -555,9 +586,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       completion: Promise.withResolvers<void>(),
     };
     exportOperation = operation;
-    void setExportCompletion(operation.completion.promise);
-    // The error boundary owns feedback, including after the action has settled.
-    void operation.completion.promise.catch(() => {});
+    setDownloadStarted(false);
     const current = () => exportOperation === operation && !operation.abort.signal.aborted;
     const completed = (async () => {
       try {
@@ -578,16 +607,16 @@ export function MeetingsPage(props: { routeSearch?: string }) {
               anchor.download = result.filename;
               document.body.append(anchor);
               anchor.click();
+              setDownloadStarted(true);
             } finally {
               anchor.remove();
-              // Allow the browser to consume the object URL before releasing the bytes.
               window.setTimeout(() => URL.revokeObjectURL(url), 1000);
             }
           },
         });
-      } catch (error) {
+      } catch {
         if (current()) {
-          operation.completion.reject(error);
+          showToast({ severity: "error", message: t("transcripts.exportError") });
         }
       } finally {
         if (exportOperation === operation) {
@@ -596,7 +625,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         operation.completion.resolve();
       }
     })();
-    // Let input drafts settle before opening the presentation transaction.
     await Promise.resolve();
     return current() ? presentExport(operation.completion.promise) : completed;
   }
@@ -772,12 +800,8 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }}
         readerTab={readerTab()}
         summaryGenerating={generating()}
-        summaryCompletion={summaryCompletion()}
-        summaryRead={summaryCompleted}
-        onSummaryRetry={() => void generateMissingSummary(true)}
         exporting={exporting()}
-        exportCompletion={exportCompletion()}
-        exportRead={exportCompleted}
+        downloadStarted={downloadStarted()}
         onNavigate={navigate}
         onOpenCaptureSettings={() => {
           const target = SETTINGS_SEARCH_TARGETS.meetingCapture;

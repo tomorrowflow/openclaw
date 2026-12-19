@@ -126,10 +126,14 @@ for (const mode of ["chip", "roster"] as const) {
         "Child conversation",
       );
     } else {
-      expect(sidebar.querySelector('[data-session-key="agent:main:child"]')).toBeNull();
-      expect(
-        sidebar.querySelector('[data-agent-group="main"] .sidebar-agent-roster__row'),
-      ).not.toBeNull();
+      const group = '[data-agent-group="main"]';
+      await vi.waitFor(() => {
+        expect(sidebar.querySelector(`${group} .sidebar-agent-roster__row`)).not.toBeNull();
+        expect(
+          sidebar.querySelector(`${group} [data-session-key="agent:main:child"]`)?.textContent,
+        ).toContain("Child conversation");
+      });
+      expect(sidebar.querySelectorAll('[data-session-key="agent:main:child"]')).toHaveLength(1);
     }
     sidebar
       .querySelector<HTMLButtonElement>(
@@ -414,6 +418,36 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
+  const navigation = owner.getSessionNavigationState();
+  const readNavigation = vi.spyOn(owner, "getSessionNavigationState").mockImplementation(() => ({
+    ...navigation,
+  }));
+  const status = vi.fn(() => undefined);
+  Object.defineProperty(roster.at(-1)!, "agentStatus", { configurable: true, get: status });
+  try {
+    read();
+    expect(status).not.toHaveBeenCalled();
+    expect(
+      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
+    ).toHaveLength(0);
+  } finally {
+    readNavigation.mockRestore();
+  }
+  const route = vi.spyOn(owner, "getRouteSessionKey").mockReturnValue(roster[1]!.key);
+  try {
+    read();
+    route.mockReturnValue(roster[2]!.key);
+    const selected = owner.getSessionNavigationState();
+    const projectPin = vi.spyOn(selected, "toSidebarSession");
+    read();
+    expect(
+      projectPin.mock.calls.filter(
+        ([row]) => row.sidebarRoot && roots.some((root) => root.key === row.key),
+      ),
+    ).toHaveLength(0);
+  } finally {
+    route.mockRestore();
+  }
   sessions.publishList({
     result: { ...result, sessions: [{ ...child, label: "After" }, ...roster.slice(1)] },
   });
@@ -433,6 +467,37 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
     expect(childKeys()).not.toContain(later.key);
     clock.mockReturnValue(now + 101);
     expect(childKeys()).toContain(later.key);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("expires pin visibility when a snooze ends during roster preparation", async () => {
+  const { sidebar, result } = await mountRoster();
+  const host = getAppSidebarOwner(sidebar.hostElement)!;
+  const navigationState = host.getSessionNavigationState();
+  const now = Date.now();
+  const child = pinRow("agent:main:snoozed-child", { snoozedUntil: now + 1 });
+  const parent = pinRow("agent:main:parent", { childSessions: [child.key] });
+  const roster = { ...result, sessions: [parent, child] };
+  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
+  const project = () =>
+    projectSidebarSessionReference({
+      host,
+      row: parent,
+      agentId: "main",
+      result: roster,
+      navigationState,
+      resolveAttention: host.resolveSessionAttention,
+      referenceMemo,
+    }).session;
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + 2);
+  try {
+    project();
+    expect(project().childSessionKeys).toContain(child.key);
   } finally {
     clock.mockRestore();
   }
@@ -461,7 +526,7 @@ it.each([false, true])(
       query?.spawnedBy === parent && query.involvingMe ? filtered.promise : list(query),
     );
     sidebar.sidebarEntries = [`session:${parent}`];
-    const pins = ".sidebar-recent-sessions--pinned";
+    const pins = '[data-session-section="pinned"]';
     const toggle = () =>
       sidebar.querySelector<HTMLButtonElement>(`${pins} [data-child-session-toggle="${parent}"]`);
     const childRow = (key: string) => sidebar.querySelector(`${pins} [data-session-key="${key}"]`);
@@ -470,28 +535,34 @@ it.each([false, true])(
     await vi.waitFor(() => expect(toggle()).not.toBeNull());
     toggle()!.click();
     await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
+    const query = { ...childSessionListQuery(parent), involvingMe: true as const };
     await selectFilter(sidebar, "involving-me");
-    await settleRoster(sidebar);
+    await vi.waitFor(() => expect(sessions.sessions.listSnapshot(query).loading).toBe(true));
     if (lateFailure) {
       await selectFilter(sidebar, "owner:");
       await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
     }
     filtered.reject(new Error("Could not load child chats"));
-    await vi.waitFor(() =>
-      expect(
-        sessions.sessions.listSnapshot({ ...childSessionListQuery(parent), involvingMe: true })
-          .error,
-      ).toBeTruthy(),
-    );
+    await vi.waitFor(() => {
+      const snapshot = sessions.sessions.listSnapshot(query);
+      expect(snapshot.loading).toBe(false);
+      if (!lateFailure) {
+        expect(snapshot.error).toBe("Could not load child chats");
+      }
+    });
     if (!lateFailure) {
       expect(childRow(child.key)).toBeNull();
       expect(childRow(sibling.key)).toBeNull();
       await selectFilter(sidebar, "owner:");
     }
-    await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
-    expect(retry()).toBeNull();
+    await vi.waitFor(() => {
+      expect(childRow(child.key)).not.toBeNull();
+      expect(childRow(sibling.key)).not.toBeNull();
+      expect(retry()).toBeNull();
+    });
     filtered = Promise.withResolvers<SessionsListResult>();
     await selectFilter(sidebar, "involving-me");
+    await vi.waitFor(() => expect(sessions.sessions.listSnapshot(query).loading).toBe(true));
     filtered.resolve({ ...result, sessions: [child], count: 1 });
     await vi.waitFor(() =>
       expect(childRow(child.key)?.textContent).toContain("Participated child"),
@@ -640,7 +711,6 @@ it("uses the accepted roster, not the chip window, for a pin's child membership"
     [],
     [admitted, unrelated],
   );
-  // The off-page parent is described separately. The chip window still has the other child.
   vi.spyOn(sidebar.sessionData, "resultForAgent").mockReturnValue(result);
   const list = sessions.list.getMockImplementation()!;
   sessions.list.mockImplementation((query) =>

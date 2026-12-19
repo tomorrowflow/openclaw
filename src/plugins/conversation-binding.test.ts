@@ -288,7 +288,6 @@ describe("plugin conversation binding approvals", () => {
       const publication = createDeferred();
       const first = bindControlUi({ generation: 1 }, () => publication.promise);
       await vi.waitFor(() => expect(sessionBindingState.bind).toHaveBeenCalledOnce());
-      // A concurrent Continue queues behind the failing attempt and its rollback.
       const second = newerBind ? bindControlUi({ generation: 2 }) : undefined;
       publication.reject(new Error("publication failed"));
       await expect(first).rejects.toThrow("publication failed");
@@ -326,11 +325,9 @@ describe("plugin conversation binding approvals", () => {
     vi.setSystemTime(1_000);
     const request = await pendingDiscord("channel:ttl");
 
-    // The deadline check is authoritative even when the event loop has not dispatched the timer.
     vi.setSystemTime(1_000 + 30 * 60_000);
     await expectExpired(request.approvalId);
     expect(sessionBindingState.bind).not.toHaveBeenCalled();
-    // Retire storage's independent idle timer before counting approval timers.
     await closeState();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -343,7 +340,6 @@ describe("plugin conversation binding approvals", () => {
       requests.push(await pendingDiscord(`channel:bounded-${index}`));
     }
 
-    // Pending approvals outlive database actors; count only their owned timers.
     await closeState();
     expect(vi.getTimerCount()).toBe(512);
     const oldest = requests[0];
@@ -381,7 +377,6 @@ describe("plugin conversation binding approvals", () => {
 
     expect(readPluginBindingApprovalRows()).toEqual([]);
 
-    // Failed persistence must not leave an in-memory grant.
     await pendingDiscord("channel:persist-fail-2");
   });
 
@@ -404,7 +399,6 @@ describe("plugin conversation binding approvals", () => {
       })),
     );
 
-    // Concurrent publication must retain both cached grants.
     for (const account of ["default", "work"]) {
       await expectBound(discordRequest(`channel:race-${account}b`, account));
     }

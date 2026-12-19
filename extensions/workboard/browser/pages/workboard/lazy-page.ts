@@ -29,8 +29,6 @@ export function createLazyWorkboardPage<T = Readonly<Record<string, string>>>(
         handle?.update?.(context);
       } else if (context.presented) {
         if (mount) {
-          // Mount inside the host's synchronous update: its failure path aborts
-          // partial views and supplies retry. Async completions never own a view.
           loadingElement?.remove();
           loadingElement = undefined;
           handle = mount(container, context);
@@ -56,8 +54,6 @@ export function createLazyWorkboardPage<T = Readonly<Record<string, string>>>(
               },
               () => {
                 if (alive()) {
-                  // Browsers can retain failed module fetches across remounts.
-                  // The host displays thrown causes, including internal chunk URLs.
                   failure = { error: new Error(t("workboard.pageLoadFailed")) };
                   context.host.ui.invalidate();
                 }

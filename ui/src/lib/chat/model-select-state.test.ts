@@ -282,6 +282,7 @@ it.each<[string, string[], boolean]>([
   ["codex", [], true],
   ["xai", ["xai", "proxy"], true],
   ["openrouter", ["proxy-a", "proxy-b"], false],
+  ["minimax", ["minimax", "proxy"], false],
 ])(
   "resolves Fast applicability for %s from the selected catalog",
   (provider, providers, supported) => {
@@ -376,7 +377,6 @@ it.each<[Partial<ModelCatalogEntry> | null, string, boolean | undefined]>([
 ])(
   "requires current runtime access before showing Ultrafast (%j, %s)",
   (fields, id, ultrafastSupported) => {
-    // Runtime alternatives are complete projections, not overlays on the base route.
     const input = fastRoute({
       agentRuntime: runtime(),
       serviceTiers: ["priority", "ultrafast"],

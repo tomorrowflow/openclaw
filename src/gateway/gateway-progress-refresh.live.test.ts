@@ -131,7 +131,6 @@ describeLive("progress refresh through the live embedded runtime", () => {
                 async () => {
                   await body?.catch(() => {});
                 },
-                // A pending connection can hand off its client while the body unwinds.
                 stopClients,
                 async () => {
                   if (barrierReady) {
@@ -182,6 +181,9 @@ describeLive("progress refresh through the live embedded runtime", () => {
             },
             tools: {
               allow: ["exec", "process", "progress_card", "read"],
+              // This fixture prompts for native exec/process calls and checks their
+              // receipts. Code Mode can suspend a wrapped poll when refresh steers it.
+              codeMode: { enabled: false },
               exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
             },
             secrets: { providers: { default: { source: "env" } } },
@@ -263,7 +265,6 @@ describeLive("progress refresh through the live embedded runtime", () => {
             "READY",
           );
           await waitRun(warmupRunId);
-          // The previous completed turn must not fence steering of the next active parent.
           signal.throwIfAborted();
           const ready = receipts.waitFor("barrier", "ready").then(() => {
             barrierReady = true;

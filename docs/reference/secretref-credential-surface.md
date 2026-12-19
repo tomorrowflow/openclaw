@@ -125,6 +125,8 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 
 - `gateway.auth.password`
 - `gateway.auth.token`
+- `gateway.controlUi.github.token`
+- `gateway.remote.edgeAuth.*`
 - `gateway.remote.password`
 - `gateway.remote.token`
 
@@ -182,6 +184,10 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 #### `skills`
 
 - `skills.entries.*.apiKey`
+
+#### `storage`
+
+- `storage.locations.*.encryption.passphrase`
 
 #### `talk`
 

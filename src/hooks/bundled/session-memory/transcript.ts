@@ -1,4 +1,3 @@
-// Session memory transcript helpers persist compact session transcript excerpts.
 import { classifySessionMessageOrigin } from "../../../../packages/memory-host-sdk/src/host/session-provenance.js";
 import type { MemoryOriginClass } from "../../../../packages/memory-host-sdk/src/host/types.js";
 import {
@@ -22,8 +21,6 @@ const SESSION_MEMORY_ROLE_DIRECTIVE_TAG_RE = /<\/?(?:system|assistant|user)\b[^>
 const SESSION_MEMORY_JSON_LINE_SEPARATOR_RE = /[\u0085\u2028\u2029]/gu;
 
 function quoteSessionMemoryText(text: string): string {
-  // One JSON string per role record keeps message text from forging later
-  // records while preserving every character for memory readers.
   return JSON.stringify(text).replace(
     SESSION_MEMORY_JSON_LINE_SEPARATOR_RE,
     (separator) => `\\u${separator.charCodeAt(0).toString(16).padStart(4, "0")}`,
@@ -116,17 +113,12 @@ function renderSessionMemoryRecords(events: readonly unknown[]): SessionMemoryRe
       continue;
     }
     if (role === "user") {
-      // New turn: reset even when slash commands are omitted from memory, so
-      // later standalone delivery mirrors are preserved.
       lastAssistantText = undefined;
       inHeartbeatTurn = false;
     }
     if (sanitized.startsWith("/") || inHeartbeatTurn) {
       continue;
     }
-    // Skip delivery-mirror rows only when they duplicate the preceding
-    // assistant text. Delivery-mirror rows with unique visible content
-    // (e.g., message-tool replies) are preserved.
     if (
       isOpenClawDeliveryMirrorAssistantMessage(record.message) &&
       sanitized === lastAssistantText
@@ -144,7 +136,6 @@ function renderSessionMemoryRecords(events: readonly unknown[]): SessionMemoryRe
   return allMessages;
 }
 
-/** Counts transcript events that remain after session-memory filtering and deduplication. */
 export function countSessionMemoryMessages(events: readonly unknown[]): number {
   return renderSessionMemoryRecords(events).length;
 }

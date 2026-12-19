@@ -303,7 +303,6 @@ it.each([
       await expect(fs.readFile(targetPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(result.success).toBe(false);
       expect(beforeToolCall).not.toHaveBeenCalled();
-      // The session lists the coding tools; the conversation policy refuses the writers.
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
@@ -433,7 +432,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -1008,6 +1006,21 @@ it("quarantines exposed Codex memory writes and edits after a network tool", asy
   );
 });
 
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
+  );
+});
+
 it("builds the durable registered-tool superset without loading a provider runtime", async () => {
   const runtimePlan = createCodexRuntimePlanFixture();
   const planNormalize = vi.fn((tools: AnyAgentTool[]) =>
@@ -1189,7 +1202,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }

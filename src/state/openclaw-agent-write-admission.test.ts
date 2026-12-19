@@ -5,6 +5,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { isMainThread, threadId } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
@@ -319,7 +320,6 @@ it.each(["single", "batch"] as const)(
           entered.resolve();
           await requestPrune.promise;
           pruning = workerWrite(options, record("prune"), undefined, undefined, "background");
-          // Let failure cleanup release the synthetic turn without stranding the FIFO.
           await Promise.race([pruning, releaseTurn.promise]);
         });
         await entered.promise;
@@ -380,6 +380,24 @@ it.each([false, true])(
   },
 );
 
+it("gives an aged background write a FIFO place before the writer queue empties", async () => {
+  const { options, entered, release, order, hold, record } = makeFixture();
+  const held = workerWrite(options, hold);
+  await entered.promise;
+  const background = workerWrite(options, record("background"), undefined, undefined, "background");
+  const early = workerWrite(options, record("early"));
+  try {
+    await delay(5_500);
+    const late = workerWrite(options, record("late"));
+    release.resolve();
+    await Promise.all([held, early, background, late]);
+    expect(order).toEqual(["early", "background", "late"]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([held, early, background]);
+  }
+});
+
 it.each(["write", "replace", "remove"] as const)(
   "revalidates the captured file after an awaited %s",
   async (change) => {
@@ -417,7 +435,6 @@ it("reserves an admitted database without filesystem probes and refuses a replac
   signal,
 }) => {
   const { options } = makeFixture();
-  // Host descriptor custody is intentionally unavailable in an unhosted Vitest worker.
   const result = await runNodeScript(
     createNodeEvalArgs(
       `
@@ -573,6 +590,36 @@ it("releases earlier reservations when a later database path is invalid", async 
   expect(await follower).toBe("released");
 });
 
+it("keeps a worker active when an earlier nested read finishes first", async () => {
+  const { options, hold, entered, release } = makeFixture();
+  const workerEntered = createDeferred();
+  const releaseWorker = createDeferred();
+  await write(options, async () => {
+    const read = writeMany([options], hold);
+    await awaitGateBeforeSettlement(entered.promise, read, "Read did not enter");
+    const worker = workerWrite(options, () => {
+      workerEntered.resolve();
+      return releaseWorker.promise;
+    });
+    try {
+      await awaitGateBeforeSettlement(workerEntered.promise, worker, "Worker did not enter");
+      release.resolve();
+      await read;
+      await expect(writeMany([options], () => "unexpected")).rejects.toThrow(
+        "Session read batch cannot reenter an active SQLite writer admission",
+      );
+    } finally {
+      release.resolve();
+      releaseWorker.resolve();
+      await Promise.all([read, worker]);
+    }
+    const timing = {};
+    await write(options, () => undefined, true, timing);
+    expect(timing).toMatchObject({ holderAtEnqueue: { operation: "direct" } });
+    await expect(writeMany([options], () => "released")).resolves.toBe("released");
+  });
+});
+
 it.each(["worker", "multiple stores"] as const)(
   "identifies the inherited %s admission when refusing a nested session read",
   async (kind) => {
@@ -705,7 +752,6 @@ it.each([
     clock.now = 100;
     const follow = async () => {
       order.push("follower");
-      // The holder's diagnostic continuation may run after the follower starts.
       await releaseFollower.promise;
       clock.now += 25;
       return value;

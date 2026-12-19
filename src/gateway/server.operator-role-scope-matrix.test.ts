@@ -24,7 +24,7 @@ import {
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { getFreePort } from "../test-utils/ports.js";
+import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -36,12 +36,10 @@ import type { OperatorScope } from "./operator-scopes.js";
 import { startGatewayServerCore } from "./server-start.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
+import { startClaimedGateway } from "./test-helpers.listener.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 import { listCurrentWebPushTargets } from "./web-push-authority.js";
 
-// Nonmember expectations are pinned to 3a93a8d232859796d5ad4146258d392512091561,
-// not computed by a policy helper in the implementation under test. Member rows
-// assert the corrected profile-scoped contract, including alternate ingress.
 const ALL: OperatorScope[] = [
   "operator.admin",
   "operator.read",
@@ -88,8 +86,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
   const requests: string[] = [];
   const accessRequests: string[] = [];
   let access: { mockRestore: () => void } | undefined;
-  // external-io-fixture: captured local Responses provider; auth, profiles,
-  // membership signatures/store, session router, and turn execution remain real.
   const provider = createServer((req, res) => {
     void readRequestText(req).then((body) => {
       requests.push(body);
@@ -101,8 +97,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     });
   });
   const peers = new Map<string, ReturnType<typeof formatIrohEndpointKey>>();
-  // Transport-only seam: emulate the tunnel listener's authenticated peer stamp.
-  // No principal resolver or membership result is replaced.
   // oxlint-disable-next-line typescript/unbound-method -- preserve the HTTP server receiver.
   const emit = http.Server.prototype.emit;
   const transport = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
@@ -127,15 +121,18 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     .spyOn(https.Server.prototype, "emit")
     .mockImplementation(transport.getMockImplementation()!);
   const close = async () => {
-    for (const client of clients) {
-      await client.stopAndWait();
+    try {
+      for (const client of clients) {
+        await client.stopAndWait();
+      }
+      await server?.close();
+    } finally {
+      transport.mockRestore();
+      tlsTransport.mockRestore();
+      access?.mockRestore();
+      await closeProvider(provider);
+      await state.cleanup();
     }
-    await server?.close();
-    transport.mockRestore();
-    tlsTransport.mockRestore();
-    access?.mockRestore();
-    await closeProvider(provider);
-    await state.cleanup();
   };
   try {
     const member = row.startsWith("member");
@@ -148,7 +145,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     const origin = "http://scope-matrix.test";
     const tunnelOrigin = "http://scope-member.test";
     const ownerOrigin = "http://scope-owner.test";
-    const port = await getFreePort();
     const model = buildMockOpenAiResponsesProvider(await listenProvider(provider), "scope-matrix");
     const auth: GatewayAuthConfig = proxy
       ? {
@@ -235,16 +231,17 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       ).toMatchObject({ ok: true });
       await claw.authority.bindToken("scope-seed", "operator", peerKey);
     }
-    server = await startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false });
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4], signal });
+    const { port } = claim;
+    server = await startClaimedGateway(claim, () =>
+      startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false }),
+    );
+    await server.startupSettled;
     if (cloudflare) {
-      // Access verification uses the bundled GitHub public bounded-response facade.
-      // Enable that real leaf after startup, without loading unrelated plugins.
       delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
       process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = path.resolve("extensions");
     }
     const fetch = globalThis.fetch;
-    // external-io-fixture: Access's identity service is external; keep its actual
-    // JWT parsing, provider validation, canonical profile resolution and auth route.
     access =
       row === "cloudflare"
         ? vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -364,7 +361,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
               idempotencyKey: randomUUID(),
             }),
           )
-        : await settled(sendChatAndWait(connected.client, ownKey, marker, 20_000));
+        : await settled(sendChatAndWait(connected.client, ownKey, marker, signal));
       if (readerAssignment) {
         expect(sent).toEqual({ ok: false, error: `Session "${ownKey}" was not found.` });
       }
@@ -410,11 +407,9 @@ function expected(row: Row, column: Column) {
       : member && column === "assignment"
         ? ["operator.read"]
         : row === "member"
-          ? // A tunnel member connects with its role's scopes, whatever it asked for.
-            RW
+          ? RW
           : restricted
-            ? // Pinned base operator-scope-compat.ts: operator.write grants requested talk.
-              [...RW, "operator.talk"]
+            ? [...RW, "operator.talk"]
             : ALL;
   const send = !(member && column === "assignment");
   return {

@@ -7,7 +7,6 @@ import {
   Markdown,
 } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { WorkboardErrorToast } from "../../components/toast.tsx";
 import { t } from "../../i18n/index.ts";
 import { openPortalTab } from "../../lib/portal.ts";
 import {
@@ -53,7 +52,6 @@ import {
   formatPriorityLabel,
   engineBlockedByRuntime,
   workboardSessionName,
-  workboardErrorMessage,
   workboardMutationContext,
   workboardViewState,
   renderPriorityIcon,
@@ -153,7 +151,6 @@ function CardDetailsContent(
       ? initialActiveElement
       : undefined;
   const state = workboardViewState(() => props);
-  const visibleError = () => workboardErrorMessage(state(), props.pageError);
   const card = () => {
     void props.revision;
     return props.card;
@@ -209,7 +206,6 @@ function CardDetailsContent(
     }
     let requesting = true;
     const proceed = requestTransition(() => {
-      // Clean clicks retain native navigation. Replay a deferred click only after discard.
       if (!requesting && link.isConnected) {
         link.click();
       }
@@ -722,7 +718,6 @@ function CardDetailsContent(
             </div>
           </div>
         </aside>
-        <WorkboardErrorToast owner={state()} error={visibleError()} />
       </>
     </Dialog>
   );

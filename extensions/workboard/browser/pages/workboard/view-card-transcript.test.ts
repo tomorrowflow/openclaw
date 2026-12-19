@@ -2,7 +2,7 @@ import "../../test/dom.setup.ts";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
 import type { WorkboardProps } from "./view-helpers.tsx";
-import { createWorkboardView, toast } from "./view.test-support.ts";
+import { createWorkboardView } from "./view.test-support.ts";
 
 const portal = {
   id: "p17317",
@@ -39,7 +39,7 @@ function mountDetails(respond: () => Promise<unknown>) {
       (button) => button.textContent?.trim() === "Open transcript",
     );
   };
-  return { container, tab, open, request, show };
+  return { state, tab, open, request, show };
 }
 
 it("opens a card's transcript through a portal in the tab the click opened", async () => {
@@ -70,15 +70,13 @@ it.each([
     "did not return a usable portal",
   ],
 ])("closes the opened tab and shows an error when %s", async (_case, respond, message) => {
-  const { container, tab, show } = mountDetails(respond);
+  const { state, tab, show } = mountDetails(respond);
 
   show("card/1 #a")?.click();
 
   await vi.waitFor(() => expect(tab.close).toHaveBeenCalledOnce());
   expect(tab.location.href).toBe("");
-  await vi.waitFor(() =>
-    expect(toast(container).querySelector('[role="alert"]')?.textContent).toContain(message),
-  );
+  await vi.waitFor(() => expect(state.error).toContain(message));
 });
 
 it("offers the transcript only for a writable card with a linked session and a configured port", () => {

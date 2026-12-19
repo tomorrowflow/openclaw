@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-// Covers extra-params stream wrapper composition across provider families.
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -56,8 +55,6 @@ import {
 import { log } from "./embedded-agent-runner/logger.js";
 
 function installFullProviderRuntimeDepsForTest() {
-  // Install a test-only provider runtime that composes the same wrapper families
-  // the production provider hook layer owns.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: (params) => {
       if (params.provider !== "openai") {
@@ -246,8 +243,6 @@ describe("applyExtraParamsToAgent", () => {
     payload?: Record<string, unknown>;
     thinkingLevel?: Parameters<typeof applyExtraParamsToAgent>[5];
   }) {
-    // Mutates a caller-owned payload through onPayload, matching how the runtime
-    // finalizes provider request bodies.
     const payload = params.payload ?? { store: false };
     let calls = 0;
     const baseStreamFn: StreamFn = (model, _context, options) => {
@@ -447,6 +442,44 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload.parallel_tool_calls).toBe(expected);
+  });
+
+  it("isolates request params for two declared sibling IDs", () => {
+    const baseUrl = "https://lab.invalid/v1";
+    const api = "openai-completions";
+    const models = ["vision", "lab/vision"].map((id) =>
+      makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: "lab",
+        api,
+        baseUrl,
+      }),
+    );
+    const cfg = {
+      models: { providers: { lab: { api, baseUrl, models } } },
+      agents: {
+        defaults: {
+          models: {
+            "lab/vision": { params: { parallel_tool_calls: true } },
+            "lab/lab/vision": { params: { parallel_tool_calls: false } },
+          },
+        },
+      },
+    };
+    const read = (config: Parameters<typeof runParallelToolCallsPayloadMutationCase>[0]["cfg"]) =>
+      models.map(
+        (model) =>
+          runParallelToolCallsPayloadMutationCase({ cfg: config, model }).parallel_tool_calls,
+      );
+    expect(read(cfg)).toEqual([true, false]);
+    expect(
+      read({
+        ...cfg,
+        agents: {
+          defaults: { models: { "lab/vision": cfg.agents.defaults.models["lab/vision"] } },
+        },
+      }),
+    ).toEqual([true, undefined]);
   });
 
   function createGoogleCompletionsModel(): Model<"openai-completions"> {
@@ -1143,6 +1176,36 @@ describe("applyExtraParamsToAgent", () => {
     });
     expect(payload.text).toEqual({ verbosity: "high" });
   });
+
+  it.each([
+    [{ text_verbosity: null }, []],
+    [{ textVerbosity: null }, []],
+    [{ text_verbosity: "noisy" }, ["ignoring invalid OpenAI text verbosity param: noisy"]],
+  ] as const)(
+    "preserves formatting and reports only invalid verbosity values for %o",
+    (params, warnings) => {
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      try {
+        const payload = runResponsesPayloadMutationCase({
+          cfg: buildModelConfig("openai/gpt-5.4", params),
+          model: buildResponsesWrapperModel({
+            provider: "openai",
+            id: "gpt-5.4",
+            baseUrl: "https://api.openai.com/v1",
+          }),
+          payload: { text: { format: { type: "text" } } },
+        });
+        expect(payload.text).toEqual({ format: { type: "text" } });
+        expect(
+          warn.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.includes("invalid OpenAI text verbosity")),
+        ).toEqual(warnings);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("lets null runtime override suppress inherited text verbosity injection", () => {
     const payload = runResponsesPayloadMutationCase({

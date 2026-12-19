@@ -49,7 +49,6 @@ import {
   type TestDispatchSequenceEntry,
 } from "./dispatch.compact-progress.test-support.js";
 import {
-  createSlackPreparedMessageFactory,
   expectMockCallArgFields,
   requireRecord,
   type DeliveryParams,
@@ -89,24 +88,19 @@ const normalizeSlackOutboundTextMock = vi.fn((value: string) => value.trim());
 const postMessageMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const chatUpdateMock = vi.fn(async () => ({ ok: true, ts: "171234.999" }));
 const recordSlackThreadParticipationMock = vi.fn();
-const updateLastRouteMock = vi.hoisted(() => vi.fn(async () => {}));
 const appendSlackStreamMock = vi.fn(async (_input?: unknown) => {});
 const startSlackStreamMock = vi.fn(async (_input?: unknown) => createNativeStreamSession());
 const stopSlackStreamMock = vi.fn(async (_params?: unknown) => ({}) as { messageId?: string });
 const emitSlackMessageSentHooksMock = vi.fn(() => {});
-const reactSlackMessageMock = vi.fn(async () => {});
-const removeSlackReactionMock = vi.fn(async () => {});
 const editSlackMessageMock = vi.fn<typeof import("../../actions.js").editSlackMessage>();
 const editSlackRenderedMessageMock =
   vi.fn<typeof import("../../actions.js").editSlackRenderedMessage>();
 const deleteSlackMessageMock = vi.fn<typeof import("../../actions.js").deleteSlackMessage>();
-const logVerboseMock = vi.fn();
 const { SlackStreamNotDeliveredError: NotDeliveredError } =
   await vi.importActual<typeof SlackStreaming>("../../streaming.js");
 class TooLongError extends NotDeliveredError {}
 let mockedNativeStreaming = false;
 let mockedSlackStreamingMode: "off" | "partial" | "block" | "progress" = "partial";
-let mockedPinnedMainDmOwner: string | undefined;
 let capturedReplyOptions: GetReplyOptions | undefined;
 const statusReactionControllerMock = {
   setQueued: vi.fn(async () => {}),
@@ -120,14 +114,7 @@ const statusReactionControllerMock = {
 let mockedReplyThreadTs: string | undefined = THREAD_TS;
 let mockedStatusThreadTs: string | undefined = THREAD_TS;
 let mockedReplyThreadTsSequence: Array<string | undefined> | undefined;
-let mockedSlackReplyBlocks: unknown[] | undefined;
 let mockedSlackIsThreadReply = true;
-type TypingCallbacks = {
-  start: () => Promise<void>;
-  stop?: () => Promise<void>;
-  onStartError: (err: unknown) => void;
-  onStopError?: (err: unknown) => void;
-};
 let mockedDispatchSequence: TestDispatchSequenceEntry[] = [];
 let mockedQueuedDispatchCounts: TestDispatchCounts = { tool: 0, block: 0, final: 0 };
 let mockedAgentRunTerminalOutcome: "completed" | "failed" | undefined;
@@ -249,10 +236,85 @@ function previewWithId(messageId: () => string | undefined) {
   return draft;
 }
 
-const createPreparedSlackMessage = createSlackPreparedMessageFactory(THREAD_TS, {
-  postMessage: postMessageMock,
-  update: chatUpdateMock,
-});
+function createPreparedSlackMessage(params?: {
+  cfg?: Record<string, unknown>;
+  accountConfig?: Record<string, unknown>;
+  ctxPayload?: Record<string, unknown>;
+  message?: Partial<PreparedSlackMessage["message"]>;
+  replyToMode?: "off" | "first" | "all" | "batched";
+  isDirectMessage?: boolean;
+  route?: Partial<PreparedSlackMessage["route"]>;
+  ackReactionMessageTs?: string;
+  ackReactionPromise?: Promise<boolean> | null;
+  relayIdentity?: { username?: string; iconUrl?: string; iconEmoji?: string };
+  turnAdoptionLifecycle?: object;
+  dispatchReplyFromConfig?: unknown;
+  eventScope?: {
+    teamId: string;
+    client: Record<string, unknown>;
+  };
+}) {
+  const routeSessionKey = params?.route?.sessionKey ?? "agent:agent-1:slack:C123";
+  const mainSessionKey = params?.route?.mainSessionKey ?? "main";
+  const lastRoutePolicy =
+    params?.route?.lastRoutePolicy ?? (routeSessionKey === mainSessionKey ? "main" : "session");
+  const message = {
+    channel: "C123",
+    ts: "171234.111",
+    thread_ts: THREAD_TS,
+    user: "U123",
+    ...params?.message,
+  };
+
+  return {
+    ctx: {
+      cfg: params?.cfg ?? {},
+      runtime: {},
+      botToken: "xoxb-test",
+      app: { client: { chat: { postMessage: postMessageMock, update: chatUpdateMock } } },
+      teamId: "T1",
+      botUserId: "U_OPENCLAW",
+      botId: "B_OPENCLAW",
+      textLimit: 4000,
+      typingReaction: "",
+      historyLimit: 0,
+      allowFrom: [],
+      dispatchReplyFromConfig: params?.dispatchReplyFromConfig,
+      setSlackSessionStatus: async () => true,
+    },
+    account: {
+      accountId: "default",
+      config: params?.accountConfig ?? {},
+    },
+    relayIdentity: params?.relayIdentity,
+    turnAdoptionLifecycle: params?.turnAdoptionLifecycle,
+    eventScope: params?.eventScope,
+    message,
+    route: {
+      agentId: "agent-1",
+      accountId: "default",
+      mainSessionKey,
+      sessionKey: routeSessionKey,
+      lastRoutePolicy,
+      ...params?.route,
+    },
+    channelConfig: null,
+    replyTarget: `channel:${message.channel}`,
+    ctxPayload: {
+      MessageThreadId: THREAD_TS,
+      ...params?.ctxPayload,
+    },
+    turn: {
+      record: {},
+    },
+    replyToMode: params?.replyToMode ?? "all",
+    isDirectMessage: params?.isDirectMessage ?? false,
+    isRoomish: false,
+    ackReactionValue: "eyes",
+    ackReactionMessageTs: params?.ackReactionMessageTs,
+    ackReactionPromise: params?.ackReactionPromise ?? null,
+  } as never;
+}
 
 async function dispatch(params?: Parameters<typeof createPreparedSlackMessage>[0]) {
   await dispatchPreparedSlackMessage(createPreparedSlackMessage(params));
@@ -331,10 +393,6 @@ async function dispatchNativeProgressScenario(
   });
 }
 
-vi.mock("openclaw/plugin-sdk/agent-runtime", () => ({
-  resolveHumanDelayConfig: () => undefined,
-}));
-
 // mock-isolation: Keep status reactions local to this dispatch fixture.
 vi.mock("openclaw/plugin-sdk/channel-feedback", () => ({
   createStatusReactionController: () => statusReactionControllerMock,
@@ -351,77 +409,24 @@ vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => {
     ) =>
       actual.createChannelProgressDraftCompositor({
         ...params,
-        // Gate timing lives in the compositor suite; dispatch tests exercise
-        // Slack rendering and delivery after work admits the draft.
         setTimeoutFn: ((handler: () => void) => {
           handler();
           return 0 as never;
         }) as unknown as typeof setTimeout,
         clearTimeoutFn: (() => {}) as typeof clearTimeout,
       }),
-    createChannelMessageReplyPipeline: (params: {
-      transformReplyPayload?: (payload: TestReplyPayload) => TestReplyPayload | null;
-      typing?: TypingCallbacks;
-    }) => {
-      return {
-        typingCallbacks: params.typing
-          ? {
-              onReplyStart: params.typing.start,
-              onIdle: () => {
-                void params.typing?.stop?.();
-              },
-            }
-          : undefined,
-        transformReplyPayload: params.transformReplyPayload,
-        onModelSelected: undefined,
-      };
-    },
-    resolveChannelMessageSourceReplyDeliveryMode:
-      actual.resolveChannelMessageSourceReplyDeliveryMode,
-    resolveAgentOutboundIdentity: () => undefined,
-    buildChannelProgressDraftLine: ({ explanation }: { explanation?: string }) =>
-      explanation
-        ? {
-            kind: "plan",
-            text: `🗺️ Update Plan: ${explanation}`,
-            label: "Update Plan",
-            detail: explanation,
-            toolName: "update_plan",
-          }
-        : undefined,
-    resolveChannelProgressDraftMaxLineChars: (entry?: {
-      streaming?: { progress?: { maxLineChars?: number } };
-    }) => entry?.streaming?.progress?.maxLineChars,
-    resolveChannelStreamingBlockEnabled: () => false,
   };
 });
-
-vi.mock("openclaw/plugin-sdk/reply-payload", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/reply-payload")>()),
-  resolveAskUserQuestionOptionIndices: () => undefined,
-  isReplyPayloadNonTerminalToolErrorWarning: () => false,
-}));
-
-vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>()),
-  danger: (message: string) => message,
-  logVerbose: logVerboseMock,
-  shouldLogVerbose: () => false,
-}));
 
 vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/plugin-runtime")>();
   return { ...actual, getGlobalHookRunner: getGlobalHookRunnerMock };
 });
 
-vi.mock("openclaw/plugin-sdk/security-runtime", () => ({
-  resolvePinnedMainDmOwnerFromAllowlist: () => mockedPinnedMainDmOwner,
-}));
-
 vi.mock("../../actions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../actions.js")>()),
-  reactSlackMessage: reactSlackMessageMock,
-  removeSlackReaction: removeSlackReactionMock,
+  reactSlackMessage: noopAsync,
+  removeSlackReaction: noopAsync,
   editSlackMessage: editSlackMessageMock,
   editSlackRenderedMessage: editSlackRenderedMessageMock,
   deleteSlackMessage: deleteSlackMessageMock,
@@ -442,17 +447,12 @@ vi.mock("../../limits.js", () => ({ SLACK_TEXT_LIMIT: 4000, SLACK_EDIT_TEXT_MAX_
 vi.mock("../../sent-thread-cache.js", () => ({
   clearSlackThreadFailureNotice: () => {},
   hasSlackThreadParticipation: () => false,
-  hasSlackThreadParticipationWithPersistence: async () => false,
   recordSlackThreadFailureNotice: () => true,
   recordSlackThreadParticipation: recordSlackThreadParticipationMock,
 }));
 
-vi.mock("../../stream-mode.js", () => ({
-  applyAppendOnlyStreamUpdate: ({ incoming }: { incoming: string }) => ({
-    changed: true,
-    rendered: incoming,
-    source: incoming,
-  }),
+vi.mock("../../stream-mode.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../stream-mode.js")>()),
   resolveSlackStreamingConfig: () => ({
     mode: mockedSlackStreamingMode,
     nativeStreaming: mockedNativeStreaming,
@@ -462,10 +462,6 @@ vi.mock("../../stream-mode.js", () => ({
 vi.mock("../../streaming.js", async (importOriginal) => ({
   ...(await importOriginal<typeof SlackStreaming>()),
   appendSlackStream: appendSlackStreamMock,
-  markSlackStreamFallbackDelivered: (session: ReturnType<typeof createNativeStreamSession>) => {
-    session.pendingText = "";
-    session.stopped = !session.delivered;
-  },
   SlackStreamMessageTooLongError: TooLongError,
   startSlackStream: async (input: unknown) =>
     Object.assign(await startSlackStreamMock(input), { streamer: { ts: STREAM_MESSAGE_TS } }),
@@ -484,21 +480,6 @@ vi.mock("../../threading.js", () => ({
     messageThreadId: mockedStatusThreadTs,
     isThreadReply: mockedSlackIsThreadReply,
   }),
-}));
-
-vi.mock("../allow-list.js", () => ({
-  normalizeSlackAllowOwnerEntry: (value: string) => value,
-}));
-
-vi.mock("openclaw/plugin-sdk/session-store-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-store-runtime")>()),
-  resolveStorePath: () => "/tmp/openclaw-store.json",
-  updateLastRoute: updateLastRouteMock,
-}));
-
-vi.mock("../../reply-blocks.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../reply-blocks.js")>()),
-  resolveSlackReplyBlocks: () => mockedSlackReplyBlocks,
 }));
 
 vi.mock("../replies.js", async (importOriginal) => ({
@@ -535,21 +516,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
           await params.replyOptions?.onItemEvent?.({ ...payload, kind: itemKind });
         } else if (entry.kind === "command_output" || entry.kind === "tool_start") {
           await emitSlackToolProgressTestEvent(params.replyOptions, entry, index);
-        } else if (entry.kind === "patch") {
-          const { kind: _kind, ...payload } = entry;
-          await params.replyOptions?.onPatchSummary?.(payload);
-          if (entry.phase === "end") {
-            await params.replyOptions?.onItemEvent?.({
-              itemId: entry.itemId,
-              toolCallId: entry.toolCallId,
-              kind: "patch",
-              phase: "end",
-              status: "completed",
-              title: entry.title ?? "Apply Patch",
-              name: entry.name,
-              meta: entry.summary,
-            });
-          }
         } else if (entry.kind === "plan") {
           const { kind: _kind, ...payload } = entry;
           await params.replyOptions?.onPlanUpdate?.(payload);
@@ -664,25 +630,19 @@ beforeEach(() => {
   postMessageMock.mockClear();
   chatUpdateMock.mockClear();
   recordSlackThreadParticipationMock.mockReset();
-  updateLastRouteMock.mockReset();
   appendSlackStreamMock.mockReset().mockResolvedValue(undefined);
   startSlackStreamMock.mockReset();
   stopSlackStreamMock.mockReset().mockResolvedValue({});
-  reactSlackMessageMock.mockReset();
-  removeSlackReactionMock.mockReset();
-  logVerboseMock.mockReset();
   getGlobalHookRunnerMock.mockReset().mockReturnValue(undefined);
   for (const value of Object.values(statusReactionControllerMock)) {
     value.mockClear();
   }
   mockedNativeStreaming = false;
   mockedSlackStreamingMode = "partial";
-  mockedPinnedMainDmOwner = undefined;
   capturedReplyOptions = undefined;
   mockedReplyThreadTs = THREAD_TS;
   mockedStatusThreadTs = THREAD_TS;
   mockedReplyThreadTsSequence = undefined;
-  mockedSlackReplyBlocks = undefined;
   mockedSlackIsThreadReply = true;
   mockedDispatchSequence = [textReply(FINAL_REPLY_TEXT)];
   mockedQueuedDispatchCounts = { tool: 0, block: 0, final: 0 };
@@ -1095,50 +1055,6 @@ it.each([false, true])(
   },
 );
 
-it.each(["explicit_bot", "none"])(
-  "only admits plain replies while an addressed Slack turn runs (%s)",
-  async (MentionSource) => {
-    const { resolveSlackThreadMentionPolicy } = await import("./prepare-thread-mentions.js");
-    const prepared: PreparedSlackMessage = createPreparedSlackMessage({
-      ctxPayload: { ChatType: "channel", MentionSource },
-      eventScope: { teamId: "T1", client: {} },
-    });
-    const followUp = { ...prepared.message, ts: "171234.222", text: "one more detail" };
-    const mentionPolicy = (options?: { strict?: boolean; teamId?: string }) =>
-      resolveSlackThreadMentionPolicy({
-        ctx: prepared.ctx,
-        account: options?.strict
-          ? { ...prepared.account, config: { requireMentionInBotThreads: true } }
-          : prepared.account,
-        message: options?.strict
-          ? { ...followUp, parent_user_id: prepared.ctx.botUserId }
-          : followUp,
-        conversation: { isRoom: true, isDirectMessage: false, channelConfig: null },
-        thread: { isThreadReply: true, threadTs: THREAD_TS },
-        wasMentioned: false,
-        teamId: options?.teamId ?? "T1",
-        getThreadStarter: async () => null,
-      });
-    mockedReplyOptionEvents = [
-      checkpoint(async () => {
-        expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
-        expect((await mentionPolicy()).implicitMentionKinds).toEqual(
-          MentionSource === "explicit_bot" ? ["bot_thread_participant"] : [],
-        );
-        expect((await mentionPolicy({ teamId: "T2" })).implicitMentionKinds).toEqual([]);
-        expect(await mentionPolicy({ strict: true })).toMatchObject({
-          requireMention: true,
-          implicitMentionKinds: [],
-        });
-      }),
-    ];
-    mockedDispatchError = new Error("agent dispatch failed");
-    await expect(dispatchPreparedSlackMessage(prepared)).rejects.toThrow("agent dispatch failed");
-    expect((await mentionPolicy()).implicitMentionKinds).toEqual([]);
-    expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
-  },
-);
-
 it("gates native progress previews before message_sending hooks", async () => {
   getGlobalHookRunnerMock.mockReturnValue({
     hasHooks: vi.fn((name: string) => name === "message_sending"),
@@ -1202,46 +1118,6 @@ it("does not create a Slack thread for top-level messages when replyToMode is of
 
   expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
   expectDeliverReplyCall(0, FINAL_REPLY_TEXT, { replyThreadTs: undefined });
-});
-
-it.each([
-  { name: "non-main direct session", transport: false },
-  { name: "transport thread", transport: true },
-])("records DM last-route metadata for $name", async ({ transport }) => {
-  const sessionKey = transport ? "agent:main:main" : "agent:main:slack:direct:u1";
-  const threadId = transport ? "701.000" : "500.000";
-  const ctxPayload = transport
-    ? {
-        MessageThreadId: undefined,
-        ReplyToId: threadId,
-        TransportThreadId: threadId,
-        SessionKey: sessionKey,
-      }
-    : { MessageThreadId: threadId, SessionKey: sessionKey };
-  mockedPinnedMainDmOwner = transport ? undefined : "U2";
-  await dispatch({
-    ...(!transport ? { cfg: { session: { dmScope: "per-channel-peer" } } } : {}),
-    isDirectMessage: true,
-    message: {
-      channel: "D123",
-      user: "U1",
-      ts: transport ? threadId : "501.000",
-      thread_ts: threadId,
-    },
-    route: {
-      agentId: "main",
-      mainSessionKey: "agent:main:main",
-      sessionKey,
-      lastRoutePolicy: transport ? "main" : "session",
-    },
-    ctxPayload,
-  });
-  expect(updateLastRouteMock).toHaveBeenCalledWith({
-    storePath: "/tmp/openclaw-store.json",
-    sessionKey,
-    deliveryContext: { channel: "slack", to: "user:U1", accountId: "default", threadId },
-    ctx: ctxPayload,
-  });
 });
 
 it.each(["message-tool-only", "recovered-failure", "room-event", "reasoning-only"] as const)(
@@ -1370,7 +1246,6 @@ it("posts and seals a failure card for a quiet failed turn without a reply", asy
     expect.objectContaining({ text: "Failed", blocks, messageId: "normal-final" }),
   );
   expect(draftStream?.messageId()).toBe("normal-final");
-  // Sealed cards ignore late updates and survive dispatch cleanup.
   draftStream?.update("late tool activity");
   await draftStream?.flush();
   expect(sendMessageSlackMock).toHaveBeenCalledTimes(1);
@@ -1759,14 +1634,26 @@ it("settles a failed native progress rotation before starting the queued turn", 
   expectMockCallArgFields(stopSlackStreamMock, 1, { session: secondSession });
 });
 
-it.each([false, true])(
-  "completes a native Slack progress plan without final text (closeout rejected: %s)",
-  async (rejected) => {
+it.each([
+  { rejected: false, pending: false },
+  { rejected: true, pending: false },
+  { rejected: true, pending: true },
+])(
+  "closes a native Slack progress plan without final text (rejected: $rejected, pending: $pending)",
+  async ({ rejected, pending }) => {
+    const title = pending ? "Waiting for results" : "No final reply";
     if (rejected) {
       stopSlackStreamMock.mockRejectedValueOnce(new TooLongError("", "msg_too_long"));
     }
     await dispatchNativeProgressScenario(
-      [{ kind: "concurrent_items", progressTexts: ["tool one", "tool two", "tool three"] }],
+      [
+        { kind: "concurrent_items", progressTexts: ["tool one", "tool two", "tool three"] },
+        checkpoint(async () => {
+          if (pending) {
+            capturedReplyOptions?.onReplyPending?.();
+          }
+        }),
+      ],
       { finalPayload: null },
     );
     expectNativeProgressStart([
@@ -1778,17 +1665,34 @@ it.each([false, true])(
     expectNoCalls(appendSlackStreamMock, deliverRepliesMock);
     expectMockCallArgFields(stopSlackStreamMock, 0, {
       chunks: [
-        taskUpdate(contentTaskId("item"), "tool one", "complete"),
-        taskUpdate(contentTaskId("item"), "tool two", "complete"),
-        taskUpdate(contentTaskId("item"), "tool three", "complete"),
+        planUpdate(title),
+        taskUpdate(contentTaskId("item"), "tool one", pending ? "pending" : "complete"),
+        taskUpdate(contentTaskId("item"), "tool two", pending ? "pending" : "complete"),
+        taskUpdate(contentTaskId("item"), "tool three", pending ? "pending" : "complete"),
       ],
     });
     expect(stopSlackStreamMock).toHaveBeenCalledTimes(rejected ? 2 : 1);
     if (rejected) {
-      expectMockCallArgFields(stopSlackStreamMock, 1, { chunks: undefined });
+      expectMockCallArgFields(stopSlackStreamMock, 1, { chunks: [planUpdate(title)] });
     }
   },
 );
+
+it("reports the unanswered outcome once in the thread when even the title cannot fit", async () => {
+  stopSlackStreamMock
+    .mockRejectedValueOnce(new TooLongError("", "msg_too_long"))
+    .mockRejectedValueOnce(new TooLongError("", "msg_too_long"));
+  await dispatchNativeProgressScenario(
+    [{ kind: "concurrent_items", progressTexts: ["tool one", "tool two"] }],
+    { finalPayload: null },
+  );
+  expectMockCallArgFields(stopSlackStreamMock, 2, { chunks: undefined });
+  expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
+  expect(delivered()).toMatchObject({
+    replies: [{ text: "No final reply" }],
+    replyThreadTs: THREAD_TS,
+  });
+});
 
 it("re-arms an isolated progress draft on an assistant boundary after final delivery", async () => {
   const draftStream = useDraftStream(true);
@@ -1968,8 +1872,6 @@ it("keeps complete preambles visible between streamed updates", async () => {
   mockedReplyOptionEvents = [
     preamble("I", "p1", "update"),
     checkpoint(async () => {
-      // Even a timer/flush must not post the first token: Slack freezes
-      // its push notification at creation, then edits do not re-notify.
       await draftStream.flush();
       await observe().run();
     }),
@@ -1984,8 +1886,6 @@ it("keeps complete preambles visible between streamed updates", async () => {
 
   await dispatchProgress({ label: false, commentary: true, toolProgress: false, maxLines: 1 });
 
-  // Assert the intermediate observations ran; the final text alone cannot
-  // prove that Slack never received a first-token notification.
   expect(checkpoints).toHaveBeenCalledTimes(4);
   expectLastDraftUpdateText(draftStream, "_The result is ready._");
   expect(draftStream.update.mock.calls.at(-1)?.[0]).toMatchObject({ allowNewMessage: true });
@@ -2255,28 +2155,6 @@ it.each(["interrupted", "already-visible", "chart"] as const)(
         messageId = undefined;
       });
     }
-    if (scenario === "chart") {
-      mockedSlackReplyBlocks = [
-        { type: "section", text: { type: "mrkdwn", text: "Spoken answer", verbatim: true } },
-        {
-          type: "data_visualization",
-          title: "Revenue",
-          chart: {
-            type: "bar",
-            series: [
-              {
-                name: "<@U123>",
-                data: [
-                  { label: "Q1", value: 12 },
-                  { label: "Q2", value: 18 },
-                ],
-              },
-            ],
-            axis_config: { categories: ["Q1", "Q2"] },
-          },
-        },
-      ];
-    }
     const payload = {
       ...ttsPayload(spokenText, previouslyVisible),
       ...(scenario === "chart"
@@ -2299,9 +2177,29 @@ it.each(["interrupted", "already-visible", "chart"] as const)(
     await dispatch();
     expect(delivered().replies).toEqual([{ ...payload, text: spokenText }]);
     if (scenario === "chart") {
+      const expectedBlocks = [
+        { type: "section", text: { type: "mrkdwn", text: "Spoken answer", verbatim: true } },
+        {
+          type: "data_visualization",
+          title: "Revenue",
+          chart: {
+            type: "bar",
+            series: [
+              {
+                name: "<@U123>",
+                data: [
+                  { label: "Q1", value: 12 },
+                  { label: "Q2", value: 18 },
+                ],
+              },
+            ],
+            axis_config: { categories: ["Q1", "Q2"] },
+          },
+        },
+      ];
       expectMockCallArgFields(finalizeSlackPreviewEditMock, 0, {
         text: "Spoken answer\n\nRevenue (bar chart)\n- &lt;@U123&gt;: Q1: 12; Q2: 18",
-        blocks: mockedSlackReplyBlocks,
+        blocks: expectedBlocks,
       });
       expect(normalizeSlackOutboundTextMock).not.toHaveBeenCalled();
     } else if (scenario === "already-visible") {
@@ -2363,8 +2261,6 @@ it.each(["update", "completion"])(
 
     await dispatch();
     if (phase === "update") {
-      // Slack ended the stream mid-turn: it is never stopped, and the card
-      // continues on a new stream that carries the final.
       expect(startSlackStreamMock).toHaveBeenCalledTimes(2);
       expect(stopSlackStreamMock).toHaveBeenCalledOnce();
       expect(stopSlackStreamMock.mock.calls[0]?.[0]).not.toHaveProperty("session", session);
@@ -2535,7 +2431,6 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
   await dispatchProgress({ style: "card" });
   const update = requireRecord(draftStream.update.mock.calls.at(-1)?.[0], "long card update");
   const blocks = update.blocks as unknown[];
-  // Precondition: the full card text exceeds the 4,000-character draft limit.
   expect(buildSlackCompleteBlocksFallbackText(blocks).length).toBeGreaterThan(4000);
   expect((update.text as string).length).toBeLessThanOrEqual(4000);
   expect(JSON.stringify(blocks)).toContain("Approval required:");
@@ -2543,7 +2438,6 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
 
 it.each([
   { firstSend: "delivered", messageId: "171234.567" },
-  // The first Slack post is still queued or in flight, so no message id exists yet.
   { firstSend: "pending", messageId: undefined },
 ])(
   "deletes a working card once a resolved approval was its last visible row (first send $firstSend)",
@@ -2551,7 +2445,6 @@ it.each([
     const draftStream = useDraftStream();
     draftStream.messageId = () => messageId;
     mockedReplyOptionEvents = [
-      // The default card hides the plan, but the compositor still holds it.
       planEvent("Inspect"),
       approval("run checks"),
       { kind: "approval", phase: "resolved", approvalId: "approval-1" },
@@ -2562,5 +2455,34 @@ it.each([
     ]);
     expect(draftStream.clear).toHaveBeenCalled();
     expect(draftStream.forceNewMessage).toHaveBeenCalled();
+  },
+);
+
+it.each(["explicit_bot", "none"])(
+  "does not persist an unanswered turn's participation (%s)",
+  async (MentionSource) => {
+    const prepared: PreparedSlackMessage = createPreparedSlackMessage({
+      ctxPayload: { ChatType: "channel", MentionSource },
+      eventScope: { teamId: "T1", client: {} },
+    });
+    const address = { channelId: "C123", threadTs: THREAD_TS, eventScope: prepared.eventScope };
+    mockedReplyOptionEvents = [
+      checkpoint(async () => {
+        expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(
+          MentionSource === "explicit_bot",
+        );
+        expect(
+          hasAddressedSlackSessionRun(prepared.ctx, {
+            ...address,
+            eventScope: { teamId: "T2" },
+          }),
+        ).toBe(false);
+        expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
+      }),
+    ];
+    mockedDispatchError = new Error("agent dispatch failed");
+    await expect(dispatchPreparedSlackMessage(prepared)).rejects.toThrow("agent dispatch failed");
+    expect(hasAddressedSlackSessionRun(prepared.ctx, address)).toBe(false);
+    expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
   },
 );

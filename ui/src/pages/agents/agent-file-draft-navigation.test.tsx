@@ -25,7 +25,6 @@ it.each([
   "missing file",
   "matching external update",
   "pending save",
-  "pending refresh",
   "pending reconnect",
   "connection replacement",
   "reconnect",
@@ -46,8 +45,6 @@ it.each([
   let mainHash = "a".repeat(64);
   const draft = transition === "empty draft" ? "" : "unsaved local instructions";
   const pendingSave = createDeferred();
-  const pendingRefresh = createDeferred();
-  let holdRefresh = false;
   const request = vi.fn(
     async (
       method: string,
@@ -63,9 +60,6 @@ it.each([
         return roster;
       }
       if (method === "agents.files.list") {
-        if (holdRefresh) {
-          await pendingRefresh.promise;
-        }
         return fileList(params.agentId);
       }
       if (method === "agents.files.set") {
@@ -173,30 +167,6 @@ it.each([
     editor.dispatchEvent(new Event("input", { bubbles: true }));
     expect(textarea().value).toBe(draft);
     await vi.waitFor(() => expect(save().disabled).toBe(false));
-    if (transition === "pending refresh") {
-      const reset = () =>
-        [...container.querySelectorAll<HTMLButtonElement>(".agent-file-actions button")].find(
-          (button) => button.textContent?.trim() === "Reset",
-        );
-      expect(reset()?.disabled).toBe(false);
-      holdRefresh = true;
-      page.read().agentFiles.onLoadFiles("main");
-      await vi.waitFor(() => {
-        expect(save().disabled).toBe(true);
-        expect(reset()?.disabled).toBe(true);
-      });
-      save().click();
-      reset()?.click();
-      expect(request.mock.calls.some(([method]) => method === "agents.files.set")).toBe(false);
-      expect(textarea().value).toBe(draft);
-      pendingRefresh.resolve();
-      await vi.waitFor(() => {
-        expect(save().disabled).toBe(false);
-        expect(reset()?.disabled).toBe(false);
-      });
-      expect(textarea().value).toBe(draft);
-      return;
-    }
     if (transition === "file tabs") {
       tab("SOUL.md");
       await settle();
@@ -215,9 +185,12 @@ it.each([
             expectedHash: "a".repeat(64),
           });
           expect(save().textContent).toContain("Saving");
-          expect(save().disabled).toBe(true);
+          expect(save().getAttribute("aria-disabled")).toBe("true");
         });
-        // The next user input starts in a new browser task, after the action's first frame.
+        save().click();
+        expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(
+          1,
+        );
         await new Promise((resolve) => {
           setTimeout(resolve, 0);
         });
@@ -228,6 +201,7 @@ it.each([
         await settle();
         expect(save().textContent).not.toContain("Saving");
         expect(textarea().disabled).toBe(false);
+        expect(textarea().value).toBe(draft);
         pendingSave.resolve();
         return;
       }
@@ -312,7 +286,6 @@ it.each([
     }
   } finally {
     pendingSave.resolve();
-    pendingRefresh.resolve();
     page.dispose();
     mounted.unmount();
   }

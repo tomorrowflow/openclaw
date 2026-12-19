@@ -4,71 +4,60 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { CronRunLogEntry } from "../../api/types.ts";
 import { waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, emitEvent, mountCronPage } from "./cron-rpc.test-support.ts";
-import { createCronViewJob } from "./view.test-support.ts";
+import { createCronViewJob, cronRunsResponse as runPage } from "./view.test-support.ts";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function runPage(entries: CronRunLogEntry[]) {
-  return { entries, total: entries.length, offset: 0, hasMore: false };
-}
-
 it.each([true, false])(
-  "retains the edit only for a fresh same-ID run link (same job: %s)",
+  "keeps a draft and its revision only when a run link targets the same job (%s)",
   async (sameJob) => {
     const original = createCronViewJob("linked-job", { configRevision: "original-revision" });
-    const refreshed = createCronViewJob(sameJob ? original.id : "other-job", {
+    const target = createCronViewJob(sameJob ? original.id : "other-job", {
       name: "Refreshed job",
       configRevision: "refreshed-revision",
     });
-    let nextJob = original;
-    const { page } = mountCronPage(
-      cronRpc({
-        "cron.get": () => ({ ...nextJob }),
-        "cron.runs": (params) => {
-          const request = asOptionalRecord(params);
-          if (
-            typeof request?.id !== "string" ||
-            typeof request.runId !== "string" ||
-            !request.runId
-          ) {
-            return runPage([]);
-          }
-          return runPage([
-            {
-              jobId: request.id,
-              runId: request.runId,
-              ts: 10,
-              action: "finished",
-              summary: request.runId,
-            },
-          ]);
-        },
-      }),
-    );
+    let job = original;
+    const request = cronRpc({
+      "cron.get": () => ({ ...job }),
+      "cron.runs": (params) => {
+        const { id, runId } = asOptionalRecord(params) ?? {};
+        return runPage(
+          typeof id === "string" && typeof runId === "string"
+            ? [{ jobId: id, runId, ts: 10, action: "finished", summary: runId }]
+            : [],
+        );
+      },
+    });
+    const { page } = mountCronPage(request);
     try {
-      page.routeSearch = "?job=linked-job&run=first-run";
-      await waitForCronPage(() =>
-        expect(page.cron.cronEditingJob?.configRevision).toBe("original-revision"),
-      );
-      const editingSnapshot = page.cron.cronEditingJob;
+      page.routeSearch = "?job=linked-job&tab=settings";
+      await waitForCronPage(() => expect(page.querySelector("#cron-name")).not.toBeNull());
+      const opened = page.cron.cronEditingJob;
       page.patchForm({ name: "Unsaved draft" });
-      nextJob = refreshed;
-      page.routeSearch = `?job=${refreshed.id}&run=second-run`;
-      await waitForCronPage(() =>
+      job = target;
+      request.mockClear();
+      page.routeSearch = `?job=${target.id}&run=linked-run`;
+      await waitForCronPage(() => {
+        expect(request).toHaveBeenCalledWith("cron.get", { id: target.id });
         expect(page.querySelector(".cron-run-entry--highlighted")?.textContent).toContain(
-          "second-run",
-        ),
-      );
-      expect(page.cron.cronForm.name).toBe(sameJob ? "Unsaved draft" : "Refreshed job");
+          "linked-run",
+        );
+      });
+      page.routeSearch = `?job=${target.id}&tab=settings`;
+      await waitForCronPage(() => {
+        expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(
+          sameJob ? "Unsaved draft" : "Refreshed job",
+        );
+      });
       expect(page.cron.cronEditingJob?.configRevision).toBe(
         sameJob ? "original-revision" : "refreshed-revision",
       );
       if (sameJob) {
-        expect(page.cron.cronEditingJob).toBe(editingSnapshot);
+        expect(page.cron.cronEditingJob).toBe(opened);
       } else {
-        expect(page.cron.cronEditingJob).not.toBe(editingSnapshot);
+        expect(page.cron.cronEditingJob).not.toBe(opened);
       }
     } finally {
       page.remove();

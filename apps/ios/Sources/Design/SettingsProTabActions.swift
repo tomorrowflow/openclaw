@@ -526,6 +526,32 @@ extension SettingsProTab {
         manualStableID ?? registry.activeEntry?.stableID
     }
 
+    var gatewayProxyLoginDestination: GatewayProxyLoginDestination? {
+        guard let stableID = self.gatewayCredentialTargetStableID else { return nil }
+        if GatewayStableIdentifier.matches(self.currentManualGatewayStableID, stableID),
+           let port = self.resolvedManualPort(host: self.manualGatewayHost),
+           let url = self.gatewayController.buildGatewayURL(
+               host: self.manualGatewayHost,
+               port: port,
+               useTLS: self.manualGatewayTLS,
+               contextPath: self.manualGatewayContextPath)
+        {
+            return GatewayProxyLoginDestination(url: url, stableID: stableID)
+        }
+        if let active = self.appModel.activeGatewayConnectConfig,
+           GatewayStableIdentifier.matches(active.effectiveStableID, stableID)
+        {
+            return GatewayProxyLoginDestination(url: active.url, stableID: stableID)
+        }
+        guard let entry = self.gatewayRegistry.entries.first(where: {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }), let host = entry.host, let port = entry.port,
+        let url = self.gatewayController.buildGatewayURL(
+            host: host, port: port, useTLS: entry.useTLS, contextPath: entry.contextPath)
+        else { return nil }
+        return GatewayProxyLoginDestination(url: url, stableID: stableID)
+    }
+
     var gatewayCustomHeadersTargetStableID: String? {
         guard let stableID = self.gatewayCredentialTargetStableID else { return nil }
         if GatewayStableIdentifier.matches(self.currentManualGatewayStableID, stableID) {
@@ -607,10 +633,8 @@ extension SettingsProTab {
 
     func title(for route: SettingsRoute) -> String {
         switch route {
-        case .deviceSettings: String(localized: "Device Settings")
-        case .voiceAndTalk: String(localized: "Voice & Talk")
-        case .permissions: String(localized: "Permissions")
-        case .accessories: String(localized: "Accessories")
+        case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories:
+            Self.deviceTitle(for: route)
         case .chatPreferences: String(localized: "Chat")
         case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
@@ -627,12 +651,23 @@ extension SettingsProTab {
             }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
-        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")
         case .licenses: String(localized: "Licenses")
         case .about: String(localized: "About")
+        }
+    }
+
+    /// Pages about this iPhone, split out so each title switch stays readable.
+    private static func deviceTitle(for route: SettingsRoute) -> String {
+        switch route {
+        case .voiceAndTalk: String(localized: "Voice & Talk")
+        case .notifications: String(localized: "Notifications")
+        case .liveActivities: String(localized: "Live Activities")
+        case .permissions: String(localized: "Permissions")
+        case .accessories: String(localized: "Accessories")
+        default: String(localized: "Device Settings")
         }
     }
 

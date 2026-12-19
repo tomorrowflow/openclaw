@@ -276,7 +276,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
               .where("agent_id", "=", scope.agentId)
               .where("status", "=", "done")
               .where("id", "!=", scope.cardId)
-              // Match the stable updated-time sort after the normal card order.
               .orderBy("updated_at", "desc")
               .orderBy("position", "asc")
               .orderBy("created_at", "asc")
@@ -290,7 +289,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
-    // Keep lightweight selection and full hydration in one consistent snapshot.
     return scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
       (scope?.kind === "page" && scope.sessionKey !== undefined)
@@ -344,7 +342,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
-      // Empty direct keys decode as absent; execution keys require an execution record.
       query = query.where((eb) =>
         eb.or([
           eb("session_key", "=", scope.sessionKey),
@@ -372,7 +369,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     if (scope !== undefined && rows.length === 0) {
       return [];
     }
-    // One query per child table for the selected cards instead of one per table per card.
     const preloaded = loadCardChildRows(
       this.db,
       scope === undefined ? undefined : rows.map((row) => requiredString(row, "id")),
@@ -577,7 +573,6 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
           throw new Error("board kind cannot be changed after creation.");
         }
       }
-      // Existing session specs are changed only by sessionsBoard.update, never an appearance upsert.
       write();
     });
   }
@@ -706,7 +701,6 @@ export function createWorkboardSqliteKernel(
     attachments: new WorkboardSqliteAttachmentStore(db),
     changelog: new WorkboardSqliteChangelogStore(db),
     assertSettled() {
-      // Handled operation errors must not leave a dead connection available for reuse.
       assertTransactionUsable(db);
       if (!db.isOpen) {
         throw new Error("Workboard database is closed");

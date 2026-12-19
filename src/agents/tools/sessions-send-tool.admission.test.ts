@@ -241,7 +241,7 @@ describe("sessions_send dispatch admission", () => {
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
-    const message = "  Full original receipt, not a replacement.\n\nSecond paragraph.  ";
+    const message = "  Full original receipt.\n\n" + "🦞".repeat(280) + "  ";
     expect(Value.Check(SessionsSendToolSchema, { message, description })).toBe(true);
     const callGateway = mockAgentGateway(async (request) => {
       expect(
@@ -269,6 +269,53 @@ describe("sessions_send dispatch admission", () => {
       description,
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it("allows the global session to notify itself and send without waiting", async () => {
+    const cfg: OpenClawConfig = {
+      ...config,
+      session: { scope: "global" },
+      tools: { sessions: { visibility: "self" } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    await putSession("global", { sessionId: "global-session", updatedAt: Date.now() });
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({
+      config: cfg,
+      agentId: "main",
+      agentSessionKey: "global",
+      callGateway,
+    });
+    const notice = await execute(tool, "self-notice", { sessionKey: "global", mode: "notify" });
+    expect(notice.details).toMatchObject({ status: "queued", runStarted: false });
+    expect(drainSystemEvents("agent:main:global")).toHaveLength(1);
+    const sent = await execute(tool, "self-send", { sessionKey: "main" });
+    expect(sent.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({ sessionKey: "global" }),
+    ]);
+  });
+
+  it("delivers a long message without a description in full", async () => {
+    const message = "🦞".repeat(300) + "\nend of brief";
+    const callGateway = mockAgentGateway(async (request) => {
+      if (!isRecord(request.params)) {
+        throw new Error("Expected Gateway agent parameters");
+      }
+      expect(request.params.inputProvenance).toMatchObject({ kind: "inter_session" });
+      expect(request.params.inputProvenance).not.toHaveProperty("sourceSummary");
+      const dispatched = request.params.message;
+      expect(typeof dispatched).toBe("string");
+      if (typeof dispatched === "string") {
+        expect(stripInterSessionPromptPrefixForDisplay(dispatched)).toBe(message);
+      }
+      return { runId };
+    });
+    const result = await execute(createTool({ callGateway }), "long-without-preview", {
+      message,
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    expect(callGateway).toHaveBeenCalled();
   });
 
   it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(
@@ -687,7 +734,6 @@ describe("sessions_send dispatch admission", () => {
         .soft(requestParams(callGateway, "send"))
         .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
       const [sendParams] = requestParams(callGateway, "send");
-      // The send follows the chat by key; it carries no transcript id to compare later.
       expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
         agentId: "main",
         storePath: expect.any(String),

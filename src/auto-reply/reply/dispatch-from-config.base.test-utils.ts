@@ -1,4 +1,3 @@
-// Imported by dispatch-from-config.test.ts to keep its mocked suite in one Vitest module graph.
 import { AsyncResource } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +11,11 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createMissingReplyNotice, resolveReplyCompletion } from "../../agents/reply-completion.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+  createAgentRunSupersededAbortError,
+} from "../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { PluginHookReplyDispatchEvent } from "../../plugins/hook-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -77,7 +81,7 @@ describe("dispatchReplyFromConfig", () => {
   beforeEach(dispatchHarness.describe0BeforeEach0);
   registerOriginRoutingCases();
 
-  it.each([false, true])(
+  it.each([false, true, "restart"] as const)(
     "reports agent refusal before runtime loading (aborted: %s)",
     async (aborted) => {
       const refusal = {
@@ -93,18 +97,22 @@ describe("dispatchReplyFromConfig", () => {
       const replyResolver = vi.fn(async () => ({ text: "must not run" }));
       const abort = new AbortController();
       if (aborted) {
-        abort.abort();
+        abort.abort(aborted === "restart" ? createAgentRunRestartAbortError() : undefined);
       }
       recordAgentDatabaseAdmissions([refusal]);
       try {
-        const result = await dispatchReplyFromConfig({
+        const dispatch = dispatchReplyFromConfig({
           ctx: buildTestCtx({ AgentId: "cleaner", SessionKey: "agent:cleaner:main" }),
           cfg,
           dispatcher,
           replyResolver,
           replyOptions: { abortSignal: abort.signal },
         });
-        expect(result.queuedFinal).toBe(!aborted);
+        if (aborted === "restart") {
+          await expect(dispatch).rejects.toBe(abort.signal.reason);
+        } else {
+          expect((await dispatch).queuedFinal).toBe(!aborted);
+        }
         if (aborted) {
           expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
         } else {
@@ -258,7 +266,11 @@ describe("dispatchReplyFromConfig", () => {
     ]);
   });
 
-  it("skips pre-dispatch admission when the caller already aborted", async () => {
+  it.each([
+    ["ordinary abort", undefined],
+    ["user stop", createAgentRunDirectAbortError("user-stop")],
+    ["supersession", createAgentRunSupersededAbortError()],
+  ] as const)("skips pre-dispatch admission on %s", async (_name, reason) => {
     setNoAbort();
     const sessionKey = "agent:main:telegram:group:-1003774691294:topic:3731";
     const activeOperation = createReplyOperation({
@@ -271,7 +283,7 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    abortController.abort();
+    abortController.abort(reason);
 
     const result = await dispatchReplyFromConfig({
       ctx: buildTestCtx({
@@ -930,7 +942,6 @@ describe("dispatchReplyFromConfig", () => {
     const settlementEntered = Promise.withResolvers<void>();
     let finalizing = false;
     const replyResolver = vi.fn(async () => {
-      // Admission uses its real scheduler; this test controls only final settlement.
       vi.useFakeTimers();
       finalizing = true;
       return undefined;
@@ -963,12 +974,10 @@ describe("dispatchReplyFromConfig", () => {
         signal,
       );
       expect(replyResolver).toHaveBeenCalledOnce();
-      // The post-resolver admission handoff settles before the no-reply deadline starts.
       await vi.advanceTimersByTimeAsync(25);
       await vi.advanceTimersByTimeAsync(30_000);
       const result = await withinTest(dispatch, signal);
 
-      // An unsettled custom dispatcher has no receipt, so the turn cannot claim delivery.
       expect(result.queuedFinal).toBe(false);
       expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
       activeOperation.complete();
@@ -1242,7 +1251,6 @@ describe("dispatchReplyFromConfig", () => {
     await firstTurnEntered;
     const recoveryOperation = dispatchHarness.getSessionControllerOperation(sessionKey);
     expect(recoveryOperation).toBeDefined();
-    // Clean admission must carry the recovery marker or the racing turn can force-clear it.
     expect(recoveryOperation?.terminalRecovery).toBe(true);
 
     const secondTurn = dispatchReplyFromConfig({

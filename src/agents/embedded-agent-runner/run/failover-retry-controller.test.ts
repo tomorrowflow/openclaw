@@ -78,6 +78,64 @@ beforeEach(() => {
   sleep.mockReset().mockResolvedValue(undefined);
 });
 
+it.each([
+  { delays: [2000, 4000] },
+  { delays: [2000, 4000, 8000, 15000, 30000] },
+  { delays: [60000] },
+])("uses exact scheduled waits and stops at the schedule length: $delays", async ({ delays }) => {
+  const random = vi.spyOn(Math, "random");
+  const retry = { reason: "server_error", retryDelaysMs: delays, retryAfterMs: 60000 } as const;
+  for (const delay of delays) {
+    await checkRetry(retry);
+    expect(sleep.mock.lastCall?.[0]).toBe(delay);
+  }
+  await checkRetry(retry, false);
+  expect(sleep).toHaveBeenCalledTimes(delays.length);
+  expect(random).not.toHaveBeenCalled();
+});
+
+it.each([0, 1])("lets user retry budget %s lower the schedule cap", async (budget) => {
+  controller.observeAttempt({ providerRetryMaxRetries: budget });
+  const retry = { reason: "server_error", retryDelaysMs: [2000, 4000] } as const;
+  for (let count = 0; count < budget; count++) {
+    await checkRetry(retry);
+  }
+  await checkRetry(retry, false);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual(budget ? [2000] : []);
+});
+
+it.each([
+  { cap: 2000, allowed: false },
+  { cap: 60000, allowed: true },
+  { cap: 0, allowed: true },
+])("keeps scheduled rate-limit waits within saved cap $cap", async ({ cap, allowed }) => {
+  await checkRetry(
+    {
+      reason: "rate_limit",
+      retryDelaysMs: [60000],
+      retryAfterMs: 60000,
+      maxRetryDelayMs: cap,
+    },
+    allowed,
+  );
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual(allowed ? [60000] : []);
+});
+
+it("honors disabled transient retries even when a provider supplies a schedule", async () => {
+  controller = createRetryController({ runParams: { retryTransientErrors: false } });
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] }, false);
+  expectNoRetry();
+});
+
+it("shares the retry index between scheduled and ordinary transient failures", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  await checkRetry({ reason: "timeout" });
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000, 8000] });
+  await checkRetry({ reason: "overloaded", retryDelaysMs: [2000, 4000, 8000] });
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] }, false);
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1000, 4000, 8000]);
+});
+
 const unboundedFallback = { fallbackConfigured: true, runParams: { timeoutMs: 2_147_483_647 } };
 
 it.each([
@@ -90,7 +148,6 @@ it.each([
     sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));
     controller = createRetryController(fallback ? unboundedFallback : {});
     await checkRetry({ reason: "timeout" });
-    // The retried request accepts the connection, then stays silent until its idle timeout.
     advanceTime(134_000);
     await checkRetry({ reason: "timeout" }, retried);
   },
@@ -103,13 +160,24 @@ it("bounds outage-window waits without a fallback after excluding attempts and s
   await checkRetry({ reason: "server_error", maxRetryDelayMs: 900_000 });
   advanceTime(300_000);
   await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
-  // Backoff waits of 4s, 8s, 16s, 30s and 30s bring the unstated waits to 89s.
   for (let retry = 0; retry < 5; retry += 1) {
     advanceTime(120_000);
     await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
   }
   await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 }, false);
   expect(controller.transientRetryCount).toBe(7);
+});
+
+it("keeps scheduled waits inside the existing outage window", async () => {
+  const advance = clock();
+  controller = createRetryController(unboundedFallback);
+  await checkRetry({ reason: "server_error", retryDelaysMs: [2000, 4000] });
+  advance(88000);
+  await checkRetry(
+    { reason: "server_error", retryDelaysMs: [2000, 4000], retryAfterMs: 1000 },
+    false,
+  );
+  expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([2000]);
 });
 
 it("does not announce or schedule a retry after the reply watchdog stops the operation", async () => {
@@ -277,7 +345,6 @@ it.each([-90_000, 0, 90_000])(
     await expect(rotate()).resolves.toBe(false);
     expect(advance).not.toHaveBeenCalled();
     expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1_000, 2_000]);
-    // A later attempt that cannot safely switch models retains ordinary recovery.
     await checkRetry({ ...retry, failoverEligible: false });
     expect(sleep).toHaveBeenLastCalledWith(4_000, undefined);
 
@@ -493,12 +560,9 @@ it("honors consecutive provider-stated overload waits up to the retry budget wit
   controller = createRetryController({ fallbackConfigured: false });
   controller.observeAttempt({ providerRetryMaxRetries: 4 });
 
-  // Two consecutive 344s stated waits within maxRetryDelayMs=900s both proceed.
   await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
   await checkRetry({ reason: "overloaded", retryAfterMs: 344_000, maxRetryDelayMs: 900_000 });
-  // A subsequent unstated overload still gets the 90s outage window instead of aborting at once.
   await checkRetry({ reason: "overloaded", maxRetryDelayMs: 900_000 });
-  // A fourth stated wait still honors the cap; a fifth hits the retry count budget.
   await checkRetry({ reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 });
   await checkRetry(
     { reason: "overloaded", retryAfterMs: 180_000, maxRetryDelayMs: 900_000 },
@@ -544,7 +608,6 @@ it("does not let retryAfterMs=0 bypass an elapsed outage window even with maxRet
   controller = createRetryController({ fallbackConfigured: false });
   const retry = { reason: "overloaded", retryAfterMs: 0, maxRetryDelayMs: 0 } as const;
 
-  // Backoff waits of 1s through 30s spend 61s; the next 30s wait no longer fits.
   for (let attempt = 0; attempt < 6; attempt += 1) {
     await checkRetry(retry);
   }

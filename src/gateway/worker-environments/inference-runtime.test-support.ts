@@ -294,7 +294,7 @@ export function setup(
   const releaseRuntime = vi.fn(async () => {});
   const readPromptCacheContext = vi
     .spyOn(workerTurnOwners, "readWorkerTurnPromptCacheContext")
-    .mockReturnValue({ boundaryCount: 0 });
+    .mockReturnValue({});
   const acquireRuntimeLease = vi.fn<Deps["acquireRuntimeLease"]>(async (runtimeParams) => {
     scope.agentDir = runtimeParams.agentDir;
     const leased = { ...preparedModelRuntime, agentDir: runtimeParams.agentDir };
@@ -360,7 +360,7 @@ export function setup(
       agentId: sessionTarget.agentId,
       agentDir: "/gateway-agent",
     });
-    const { inference } = await prepareWorkerTurnModel({
+    const { inference, reasoning } = await prepareWorkerTurnModel({
       target: sessionTarget,
       modelRef: input.request.modelRef,
       runtimeSnapshot: lease.snapshot,
@@ -372,6 +372,9 @@ export function setup(
         }
       },
     });
+    if (thinkLevel !== undefined) {
+      input.request.options = reasoning ? { reasoning } : {};
+    }
     vi.spyOn(workerTurnOwners, "getWorkerTurnInference").mockReturnValue(inference);
     return await run();
   };

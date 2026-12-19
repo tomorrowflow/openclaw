@@ -1,6 +1,7 @@
-// Provides safe path helpers for plugin installation targets.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
 
 export {
   assertCanonicalPathWithinBase,
@@ -9,13 +10,53 @@ export {
   safePathSegmentHashed,
 } from "@openclaw/fs-safe/advanced";
 
-/** Returns the package basename for scoped npm names while preserving plain ids. */
+// Both target discovery and the transaction can create the staging parent.
+export function assertInstallStagingOutsideSource(sourceDir: string | undefined, parent: string) {
+  if (
+    sourceDir &&
+    isPathInside(
+      resolvePathViaExistingAncestorSync(sourceDir),
+      resolvePathViaExistingAncestorSync(parent),
+    )
+  ) {
+    throw new Error(
+      "Install source contains the staging directory. Move the source to a separate folder.",
+    );
+  }
+}
+
+export function assertInstallInputsPreserved(params: {
+  targetDir: string;
+  sourceDir?: string;
+  sourceInputPath?: string;
+}) {
+  const target = resolvePathViaExistingAncestorSync(params.targetDir);
+  for (const input of [params.sourceDir, params.sourceInputPath]) {
+    if (!input) {
+      continue;
+    }
+    // A whole-directory reinstall stages all contents first. Nested inputs would
+    // instead disappear with the backup. Protect both a link and its referent.
+    if (
+      isPathStrictlyInside(params.targetDir, input) ||
+      isPathStrictlyInside(target, resolvePathViaExistingAncestorSync(input)) ||
+      isPathStrictlyInside(
+        target,
+        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
+      )
+    ) {
+      throw new Error(
+        "Install source is inside the install directory. Move it outside before reinstalling.",
+      );
+    }
+  }
+}
+
 export function unscopedPackageName(name: string): string {
   const trimmed = name.trim();
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 
-/** Matches a requested install id against either the full package name or unscoped basename. */
 export function packageNameMatchesId(packageName: string, id: string): boolean {
   const trimmedId = id.trim();
   if (!trimmedId) {
@@ -30,10 +71,6 @@ export function packageNameMatchesId(packageName: string, id: string): boolean {
   return trimmedId === trimmedPackageName || trimmedId === unscopedPackageName(trimmedPackageName);
 }
 
-/**
- * Names every stage, rollback and backup tree the package installer creates beside
- * installed packages. A killed install can leave one behind; it is never an installed package.
- */
 export const INSTALL_TRANSACTION_DIR_PREFIX = ".openclaw-install-";
 
 export const INSTALL_BASE_CHANGED_ERROR_MESSAGE = "install base directory changed during install";

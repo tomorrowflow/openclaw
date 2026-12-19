@@ -19,7 +19,6 @@ describe("Workboard dispatch comment limits", () => {
     // The fork raised the comment cap to 8000 (#114); seed one character past it.
     const body = `  ${"x".repeat(MAX_COMMENT_BODY_CHARS + 1)}\n`;
     for (const card of [expired, scheduled, running]) {
-      // Seed legacy data through the persistence owner, below new-input validation.
       await stores.cards.register(card.id, {
         version: 1,
         card: {
