@@ -37,7 +37,7 @@ describe("node ticket start queue", () => {
       },
     });
     const gateway = createNodeGateway();
-    const dispatch = async (options: { cardId?: string; queue?: "request" | "drain" }) =>
+    const dispatch = async (options: { cardId?: string; queue?: "request" | "drain" | "probe" }) =>
       await dispatchAndStartWorkboardCards({
         store,
         subagent: { run: vi.fn() },
@@ -48,7 +48,7 @@ describe("node ticket start queue", () => {
         },
         options: { maxStarts: 1, ...options },
       });
-    const start = async (cardId: string, queue?: "request" | "drain") =>
+    const start = async (cardId: string, queue?: "request" | "drain" | "probe") =>
       await dispatch({ cardId, ...(queue ? { queue } : {}) });
     const schedule = async () => await dispatch({});
     const handoffs = createNodeTicketHandoffs({

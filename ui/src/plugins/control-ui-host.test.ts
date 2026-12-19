@@ -25,6 +25,13 @@ import { createControlUiPluginHost } from "./control-ui-host.ts";
 import { type ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
+const toasts = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock("../lib/toast.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/toast.ts")>();
+  toasts.show.mockImplementation(actual.showToast);
+  return { ...actual, showToast: toasts.show };
+});
+
 const subscribe = () => () => undefined;
 const subscriptions = Object.fromEntries(
   ["gateway", "sessions", "agents", "agentSelection", "theme"].map((name) => [name, { subscribe }]),
@@ -154,6 +161,28 @@ it("retires retained toast calls with their native view and plugin activation", 
   expect(() => notifyView(receipt)).toThrow("This plugin UI view has ended.");
   dispose();
   expect(() => notifyPlugin(receipt)).toThrow("This plugin UI activation has ended.");
+});
+
+it("offers Copy on plugin error toasts and copies the full message", async () => {
+  const { host, dispose } = createRosterHost(vi.fn());
+  onTestFinished(dispose);
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  toasts.show.mockClear();
+  const message = "Workboard dispatch failed: node factory-1 is not connected";
+  host.ui.showToast({ message: "Saved", severity: "info", placement: "action" });
+  host.ui.showToast({ message, severity: "error", placement: "action" });
+  const [info, error] = toasts.show.mock.calls.map(([options]) => options);
+  expect(info).not.toHaveProperty("onAction");
+  expect(error).toMatchObject({ message, actionLabel: "Copy" });
+  error.onAction();
+  await vi.waitFor(() =>
+    expect(toasts.show).toHaveBeenLastCalledWith({ severity: "success", message: "Copied" }),
+  );
+  expect(writeText).toHaveBeenCalledWith(message);
 });
 
 describe("native UI roster refresh", () => {

@@ -15,8 +15,9 @@ import {
   type PluginPanelToggleDetail,
 } from "../components/panel-toggle-contract.ts";
 import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
-import { i18n } from "../i18n/index.ts";
+import { i18n, t } from "../i18n/index.ts";
 import { redactToolDetail } from "../lib/browser-redact.ts";
+import { copyToClipboard } from "../lib/clipboard.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
 import {
   normalizeSessionKeyForUiComparison,
@@ -305,6 +306,17 @@ export function createControlUiPluginHost(
           severity,
           placement: placement === "background" ? "top-right" : "top-center",
           signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
+          ...(severity === "error" && {
+            actionLabel: t("common.copy"),
+            onAction: () => {
+              void copyToClipboard(message).then((copied) =>
+                showToast({
+                  severity: copied ? "success" : "error",
+                  message: t(copied ? "common.copied" : "common.copyFailed"),
+                }),
+              );
+            },
+          }),
         });
       },
       invalidate: () => runtime.invalidate(owner),
