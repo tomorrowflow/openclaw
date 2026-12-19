@@ -8,6 +8,7 @@ import { createManagedHandoffBuildConfigs } from "../scripts/lib/managed-handoff
 import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";
 import { runtimeProcessBuildEntries } from "../scripts/lib/runtime-process-build-entries.mts";
 import {
+  isExternalUpdateCompatibilityExport,
   isInlineUpdateCompatibilityExport,
   readUpdateCompatibilityInventory,
   resolveUpdateCompatibilityOrigin,
@@ -36,6 +37,8 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/install.sh!",
+  "scripts/bench-control-ui-http-auth.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
@@ -259,6 +262,7 @@ const repositoryScriptEntries = [
   "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
+  "scripts/bench-provider-body-stream.mts!",
   // Opt-in append benchmark CLI documented in its source header.
   "scripts/perf/transcript-append-normalization-measure.ts!",
   "scripts/perf/transcript-plan-stats.ts!",
@@ -433,14 +437,13 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
+  "scripts/e2e/lib/onboard/reachable-unhealthy-gateway.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
   "scripts/e2e/lib/openai-chat-tools/client.mjs!",
   "scripts/e2e/lib/openai-chat-tools/cold-recall.mjs!",
   "scripts/e2e/lib/openai-chat-tools/write-config.mjs!",
   "scripts/e2e/lib/package-git-fixture.mjs!",
   "scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs!",
-  // Manual container proof executes the registered updater through this exact entrypoint.
-  "scripts/e2e/lib/plugin-update/cohort-rollback-scenario.mjs!",
   "scripts/e2e/lib/plugin-update/registry-server.mjs!",
   "scripts/e2e/lib/plugins/npm-registry-server.mjs!",
   "scripts/e2e/lib/release-plugin-marketplace/lifecycle-assertions.mjs!",
@@ -604,6 +607,8 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/review-transition-state.mjs!",
   // worktree.sh invokes explicit, supervised checkout-file salvage by path.
   "scripts/pr-lib/review-transition-recovery.mjs!",
+  // worktree.sh owns interrupted-cleanup planning and confirmed publication.
+  "scripts/pr-lib/worktree-recovery.mjs!",
   "scripts/pr-lib/process-group-runner.mjs!",
   "scripts/pr-lib/dependency-hold-release.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.
@@ -768,6 +773,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
 }
 
 function compileShellConsumers(source: string, filePath: string): string {
+  if (path.resolve(filePath) === path.resolve("scripts/install.sh")) {
+    const helper = source.match(
+      /^[ \t]*local owner source_root="\$checkout" entry="(src\/update\/[\w-]+\.ts)"$/mu,
+    )?.[1];
+    const name = source.match(
+      /^[ \t]*const \{ ([\w$]+) \} = await import\("\.\/" \+ helper\);$/mu,
+    )?.[1];
+    return helper && name ? `import { ${name} } from ${JSON.stringify(`../${helper}`)};` : "";
+  }
   if (path.resolve(filePath) === path.resolve("scripts/lib/docker-e2e-container.sh")) {
     const helper = source.match(
       /local helper_source="\$DOCKER_E2E_CONTAINER_LIB_DIR\/([^"\r\n]+\.mjs)"/u,
@@ -916,6 +930,8 @@ const rootEntries = [
   "src/mcp/openclaw-tools-serve.ts!",
   // Spawned by ACPX and QA Lab from a generated plugin-tool MCP command line.
   "src/mcp/plugin-tools-serve.ts!",
+  // Spawned by ACP agents without HTTP MCP to reach their turn's loopback server.
+  "src/mcp/loopback-stdio-bridge.ts!",
   // Dedicated tsdown entry exercised against built plugin singletons.
   "src/plugins/build-smoke-entry.ts!",
   // Required metadata readers load this tsdown entry by computed source/dist path.
@@ -925,6 +941,7 @@ const rootEntries = [
   "src/config/doc-baseline.ts!",
   "src/plugins/runtime-sidecar-paths-baseline.ts!",
   // The runtime-script asset generator bundles these sources into checked-in production modules.
+  "src/agents/sandbox-relay-admission.ts!",
   "src/gateway/mcp-app-standalone-host.ts!",
   "src/gateway/worker-environments/repository-node-requirement.ts!",
   "src/shared/keyboard-shortcuts.ts!",
@@ -1134,10 +1151,22 @@ function compileUpdateCompatibilityConsumers(rootDir: string): string[] {
     if (isInlineUpdateCompatibilityExport(origin)) {
       continue;
     }
-    const sourceFile = path.join(rootDir, origin.module);
-    if (graph.names(sourceFile).includes(origin.symbol)) {
+    if (isExternalUpdateCompatibilityExport(origin)) {
       imports.push(
-        `import { ${origin.symbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(`./${origin.module}`)};`,
+        `import { ${origin.symbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(origin.module)};`,
+      );
+      continue;
+    }
+    const sourceFile = path.join(rootDir, origin.module);
+    // The bundle renames the local wrapper to distinguish it from the imported fs-safe function.
+    const sourceSymbol =
+      origin.module === "src/infra/boundary-path.ts" &&
+      origin.symbol === "resolvePathViaExistingAncestorSync$1"
+        ? "resolvePathViaExistingAncestorSync"
+        : origin.symbol;
+    if (graph.names(sourceFile).includes(sourceSymbol)) {
+      imports.push(
+        `import { ${sourceSymbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(`./${origin.module}`)};`,
       );
       continue;
     }
@@ -1314,8 +1343,6 @@ const config = {
     "src/gateway/worker-environments/worker-exec-approval.ts": ["exports"],
     // The full-tree companion config makes tests entrypoints; these contracts
     // are intentionally test-only in the production graph.
-    "src/gateway/session-projection-work.ts": ["exports"],
-    "src/gateway/session-row-transcript-backfill.ts": ["exports"],
     // Native-command tests exercise requester authorization and cancellation at this runtime gate.
     "src/auto-reply/reply/request-native-subagent.ts": ["exports"],
     // Scheduled-command tests exercise registry replacement and persisted-job validation at the owner.
@@ -1725,6 +1752,7 @@ const config = {
         "skills/knowledge-source-ingest/scripts/discrawl-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/gmail-read.mjs!",
+        "skills/knowledge-source-ingest/scripts/notion-read-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/slack-read-normalize.mjs!",
         "skills/knowledge-source-ingest/scripts/source-manifest.mjs!",
         // skill-packaging.test.ts runs this skill-reference generator with --check.
@@ -1802,6 +1830,10 @@ const config = {
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qianfan`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
+      "src/performance-cli.mts!",
+      "src/performance-source-cli.mts!",
+      "src/performance-observer.mjs!",
+      "src/performance-profiler.mjs!",
       // The private QA Gateway package profile builds this entry by path.
       "gateway-entry.ts!",
       // Core loads the CLI facade by basename; QA Lab also owns a nested Vite app.

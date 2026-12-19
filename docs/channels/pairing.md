@@ -31,8 +31,8 @@ only those senders, and pairing-store approvals do not widen `open` access.
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
-- **Expire after 1 hour**. The bot only sends the pairing message when a new request is created (roughly once per hour per sender).
-- Pending DM pairing requests are capped at **3 per channel account**; additional requests are ignored until one expires or is approved.
+- **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
+- Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, the standard pairing reply asks new senders to try again later, without a code. OpenClaw logs a warning with the `queue-full` reason. Requests can resume after one expires, is approved, or is dismissed.
 
 ### Approve from the Control UI
 
@@ -80,7 +80,9 @@ CLI approval grants DM access only, matching the Control UI default. Add
 commands and exec approval prompts, using an entry such as
 `telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
 that the sender is not a command owner. After an owner exists, pairing approvals
-never replace or add owners, even with `--owner`.
+never replace or add owners, even with `--owner`. In that case, `--owner`
+prints the exact configuration command for the operator to run if they want
+to add the approved sender as an owner.
 
 Manually allowlisted senders are not automatically command owners. If an
 authorized sender has no owner access, owner-only commands reply with the exact
@@ -113,7 +115,7 @@ WhatsApp's login QR links a WhatsApp account to OpenClaw. DM access requests
 approve people who message that account. These are separate flows.
 </Note>
 
-Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `synology-chat`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
+Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
 
 Installed external plugins can also support DM pairing if they implement
 OpenClaw's pairing API. Check the plugin's documentation for version-specific

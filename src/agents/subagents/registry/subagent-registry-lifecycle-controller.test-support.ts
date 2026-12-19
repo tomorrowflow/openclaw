@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { ensureSessionEntrySync } from "../../../config/sessions/session-accessor.js";
 import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
@@ -82,7 +83,6 @@ export function expectUndefinedFields<T>(record: T | undefined, keys: readonly (
   }
 }
 
-/** Release a blocked operation and join its work even when an assertion fails. */
 export function createSubagentTestGate() {
   const entered = createDeferredCore();
   const released = createDeferredCore();
@@ -138,8 +138,6 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
       context.admission.assertCurrent();
       options?.assertCurrent?.();
       return operation({
-        // Controller policy cases persist payloads for later selected reads.
-        // Native FIFO/CAS/event authority belongs to the registered worker suites.
         execute: vi
           .fn()
           .mockImplementation(
@@ -189,7 +187,6 @@ function installPolicyWorkerStub(fallbackOwner?: FixtureOwner) {
   });
 }
 
-/** A single-owner policy harness may run callbacks through fake timers without caller ALS. */
 export function installLifecycleWorkerAckFixture(runs: Map<string, SubagentRunRecord>): void {
   installPolicyWorkerStub({ runs });
 }
@@ -358,4 +355,18 @@ export function createLifecycleControllerFixture(
   );
   onTestFinished(() => controller.clearRuntimeState());
   return controller;
+}
+
+export function createCompletionCaptureGate() {
+  const captured = createDeferredCore<string>();
+  const started = createDeferredCore();
+  const captureSubagentCompletionReply = vi.fn(() => {
+    started.resolve();
+    return captured.promise;
+  });
+  const waitForCapture = async (work: Promise<void>) => {
+    await awaitGateBeforeSettlement(started.promise, work, "Completion capture did not start");
+    expect(captureSubagentCompletionReply).toHaveBeenCalledOnce();
+  };
+  return { captured, captureSubagentCompletionReply, waitForCapture };
 }

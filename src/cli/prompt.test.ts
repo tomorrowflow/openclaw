@@ -1,4 +1,3 @@
-// Prompt tests cover CLI prompt input handling and cancellation behavior.
 import readline from "node:readline/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isYes, setVerbose, setYes } from "../globals.js";
@@ -68,6 +67,12 @@ describe("promptYesNo", () => {
     readlineState.question.mockResolvedValueOnce("y");
     const resultYes = await promptYesNo("Continue?", false);
     expect(resultYes).toBe(true);
+  });
+
+  it("passes the caller's abort signal to readline", async () => {
+    const signal = new AbortController().signal;
+    await promptYesNo("Continue?", true, signal);
+    expect(readlineState.question).toHaveBeenCalledWith("Continue? [Y/n] ", { signal });
   });
 
   it("rejects when input closes before an answer is received", async () => {

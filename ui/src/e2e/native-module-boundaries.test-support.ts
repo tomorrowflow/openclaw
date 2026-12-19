@@ -63,7 +63,6 @@ export function defineNativeModuleBoundaryTests(
 
       held.release();
       await expect.poll(() => element.evaluate((node) => node.matches(":defined"))).toBe(true);
-      // Registered-drawer focus and Escape are owned by native-nav-sidebar-toggle.e2e.test.ts.
       expect(errors).toEqual([]);
     });
 
@@ -94,7 +93,6 @@ export function defineNativeModuleBoundaryTests(
           const parent = element.parentNode!;
           const next = element.nextSibling;
           element.remove();
-          // Cross the bridge's move-preserving turn before reconnecting.
           await Promise.resolve();
           parent.insertBefore(element, next);
         });
@@ -107,8 +105,6 @@ export function defineNativeModuleBoundaryTests(
           page.evaluate(() => {
             window.dispatchEvent(new CustomEvent("openclaw:native-toggle-sidebar"));
           });
-        // Use native events in both directions so outside pointer dismissal
-        // cannot hide a stale Inbox intent or introduce a hover tooltip.
         await toggleNativeSidebar();
         await expect.poll(() => page.locator(".sidebar-shell").isVisible()).toBe(false);
         await toggleNativeSidebar();
@@ -118,7 +114,6 @@ export function defineNativeModuleBoundaryTests(
         }
       }
       held.release();
-      // Keep the import native: Vitest rewrites imports inside serialized callbacks.
       await page.evaluate(`import(${JSON.stringify(moduleUrl)}).then(() => undefined)`);
       await attention!.evaluate(
         (element) => (element as HTMLElement & { updateComplete: Promise<boolean> }).updateComplete,
@@ -148,7 +143,6 @@ export function defineNativeModuleBoundaryTests(
       await page.clock.install();
       await collapse.hover();
       await held.request;
-      // Release the cold renderer inside the rich tooltip's pointer-leave grace period.
       await pauseVirtualClock(page);
       await inbox.click();
       await expect
@@ -172,7 +166,6 @@ export function defineNativeModuleBoundaryTests(
       );
 
       await page.keyboard.press("ControlOrMeta+K");
-      // The loading dialog is replaced during handoff; measure the full palette.
       const palette = page.locator("openclaw-command-palette .cmd-palette");
       const paletteDialog = page.locator("openclaw-command-palette openclaw-modal-dialog.palette");
       await palette.locator(".cmd-palette__input:not([disabled])").waitFor({ state: "visible" });
@@ -193,7 +186,6 @@ export function defineNativeModuleBoundaryTests(
       const hoverCard = sidebar.locator("openclaw-sidebar-build-chip openclaw-tooltip");
       const surface = hoverCard.locator(".tooltip-surface[popover]");
       await surface.waitFor({ state: "attached" });
-      // Pause native motion before releasing the first-use renderer.
       await surface.evaluate((element) => {
         (element as HTMLElement).style.animationPlayState = "paused";
       });

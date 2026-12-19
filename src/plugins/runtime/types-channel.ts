@@ -1,10 +1,3 @@
-/**
- * Runtime helpers for native channel plugins.
- *
- * This surface exposes generic core helpers only. Plugin-owned behavior stays
- * inside the owning plugin package instead of hanging off core runtime slots
- * keyed by plugin id.
- */
 import type { DispatchReplyFromConfig as CoreDispatchReplyFromConfig } from "../../auto-reply/reply/dispatch-from-config.types.js";
 import type {
   BuildMentionRegexes,
@@ -178,7 +171,6 @@ export type PluginRuntimeChannel = {
     }) => Promise<{ archived: boolean }>;
   };
   inbound: {
-    /** Ingress policy and identity handoff bound to this channel's host instance. */
     ingress: {
       createResolver: typeof import("../../channels/message-access/runtime.js").createChannelIngressPolicyResolver;
       resolve: typeof import("../../channels/message-access/runtime.js").resolveChannelIngressPolicy;
@@ -189,7 +181,6 @@ export type PluginRuntimeChannel = {
     /** @deprecated Prefer `run` for raw inbound events or `dispatchReply` for assembled contexts. */
     runPreparedReply: typeof import("../../channels/turn/execution.js").runPreparedChannelTurn;
     dispatch: typeof import("../../plugin-sdk/channel-inbound.js").dispatchChannelInboundTurn;
-    /** Compatibility escape hatch; prefer `dispatch`, which keeps session wiring in core. */
     dispatchReply: typeof import("../../plugin-sdk/channel-inbound.js").dispatchChannelInboundReply;
   };
   /** @deprecated Compatibility for shipped plugins; use `channel.inbound`. */

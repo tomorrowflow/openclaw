@@ -21,7 +21,6 @@ import { loadNewSessionPreference, replaceBrowserPreference } from "./preference
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
 
-// The trigger shows the OpenAI mark, so its visible name drops "GPT"; its accessible name stays full.
 function expectCompactTrigger(trigger: Element | null | undefined, full: string, visible: string) {
   expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
   expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
@@ -50,7 +49,6 @@ function setup(
   const find = (attribute: string, value?: string) => controlElement(draw(), attribute, value);
   return { ...state, control, changed, targetSelected, draw, find };
 }
-// Keep cold picker compilation outside the interaction readiness checks.
 beforeAll(() =>
   Promise.all([
     import("../chat/components/chat-model-picker-panel.tsx"),
@@ -133,6 +131,24 @@ it.each([
   },
 );
 
+it("keeps last-used thinking when only another provider lists the default model ID", async () => {
+  const { context, control, changed } = setup([
+    testModel("two", "fast-model", { reasoning: false }),
+  ]);
+  context.config.current.newSessionModelDefaults = "last-used";
+  const defaults = context.sessions.state.result!.defaults!;
+  defaults.modelProvider = "one";
+  defaults.model = "fast-model";
+
+  control.load(context, "main", true, {
+    agent: { id: "main" },
+    preference: { thinkingLevel: "high" },
+  });
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.thinkingLevel).toBe("high");
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it("reuses runtime resolution until model inputs change, including mutable defaults", async () => {
   const local = { id: "local", source: "model" as const };
   const hosted = { id: "hosted", source: "model" as const };
@@ -173,7 +189,6 @@ it("reuses runtime resolution until model inputs change, including mutable defau
 });
 
 it("does not borrow a provider for an ambiguous draft target", async () => {
-  // The model view test covers the first open of the lazy panel.
   await import("../chat/components/chat-model-picker-panel.tsx");
   const { control, context, changed } = setup([
     testModel("openai", "model", {
@@ -211,7 +226,6 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
   expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
-  // The effort panel is lazy; its first chunk load can land after the synchronous draw.
   await vi.waitFor(() =>
     expect(
       controlElement(draw(effortAgent), "thinking-slider")?.dataset.chatThinkingValues,
@@ -358,6 +372,11 @@ it("retries failed discovery from the error action without refreshing models", a
   find("model-provider-toggle", "target:cliAgents")!.click();
   flush();
   await vi.waitFor(() => expect(find("model-target-retry", "cliAgents")).not.toBeNull());
+  expect(
+    draw().querySelector(
+      '[data-chat-model-target-group="cliAgents"] [data-chat-model-catalog-state="error"] .chat-controls__model-catalog-state-label',
+    )?.textContent,
+  ).toBe("Couldn’t load CLI agents.");
   control.loadCatalogTargets(context, "main", true);
   expect(catalogs).toHaveBeenCalledOnce();
   find("model-target-retry", "cliAgents")!.click();
@@ -438,7 +457,7 @@ it.each([true, false])("checks cloud execution support: %s", (supported) => {
   });
   expect(
     control.cloudRuntimeUnsupportedReason({ id: "aws", providerId: "crabbox", executionModes }),
-  ).toBe(supported ? undefined : "The codex runtime doesn’t support cloud devices.");
+  ).toBe(supported ? undefined : "The codex harness doesn’t support cloud devices.");
 });
 it.each([true, false])(
   "requires device-placement metadata despite a support flag: %s",
@@ -453,7 +472,7 @@ it.each([true, false])(
         : undefined,
     });
     expect(control.devicePlacementUnsupportedReason()).toBe(
-      supported ? undefined : "This runtime doesn’t support paired devices",
+      supported ? undefined : "This harness doesn’t support paired devices.",
     );
   },
 );
@@ -646,6 +665,132 @@ it("keeps a saved Fast preference without offering it on a route that excludes p
   expect(find("speed-option", "ultrafast")?.getAttribute("aria-checked")).toBe("true");
   find("speed-option", "off")!.click();
   expect(control.fastMode).toBe(false);
+});
+
+it.each(["model", "runtime"] as const)(
+  "clears an Ultrafast draft only on an explicit unsupported %s switch",
+  async (switchKind) => {
+    const agent = { id: "main", model: { primary: "openai/gpt-5.6-luna" } };
+    const { context, control, find } = setup([
+      {
+        ...luna,
+        reasoning: true,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority"],
+      },
+      {
+        ...sol,
+        available: true,
+        supportsFastMode: true,
+        serviceTiers: ["default", "priority", "ultrafast"],
+        agentRuntime: { id: "openclaw", source: "model" },
+        runtimeChoices: [
+          {
+            agentRuntime: { id: "codex", source: "model" },
+            available: true,
+            supportsFastMode: true,
+            serviceTiers: ["default", "priority"],
+          },
+        ],
+      },
+    ]);
+    control.load(context, "main", true, { agent, preference: { fastMode: "ultrafast" } });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    expect(control.fastMode).toBe("ultrafast");
+    control.selectModel("");
+    expect(control.fastMode).toBe("ultrafast");
+
+    control.selectModel("openai/gpt-5.6-sol");
+    expect(control.fastMode).toBe("ultrafast");
+    if (switchKind === "model") {
+      find("model-option", "openai/gpt-5.6-luna")!.click();
+    } else {
+      find("model-runtime", "codex")!.click();
+    }
+    expect(control.modelForSubmission()).toBe(switchKind === "model" ? "" : "openai/gpt-5.6-sol");
+    expect(control.agentRuntime).toBe(switchKind === "model" ? undefined : "codex");
+    expect(control.fastMode).toBeUndefined();
+    expect(find("speed-option", "off")?.getAttribute("aria-checked")).toBe("true");
+  },
+);
+
+it.each(["unsupported", "supported", "unknown", "runtime", "proxy", "default"] as const)(
+  "submits a restored Ultrafast preference without rewriting it (%s)",
+  async (route) => {
+    const model = "openai/speed-fixture";
+    const { context } = contextWith([
+      testModel("openai", "speed-fixture", {
+        supportsFastMode: true,
+        supportsServiceTierRecovery: route !== "proxy",
+        ...(route === "unknown"
+          ? {}
+          : { serviceTiers: route === "supported" ? ["ultrafast"] : ["default", "priority"] }),
+        ...(route === "runtime"
+          ? {
+              serviceTiers: ["ultrafast"],
+              runtimeChoices: [
+                {
+                  agentRuntime: { id: "codex", source: "model" },
+                  supportsFastMode: true,
+                  serviceTiers: ["default", "priority"],
+                },
+              ],
+            }
+          : {}),
+      }),
+    ]);
+    context.config.current.newSessionModelDefaults = "last-used";
+    if (route === "default") {
+      Object.assign(context.sessions.state.result!.defaults!, {
+        model: "speed-fixture",
+        modelProvider: "openai",
+      });
+    }
+    const { state, persistModelPreference } = createRepositoryFixture();
+    const control = managed.track(state.modelControl);
+    const preference = {
+      model: route === "default" ? "" : model,
+      fastMode: "ultrafast" as const,
+      ...(route === "runtime" ? { agentRuntime: "codex" } : {}),
+    };
+    control.load(context, "main", true, { preference });
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    const params = buildSelectedSessionCreateParams(state, {
+      message: "Restored speed proof",
+      visibility: "normal",
+    });
+    expect(params.model).toBe(route === "default" ? undefined : model);
+    expect(params.fastMode).toBe("ultrafast");
+    expect(control.fastMode).toBe("ultrafast");
+    expect(preference.fastMode).toBe("ultrafast");
+    expect(persistModelPreference).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a fresh explicit speed choice in the create request after catalog refresh", async () => {
+  const model = testModel("openai", "speed-fixture", {
+    available: true,
+    supportsFastMode: true,
+    serviceTiers: ["default", "ultrafast"],
+  });
+  const { context, request } = contextWith([model]);
+  const { state } = createRepositoryFixture();
+  const control = managed.track(state.modelControl);
+  control.load(context, "main", true);
+  await control.metadataRead;
+  control.selectModel("openai/speed-fixture");
+  controlElement(renderControl(control, context, "main"), "speed-option", "ultrafast")!.click();
+  request.mockResolvedValue({ models: [{ ...model, serviceTiers: ["default", "priority"] }] });
+  control.invalidate();
+  control.load(context, "main", true);
+  await control.metadataRead;
+  expect(
+    buildSelectedSessionCreateParams(state, {
+      message: "Explicit speed proof",
+      visibility: "normal",
+    }),
+  ).toMatchObject({ model: "openai/speed-fixture", fastMode: "ultrafast" });
 });
 
 it("clears speed when switching to a provider without a wire mapping", async () => {
@@ -918,16 +1063,16 @@ const daybreakCyber: ModelCatalogEntry = {
 
 it.each([
   { programs: { cyber: ["standard"] }, expected: "standard" },
-  { programs: { cyber: ["daybreak_red"] }, expected: "daybreak_blue" },
+  { programs: { cyber: [] }, expected: "standard" },
   { programs: undefined, expected: "daybreak_blue" },
 ] satisfies {
   programs: ModelCatalogEntry["availableAccessPrograms"];
   expected: CyberAccessProgram | undefined;
-}[])("submits a saved draft choice with advertised programs $programs", async (scenario) => {
+}[])("submits a compatible draft choice with advertised programs $programs", async (scenario) => {
   const model: ModelCatalogEntry = {
     ...sol,
     availableAccessPrograms: scenario.programs,
-    cyberAccessProgramDefault: "standard",
+    cyberAccessProgramDefault: "daybreak_blue",
   };
   const { context, control } = setup([daybreakMainline, model]);
   const agent = { id: "main", model: { primary: `openai/${model.id}` } };
@@ -941,7 +1086,7 @@ it.each([
   expect(control.draftSelection("main")?.cyberAccessProgram).toBe(scenario.expected);
 });
 
-it("does not select Red on model switch, then downgrades explicitly selected Red to Blue", async () => {
+it("never escalates to Daybreak Red on model switch, and downgrades explicit Red back to Blue", async () => {
   const { context, control, changed } = setup([daybreakMainline, daybreakCyber]);
   const agent = { id: "main", model: { primary: "openai/" + daybreakMainline.id } };
   control.load(context, "main", true, { agent });
@@ -976,7 +1121,7 @@ it("keeps a configured Daybreak default on when switching to a Standard-default 
   expect(control.accessProgramForSubmission()).toBe("daybreak_blue");
 });
 
-it("downgrades an explicitly selected Red draft to Blue", async () => {
+it("downgrades an explicit Red draft to Blue when switching to a Blue model", async () => {
   const { context, control } = setup([daybreakMainline, daybreakCyber]);
   const agent = { id: "main", model: { primary: "openai/" + daybreakCyber.id } };
   control.load(context, "main", true, {

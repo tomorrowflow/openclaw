@@ -50,7 +50,6 @@ export type RuntimeConfig = {
 };
 export const HOSTED_ORIGIN = "https://api.typesafe.ai";
 
-/** Model providers configure the API root; origin-only System One URLs imply /v1. */
 export function providerBaseUrl(value: string | undefined): string {
   const parsed = value ? URL.parse(value) : null;
   if (
@@ -77,7 +76,6 @@ export function hasCredentials(config: RuntimeConfig): boolean {
   return !config.credentialsUnavailable && Boolean(config.baseUrl || config.apiKey);
 }
 
-/** A configured endpoint grants access to one loopback or private-IP origin, never a hostname. */
 function localBaseUrl(value: unknown): string | undefined {
   if (value === undefined) {
     return undefined;
@@ -94,7 +92,6 @@ function localBaseUrl(value: unknown): string | undefined {
   return parsed.origin;
 }
 
-/** Validate runtime settings and recognize materialized credentials without resolving inputs. */
 export function runtimeConfig(config: Record<string, unknown> | undefined): RuntimeConfig {
   const baseUrl = localBaseUrl(config?.baseUrl);
   const timeoutMs = config?.timeoutMs ?? 30000;

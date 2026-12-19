@@ -1,4 +1,3 @@
-// Exercises CLI preparation, auth, prompt hooks, MCP setup, and session reuse.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -19,6 +18,8 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
+import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -48,6 +49,8 @@ import type {
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { createHookRunner } from "../../plugins/hooks.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
+import * as hostHookState from "../../plugins/host-hook-state.js";
 import {
   clearMemoryPluginState,
   registerTestMemoryPromptBuilder,
@@ -114,8 +117,10 @@ import {
   getCliSessionBinding,
   hashCliSessionText,
 } from "../cli-session.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -131,6 +136,7 @@ import {
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
+import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
@@ -225,9 +231,6 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   return {};
 }
 
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
 function createLoopbackRuntime() {
   return {
     port: 31783,
@@ -263,8 +266,6 @@ function setCliBackendForPrepareTest(
   } = {},
 ) {
   const id = params.id ?? "claude-cli";
-  // Keep preparation behind the same runtime resolver seam that production
-  // uses; direct backend constants would bypass provider ownership.
   cliBackendsTesting.setDepsForTest({
     resolvePluginSetupCliBackend: () => undefined,
     resolveRuntimeCliBackends: () => [
@@ -485,7 +486,7 @@ describe("prepareCliRunContext", () => {
       model: "claude-opus-4-7",
       modelAliases: { "claude-opus-4-7": "deployment-large" },
     },
-  ])("resolves canonical model budgets for $name", async (testCase) => {
+  ])("resolves canonical model budgets and report identity for $name", async (testCase) => {
     const prepareExecution = vi.fn(async () => undefined);
     const baseConfig = createCliBackendConfig();
     setCliBackendForPrepareTest({
@@ -498,10 +499,10 @@ describe("prepareCliRunContext", () => {
     });
     const context = await fixture.prepare({
       provider: testCase.provider,
+      modelProvider: "fixture-anthropic",
       model: testCase.model,
       config: {
         ...baseConfig,
-        agents: baseConfig.agents,
         models: {
           providers: {
             "fixture-anthropic": {
@@ -553,8 +554,8 @@ describe("prepareCliRunContext", () => {
         },
       } satisfies OpenClawConfig,
     });
-
     expect(context.backendResolved.modelProvider).toBe("fixture-anthropic");
+    expect(context.systemPromptReport.provider).toBe("fixture-anthropic");
     expect(context.contextWindowInfo?.tokens).toBe(testCase.expectedContextTokens);
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ contextTokenBudget: testCase.expectedContextTokens }),
@@ -591,9 +592,6 @@ describe("prepareCliRunContext", () => {
       provider: "claude-cli",
       model: "claude-fable-5",
       config: {},
-      // The run owner carries the selection as a prepared fact; a session entry
-      // alone must not drive it (reply-path regression: selection dropped when
-      // prepare read sessionEntry directly).
       ...(testCase.selection ? { contextWindow: testCase.selection } : {}),
       sessionEntry: {
         sessionId: "cli-session",
@@ -609,8 +607,6 @@ describe("prepareCliRunContext", () => {
   });
 
   beforeEach(() => {
-    // Install narrow test doubles for external runtime seams so preparation
-    // remains about data flow, not bundled plugin or loopback startup cost.
     defaultTestCliBackend = buildDefaultTestCliBackend();
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
@@ -639,8 +635,6 @@ describe("prepareCliRunContext", () => {
       })),
       getCliLiveSessionGeneration: vi.fn(() => undefined),
       resolveApiKeyForProfile: resolveApiKeyForProfileImpl,
-      // Keep preparation off the real plugin-metadata snapshot; catalog-driven
-      // cases inject their own rows.
       loadManifestModelCatalog: vi.fn(() => []),
     });
     mockGetGlobalHookRunner.mockReturnValue(null);
@@ -650,7 +644,6 @@ describe("prepareCliRunContext", () => {
     mockBuildMediaTaskRuntimeContext.mockResolvedValue(undefined);
     ensureSandboxWorkspaceForSessionMock.mockReset();
     ensureSandboxWorkspaceForSessionMock.mockResolvedValue(null);
-    // Discovery cases explicitly opt out of the prepared empty catalog.
     fixture = createCliRunnerPrepareFixture(
       (params) => {
         setRuntimeConfigSnapshot(params.config ?? {});
@@ -681,7 +674,6 @@ describe("prepareCliRunContext", () => {
     setActiveDegradedSecretOwners([]);
     vi.unstubAllEnvs();
     await fixture.cleanup();
-    // A few retained cases keep both broker workers warm below their store capacity.
     for (const dir of retainedStateDirs.splice(0, retainedStateDirs.length - 4)) {
       await closeOpenClawStateDatabaseByPathAsync(
         resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: dir }),
@@ -1263,7 +1255,10 @@ describe("prepareCliRunContext", () => {
 
     const context = await fixture.prepare({
       sessionKey: "agent:main:main",
-      config: createCliBackendConfig({ bundleMcp: true }),
+      config: {
+        ...createCliBackendConfig({ bundleMcp: true }),
+        tools: { fs: { workspaceOnly: true } },
+      },
       prompt: "side question prompt",
       executionMode: "side-question",
       timeoutMs: 120_000,
@@ -1427,7 +1422,6 @@ describe("prepareCliRunContext", () => {
       cwdHash: hashCliSessionText(dir),
     };
 
-    // AGENTS.md grows past the bootstrap cap between turns of the same session.
     setCliRunnerPrepareTestDeps({
       resolveBootstrapContextForRun: vi.fn(async () => bootstrapContextFor("policy ".repeat(10))),
     });
@@ -1457,8 +1451,6 @@ describe("prepareCliRunContext", () => {
         timestamp: new Date(1).toISOString(),
         message: makeUserMessage("prior room event", 1),
       });
-      // Room resumes carry compact event text into the CLI prompt but keep the
-      // richer room context in OpenClaw history for reseed and audits.
       const context = await prepare({
         sessionKey: "agent:main:test",
         agentId: "main",
@@ -1488,6 +1480,20 @@ describe("prepareCliRunContext", () => {
       expect(context.openClawHistoryPrompt).toContain("Room context:\nAlice: lunch?");
       expect(context.openClawHistoryPrompt).toContain("Current event:\nBob: yes");
     });
+  });
+
+  it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
+    const beforePrompt = vi.fn(async () => {});
+    const handler = vi.fn();
+    const { runner } = createHookRunnerWithRegistry([{ hookName: "before_prompt_build", handler }]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    using drain = vi
+      .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
+      .mockRejectedValueOnce(new Error("session unavailable"));
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    expect(drain).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+    expect(beforePrompt).not.toHaveBeenCalled();
   });
 
   it("marks inter-session prompts after CLI prompt-build hook context is applied", async () => {
@@ -1529,6 +1535,7 @@ describe("prepareCliRunContext", () => {
           sourceTool: "sessions_send",
         },
       }),
+      expect.any(Object),
     );
   });
 
@@ -2027,7 +2034,6 @@ describe("prepareCliRunContext", () => {
     expect(second.params.prompt).toContain("session=agent:main:main:active-memory:recall-b");
     expect(second.params.prompt).toContain("channel=webchat");
 
-    // Resumable turns keep Runtime facts in the prompt they share across turns.
     const resumable = await prepareRun("turn-c");
     expect(resumable.systemPrompt).toContain("session=agent:main:main:active-memory:turn-c");
     expect(resumable.params.prompt).not.toContain("Runtime: ");
@@ -2059,7 +2065,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2085,7 +2090,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2548,6 +2553,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2755,7 +2761,6 @@ describe("prepareCliRunContext", () => {
         throw new Error("Expected the prepared native plugin execution target");
       }
       await withQuestionGateway(async (gateway) => {
-        // This suite normally stubs runtime config; the shared peer owns the exact test port.
         getRuntimeConfigMock.mockImplementation(() =>
           expectDefined(getRuntimeConfigSnapshot(), "isolated question Gateway config"),
         );
@@ -2787,7 +2792,6 @@ describe("prepareCliRunContext", () => {
             }),
           ]);
           if (mode === "direct-with-placeholder") {
-            // A later answer can own a different next-turn model; it is not this question's creator.
             answeringPlaceholder = createReplyOperation({
               sessionId: original.sessionId,
               sessionKey: original.sessionKey,
@@ -2815,7 +2819,6 @@ describe("prepareCliRunContext", () => {
             expect(
               gateway.requests.filter((frame) => frame.method === "question.resolve"),
             ).toHaveLength(0);
-            // A late Gateway answer cannot revive the retired native caller.
             gateway.manager.resolve(questionId, { answers: { choice: ["Continue"] } });
             await processRun;
             expect(nativeAnswer).toMatchObject({ status: "cancelled" });
@@ -2883,15 +2886,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -3007,7 +3010,11 @@ describe("prepareCliRunContext", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it("projects only the personal skill library for node-placed Claude", async () => {
+  it.each([false, true])("limits node Claude to skill_library (%s)", async (intersected) => {
+    using prepareSandbox = vi
+      .spyOn(workspaceSandbox, "preparePluginHarnessWorkspace")
+      .mockRejectedValue(new Error("host sandbox requested"));
+    const native = intersected ? [] : ["Read"];
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {
       target: "personal",
       defaultTarget: "workspace",
@@ -3017,9 +3024,15 @@ describe("prepareCliRunContext", () => {
     };
     const resolveMcpLoopbackScopedTools = vi.fn(() => ({
       agentId: "main",
-      tools: [createCliMcpTool("skill_library", "Skill Library", "Manage personal skills")],
+      tools: [
+        createCliMcpTool("skill_library", "Skill Library", "Manage personal skills"),
+        createCliMcpTool("read", "Read", "Read a host file"),
+      ],
     }));
-    setCliRunnerPrepareTestDeps({ resolveMcpLoopbackScopedTools });
+    setCliRunnerPrepareTestDeps({
+      resolveMcpLoopbackScopedTools,
+      resolveMcpLoopbackPolicyTools: resolveMcpLoopbackScopedTools,
+    });
     const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
     setRawCliBackendForPrepareTest({
       id: "claude-cli",
@@ -3034,17 +3047,23 @@ describe("prepareCliRunContext", () => {
     const context = await fixture.prepare({
       provider: "claude-cli",
       sessionEntry: { execHost: "node", execNode: "node-a" } as never,
-      cliToolAvailability: { native: ["Read"], openClaw: ["skill_workshop", "skill_library"] },
+      ...(intersected
+        ? {
+            sessionKey: fixture.session.sessionTarget.sessionKey,
+            config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+            toolsAllow: intersectSessionEventToolsAllow(["skill_*", "read"], ["*_library", "read"]),
+          }
+        : { cliToolAvailability: { native, openClaw: ["skill_workshop", "skill_library"] } }),
       skillLibraryAuthoring,
     });
 
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolAvailability: { native: ["Read"], openClaw: ["skill_library"] },
+        toolAvailability: { native, openClaw: ["skill_library"] },
       }),
     );
     expect(context.params.cliToolAvailability).toEqual({
-      native: ["Read"],
+      native,
       openClaw: ["skill_library"],
     });
 
@@ -3053,6 +3072,7 @@ describe("prepareCliRunContext", () => {
         skillLibraryAuthoring: { ...skillLibraryAuthoring, defaultTarget: "personal" },
       }),
     );
+    expect(prepareSandbox).not.toHaveBeenCalled();
     expect(context.nodeSkillWorkshop?.name).toBe("skill_library");
     expect(context.systemPromptReport.tools.entries.map((tool) => tool.name)).toContain(
       "skill_library",
@@ -3323,7 +3343,6 @@ describe("prepareCliRunContext", () => {
     try {
       const context = await prepareCliRunContext(params);
       try {
-        // Ring-zero runs never touch the loopback surface (no message tools).
         expect(getActiveMcpLoopbackRuntime).not.toHaveBeenCalled();
         expect(context.mcpDeliveryCapture).toBeUndefined();
         const args = context.preparedBackend.backend.args ?? [];
@@ -3438,7 +3457,10 @@ describe("prepareCliRunContext", () => {
       expect(transcriptCheck).not.toHaveBeenCalled();
     }
     if (testCase.checksOrphan) {
-      expect(orphanCheck).toHaveBeenCalledWith(transcriptArgs);
+      expect(orphanCheck).toHaveBeenCalledWith({
+        ...transcriptArgs,
+        throughCheckpointId: undefined,
+      });
     } else {
       expect(orphanCheck).not.toHaveBeenCalled();
     }
@@ -3446,6 +3468,84 @@ describe("prepareCliRunContext", () => {
     if (testCase.controlOperation) {
       expect(context.params.prompt).toBe("/compact");
     }
+  });
+
+  it.each([
+    {
+      name: "reuses a completed Claude checkpoint despite a later pending parent tool",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "invalidates an unfinished Claude checkpoint despite a later parent tool result",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: true,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+    {
+      name: "leaves missing Claude checkpoints to native resume instead of inspecting the parent tail",
+      fork: true,
+      checkpoint: "missing",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "keeps ordinary Claude resumes tied to the unfinished transcript tail",
+      fork: false,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+  ])("$name", async ({ checkpoint, pendingAtCheckpoint, fork, expected }) => {
+    const { dir } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest();
+    const projectDir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(projectDir, { recursive: true });
+    const toolUse = { type: "tool_use", id: "parent-tool", name: "Bash", input: {} };
+    const rows = [
+      {
+        type: "assistant",
+        uuid: "selected",
+        message: {
+          role: "assistant",
+          content: pendingAtCheckpoint ? [toolUse] : [{ type: "text", text: "Completed reply" }],
+        },
+      },
+      { type: "user", message: { role: "user", content: "x".repeat(1024 * 1024) } },
+      pendingAtCheckpoint
+        ? {
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "parent-tool", content: "ok" }],
+            },
+          }
+        : { type: "assistant", message: { role: "assistant", content: [toolUse] } },
+    ];
+    fs.writeFileSync(
+      path.join(projectDir, "checkpoint-parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+    );
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:telegram:direct:peer",
+      provider: "claude-cli",
+      model: "opus",
+      cliSessionId: "checkpoint-parent",
+      forkCliSessionOnResume: fork,
+      cliSessionBinding: {
+        sessionId: "checkpoint-parent",
+        cwdHash: hashCliSessionText(dir),
+        forkNextResume: fork ? true : undefined,
+        resumeCheckpointId: checkpoint,
+      },
+    });
+
+    expect(context.reusableCliSession).toEqual(expected);
   });
 
   it("keeps old-account history private after replacement and native-session clear", async () => {
@@ -3549,6 +3649,46 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).not.toContain("account A private history");
   });
 
+  it("carries uncompacted fork history into a fresh CLI without replaying native resumes", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    const parent = SessionManager.open(sessionTarget, dir);
+    await parent.appendMessageAsync(makeUserMessage("Remember the code AMBER-HERON-731.", 1));
+    const prompt = "What code did I give you earlier?";
+    const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
+    expect(ordinary.openClawHistoryPrompt).toBeUndefined();
+
+    const sessionKey = "agent:main:subagent:fork-history";
+    const fork = await forkSessionEntryFromParent({
+      agentId: sessionTarget.agentId,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      storePath: sessionTarget.storePath,
+      parentSessionKey: sessionTarget.sessionKey,
+      sessionKey,
+    });
+    if (fork.status !== "forked") {
+      throw new Error(`Expected a transcript fork, got ${fork.status}`);
+    }
+    const child = {
+      sessionId: fork.fork.sessionId,
+      sessionFile: fork.fork.sessionFile,
+      sessionKey,
+      sessionEntry: fork.sessionEntry,
+      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+      prompt,
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+    expect(fresh.openClawHistoryPrompt).toContain("AMBER-HERON-731");
+    expect(fresh.openClawHistoryPrompt?.split(prompt)).toHaveLength(2);
+
+    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+    expect(resumed.openClawHistoryPrompt).toBeUndefined();
+  });
+
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {
       fixture.appendTranscript({
@@ -3631,8 +3771,6 @@ describe("prepareCliRunContext", () => {
         cliSessionId: "stale-claude-sid",
       });
 
-      // Candidate is invalidated (no native --resume) yet reseed still fires:
-      // prepare hands the prior OpenClaw conversation forward as history.
       expect(context.reusableCliSession).toEqual({
         mode: "invalidate",
         invalidatedReason: "missing-transcript",
@@ -3730,9 +3868,6 @@ describe("prepareCliRunContext", () => {
       mode: "reuse",
       sessionId: "node-source-session",
     });
-    // The reseed prompt is gateway-built text, so node placement keeps the
-    // backend's raw-transcript reseed semantics for fresh-retry paths.
-    // A borrowed native handle cannot authorize unverified durable history.
     expect(context.openClawHistoryPrompt).toBeUndefined();
     expect(context.claudeSkillsPlugin.args).toEqual([]);
     expect(context.systemPrompt).not.toContain("GATEWAY_ONLY_SKILL_PATH");
@@ -4230,7 +4365,6 @@ describe("prepareCliRunContext", () => {
             }
           }
           if (scenario === "raw") {
-            // System-agent callers deliberately retain their own native binding beside memory.
             const context = await fixture.prepare({
               sessionManager,
               cliSessionBinding: { sessionId: "native-owned", cwdHash: hashCliSessionText(dir) },

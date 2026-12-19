@@ -1,4 +1,5 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
+import { workboardReadAccess } from "./api/gateway.ts";
 import { WorkboardCatalog } from "./catalog.ts";
 import { deleteWorkboardBoard } from "./delete-board.tsx";
 import { bindWorkboardHost } from "./host.ts";
@@ -14,7 +15,6 @@ import { workboardPageTarget } from "./pages/workboard/page-target.ts";
 import { createWorkboardSessionAccessory } from "./session-accessory.tsx";
 import { createViewerPage } from "./viewer-page.ts";
 import { createWorkboardWidget } from "./widgets.tsx";
-import "./components/toast.css";
 import "./styles/workboard.css";
 import "./styles/office.css";
 import "./styles/overview.css";
@@ -29,13 +29,13 @@ export default defineControlUiPlugin({
   activate(host) {
     const unbind = bindWorkboardHost(host, () => syncBoardNavigation(workboard.state.boards));
     const workboard = createWorkboardCapability();
-    const client = host;
     let pendingDeletion: Promise<void> | undefined;
     const navigation = new Map<
       string,
       { board: NavigationBoard; order: number; signature: string; dispose: () => void }
     >();
-    const syncBoardNavigation = (boards: readonly NavigationBoard[]) => {
+    const syncBoardNavigation = (availableBoards: readonly NavigationBoard[]) => {
+      const boards = host.connection.canRead ? availableBoards : [];
       const nameCounts = new Map<string, number>();
       for (const board of boards) {
         const name = workboardBoardName(board);
@@ -140,6 +140,48 @@ export default defineControlUiPlugin({
       method: "workboard.architectureViewer",
     });
     const viewers = [transcripts, office, architecture];
+    let disposeNavigation: (() => void) | undefined;
+    const syncCatalog = () => {
+      const connection = host.connection;
+      const access = workboardReadAccess(connection);
+      if (connection.canRead) {
+        if (!disposeNavigation) {
+          const disposers = [
+            host.ui.registerNavigation({
+              id: "workboard",
+              label: "Workboard",
+              page: workboardPageTarget(),
+              icon: "workboard",
+              order: 10,
+            }),
+            host.ui.registerNavigation({
+              id: "overview",
+              parent: "workboard",
+              label: t("workboard.overviewNav"),
+              page: { id: "overview" },
+              icon: "layoutDashboard",
+              order: 11,
+            }),
+          ];
+          disposeNavigation = () => {
+            for (const dispose of disposers.toReversed()) {
+              dispose();
+            }
+          };
+        }
+      } else if (connection.connected) {
+        disposeNavigation?.();
+        disposeNavigation = undefined;
+        syncBoardNavigation([]);
+      }
+      catalog.sync(host, access);
+      for (const viewer of viewers) {
+        if (connection.canRead) {
+          viewer.load();
+        }
+        viewer.sync();
+      }
+    };
     const registrations = [
       host.ui.registerPage({
         id: "workboard",
@@ -162,13 +204,6 @@ export default defineControlUiPlugin({
           );
         }),
       }),
-      host.ui.registerNavigation({
-        id: "workboard",
-        label: "Workboard",
-        page: workboardPageTarget(),
-        icon: "workboard",
-        order: 10,
-      }),
       host.ui.registerPage({
         id: "overview",
         label: t("workboard.overviewTitle"),
@@ -176,14 +211,6 @@ export default defineControlUiPlugin({
           const { createOverviewPage } = await import("./pages/overview/overview-page.tsx");
           return createOverviewPage(workboard);
         }),
-      }),
-      host.ui.registerNavigation({
-        id: "overview",
-        parent: "workboard",
-        label: t("workboard.overviewNav"),
-        page: { id: "overview" },
-        icon: "layoutDashboard",
-        order: 11,
       }),
       // Opened only from the Prototype tab's link, so it has no navigation item.
       host.ui.registerPage({
@@ -230,13 +257,7 @@ export default defineControlUiPlugin({
         }),
       ),
       workboard.subscribe(host.ui.invalidate),
-      host.subscribe(() => {
-        catalog.sync(client, host.connection.connected);
-        for (const viewer of viewers) {
-          viewer.load();
-          viewer.sync();
-        }
-      }),
+      host.subscribe(syncCatalog),
       () => {
         for (const viewer of viewers) {
           viewer.dispose();
@@ -246,11 +267,9 @@ export default defineControlUiPlugin({
         catalog.handleGatewayEvent(WORKBOARD_CHANGED_EVENT, payload),
       ),
     ];
-    catalog.sync(client, host.connection.connected);
-    for (const viewer of viewers) {
-      viewer.load();
-    }
+    syncCatalog();
     return () => {
+      disposeNavigation?.();
       for (const dispose of registrations.toReversed()) {
         dispose();
       }

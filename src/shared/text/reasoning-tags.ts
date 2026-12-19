@@ -5,7 +5,6 @@ import {
   stripReasoningTagsFromMarkdown,
 } from "../../../packages/markdown-core/src/reasoning-tags-batch.js";
 import { escapeRegExp } from "../regexp.js";
-// Reasoning tag helpers find and remove model reasoning tag blocks from text.
 import {
   FINAL_TAG_NAME,
   findFinalTagMatches,
@@ -51,7 +50,6 @@ export function stripReasoningTagsFromText(
     recoverUnclosed?: boolean;
   },
 ): string {
-  // Without a recognized tag name, both canonical scans preserve the input, including padding.
   if (!text || !REASONING_OR_FINAL_TAG_RE.test(text)) {
     return text;
   }
@@ -83,7 +81,6 @@ export function stripReasoningTagsFromText(
   return trimMode === "start" ? stripped.trimStart() : stripped.trim();
 }
 
-/** Final-marker deletion and reasoning reduction own separate Markdown streams. */
 export function reasoningTagTextFilter(options: {
   mode: ReasoningTagMode;
   scope: ReasoningTagScope;
@@ -139,8 +136,6 @@ export function reasoningTagTextFilter(options: {
                 preview.effect.holdStart,
                 partial === undefined ? Infinity : start + partial,
               );
-              // A preview may erase settled text; its facts commit only after the
-              // resetting tag and its non-whitespace suffix become Markdown-stable.
               const safe =
                 boundary > start && hold >= boundary && preview.effect.lastReset < boundary;
               const committed = safe

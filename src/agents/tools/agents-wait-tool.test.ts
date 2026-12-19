@@ -70,7 +70,11 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
+import { createWorkerGatewayToolProxies } from "../../worker/worker-gateway-tools.js";
+import { getAgentToolExecutionLocation } from "../agent-tool-metadata.js";
+import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { createToolSurfacePresentationForTest } from "../tool-surface-plan.test-support.js";
 import { createAgentsWaitTool, waitForCollectorCompletion } from "./agents-wait-tool.js";
 import {
   collectorRun,
@@ -82,7 +86,6 @@ import {
   waitAtBoundary,
 } from "./agents-wait-tool.test-support.js";
 
-// These read cases retain the actual publisher while the tool's subscription stays mocked.
 function persistCollectorReadFixture(
   state: Pick<RegistryState, "publishSubagentRunsAfterAtomicStore">,
   entry: SubagentRunRecord,
@@ -241,7 +244,6 @@ describe("agents_wait", () => {
       },
     });
     const { file } = result.value as { file: { content: string } };
-    // Consume the intact guest declaration, with opaque collector-specific output.
     expect(file.content).not.toContain("truncated: true");
     const fileName = "/collector-consumer.ts";
     const source =
@@ -398,7 +400,6 @@ describe("agents_wait", () => {
       timestamp: 2,
     });
     records.clear();
-    // Settled facts survive the display-limit omission, including a child that failed.
     const facts = { runId: "finished-child", sessionKey: "agent:worker:subagent:w", label: "W" };
     const completed = [
       { ...facts, status: "done", result: "x".repeat(40_000) },
@@ -770,7 +771,6 @@ describe("agents_wait", () => {
       registryEvents.read.mockImplementation(async (runIds) => {
         readCount += 1;
         if (readCount === 3) {
-          // Observe starvation without waiting for the runner's timeout or stopping publications.
           overranDeadline.resolve();
           await releaseExtraRead.promise;
         }
@@ -978,8 +978,6 @@ describe("agents_wait", () => {
       };
       try {
         await read;
-        // Registry I/O starts before the worker returns its checkpoint. Advance
-        // the fake clock only after its watchdog clears and off-VM waiting begins.
         expect(
           await Promise.race([parked.promise.then(() => "parked"), result.then(() => "finished")]),
         ).toBe("parked");
@@ -1034,8 +1032,8 @@ describe("agents_wait", () => {
     await rejected;
     expect(registryEvents.listeners.size).toBe(0);
     await expect(
-      tool.execute("ambiguous-wait", { ids: [entry.runId], awaitResults: true, timeoutSeconds: 1 }),
-    ).rejects.toThrow("cannot also specify");
+      tool.execute("bounded-join", { ids: [entry.runId], awaitResults: true, timeoutSeconds: 0 }),
+    ).resolves.toMatchObject({ details: { completed: [], pending: [entry.runId] } });
   });
 
   it.each([
@@ -1119,4 +1117,45 @@ describe("agents_wait", () => {
       expect(registryEvents.listeners.size).toBe(0);
     },
   );
+
+  it("gives a worker's Gateway call enough time to outlive every wait it accepts", async () => {
+    const tool = createAgentsWaitTool({});
+    const location = getAgentToolExecutionLocation(tool);
+    type GatewayClient = Parameters<typeof createWorkerGatewayToolProxies>[1];
+    const invokeGatewayTool = vi.fn<GatewayClient["invokeGatewayTool"]>(async () => ({
+      type: "res",
+      id: "response-1",
+      ok: true,
+      payload: { content: [] },
+    }));
+    const [proxy] = createWorkerGatewayToolProxies(
+      {
+        generation: "generation-1",
+        presentation: createToolSurfacePresentationForTest(),
+        policy: prepareCoreToolPolicy({}),
+        tools: [
+          {
+            id: "tool-1",
+            execution: "gateway",
+            ...(location.kind === "gateway" && location.timeout
+              ? { timeout: location.timeout }
+              : {}),
+            definition: {
+              name: tool.name,
+              label: tool.label,
+              description: tool.description,
+              parameters: {},
+            },
+          },
+        ],
+      },
+      { invokeGatewayTool, cancelGatewayTool: vi.fn<GatewayClient["cancelGatewayTool"]>() },
+    );
+    for (const timeoutSeconds of [undefined, 600]) {
+      await proxy!.execute("wait", { ids: ["run-1"], timeoutSeconds });
+    }
+    const [byDefault, atMaximum] = invokeGatewayTool.mock.calls.map((call) => call[1]?.timeoutMs);
+    expect(byDefault).toBeGreaterThan(30_000);
+    expect(atMaximum).toBeGreaterThan(600_000);
+  });
 });

@@ -132,6 +132,21 @@ describe("acpx plugin", () => {
     });
   });
 
+  it.each(["other", "acp-opencode"])("rejects an empty runtime policy for %s", (provider) => {
+    const harness = createHarnessApi().getHarness("opencode");
+    expect(
+      harness.supports({
+        provider,
+        requestedRuntime: harness.id,
+        modelProvider: {
+          endpointOverrides: "none",
+          // @ts-expect-error A provider can omit the required field at runtime.
+          runtimePolicy: {},
+        },
+      }).supported,
+    ).toBe(false);
+  });
+
   it("declares Kilo Code catalog identity before discovery", () => {
     const { getHarness } = createHarnessApi();
     expect(getHarness("kilocode").modelCatalogProviderIds).toEqual(["acp-kilocode"]);
@@ -241,6 +256,17 @@ describe("acpx plugin", () => {
     const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
     expect(opencode.supports(defaultRuntime).supported).toBe(true);
     expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
+    expect(opencode.supports({ ...selection, provider: "other" }).supported).toBe(false);
+    expect(
+      opencode.supports({
+        ...selection,
+        provider: "other",
+        modelProvider: {
+          ...selection.modelProvider,
+          runtimePolicy: { compatibleIds: ["acp-opencode"] },
+        },
+      }).supported,
+    ).toBe(true);
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
@@ -350,7 +376,6 @@ export { sendReceipt };`,
       );
       try {
         const entered = path.join(peerDirectory, "session-new-entered");
-        // The peer records entry before replying; its receipt uses a separate pipe.
         await withinTest(Promise.race([receipts.waitFor(entered, ""), catalog]), signal);
         if (lifecycle === "disposed") {
           await harness.dispose?.();
@@ -364,19 +389,22 @@ export { sendReceipt };`,
           const input = image ? ["text", "image"] : ["text"];
           expect(result.models).toEqual({
             entries: [
-              { provider, id: "initial", name: "Initial", nativeRuntime: provider, input },
+              {
+                provider,
+                id: "initial",
+                name: "Initial",
+                nativeRuntime: provider,
+                input,
+                reasoning: false,
+              },
               {
                 provider,
                 id: "selected",
                 name: "Selected",
                 nativeRuntime: provider,
                 input,
-                ...(agent === "antigravity"
-                  ? {
-                      reasoning: true,
-                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
-                    }
-                  : {}),
+                reasoning: true,
+                compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
               },
             ],
             outcomes: [{ provider, status: "ready" }],

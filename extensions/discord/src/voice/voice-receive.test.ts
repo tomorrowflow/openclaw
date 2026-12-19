@@ -262,9 +262,6 @@ defineDiscordVoiceTests((h) => {
   it("suppresses followed-user reconciliation until the poisoned-DAVE cooldown expires", async () => {
     const start = Date.parse("2026-01-01T00:00:00.000Z");
     const clock = createGatewaySchedulerClock(start);
-    // Advance only the cooldown and reconciliation clocks. Worker I/O must keep
-    // running while we wait for real stream and connection receipts.
-    const wallClock = vi.spyOn(Date, "now").mockReturnValue(start);
     h.makePoisonedDaveConnections(1);
     const client = h.createClient();
     client.rest.get.mockResolvedValue({
@@ -279,26 +276,38 @@ defineDiscordVoiceTests((h) => {
       undefined,
       createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock)),
     );
-
+    const wallClock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const following = h.getVoiceFollowing(manager);
     const reconcileAt = async (offsetMs: number) => {
       wallClock.mockReturnValue(start + offsetMs);
       await clock.advanceTo(start + offsetMs);
+      await following["followUsersReconcileTask"];
     };
 
     try {
       await manager.autoJoin();
-      await h.emitWorkerReceiveFailure(manager);
-      await vi.waitFor(() => {
-        expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
-        h.expectConnectedStatus(manager, "1001");
+      const rejoined = createDeferred<Awaited<ReturnType<typeof manager.join>>>();
+      const join = manager.join.bind(manager);
+      vi.spyOn(manager, "join").mockImplementationOnce((...args) => {
+        const result = join(...args);
+        void result.then(rejoined.resolve, rejoined.reject);
+        return result;
       });
       await h.emitWorkerReceiveFailure(manager);
+      expect(await rejoined.promise).toMatchObject({ ok: true });
+      expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
+      h.expectConnectedStatus(manager, "1001");
+
+      const leave = vi.spyOn(manager, "leave");
+      await h.emitWorkerReceiveFailure(manager);
+      expect(leave).toHaveBeenCalledOnce();
+      await expect(leave.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
       expect(manager.status()).toEqual([]);
 
       await reconcileAt(10_000);
 
       expect(h.joinVoiceChannelMock).toHaveBeenCalledTimes(2);
-      const followedUsers = h.getVoiceFollowing(manager).followedUserChannels;
+      const followedUsers = following.followedUserChannels;
       expect(followedUsers.get("g1:u-owner")?.channelId).toBe("1001");
 
       await reconcileAt(20_000);
@@ -422,15 +431,12 @@ defineDiscordVoiceTests((h) => {
       };
       const failOtherSpeaker = async () => {
         const other = await openStream("u-failing");
-        // The native receiver destroys the speaker's subscription when decryption fails.
         other.stream.destroy(new Error("DecryptionFailed(InvalidCiphertext)"));
         await other.receiving;
       };
       const writePacket = async (stream: PassThrough, marker: number) => {
         consumed = createDeferred<void>();
         stream.write(Buffer.from([marker]));
-        // Decoder completion only posts IPC. The credit acknowledges that the
-        // parent consumed this frame and finished the recovery-state update.
         await consumed.promise;
       };
       const openHealthyStream = async () => {
@@ -455,7 +461,6 @@ defineDiscordVoiceTests((h) => {
       first.stream.end();
       await first.receiving;
       await entry.processingQueue;
-      // A fresh stream on the same entry still gets its own successful-audio reset.
       const healthy = await openHealthyStream();
       try {
         for (let failure = 1; failure <= 3; failure++) {

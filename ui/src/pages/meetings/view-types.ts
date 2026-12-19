@@ -9,7 +9,6 @@ type TranscriptReadState = {
   pages: TranscriptsGetResult[];
   read: () => void;
   loading: boolean;
-  // Authorization denial clears retained content; ordinary read failures flow through read.
   error: unknown;
 };
 
@@ -32,13 +31,9 @@ export type TranscriptsViewProps = {
   listError: unknown;
   reader: TranscriptReadState;
   readerTab: "text" | "summary";
-  summaryGenerating?: boolean;
-  summaryCompletion?: Promise<void> | null;
-  summaryRead?: () => boolean;
-  onSummaryRetry?: () => void;
+  summaryGenerating: boolean;
   exporting: boolean;
-  exportCompletion: Promise<void> | null;
-  exportRead: () => boolean;
+  downloadStarted: boolean;
   onNavigate: (patch: Record<string, string | null>, originRow?: HTMLAnchorElement) => void;
   onOpenCaptureSettings: () => void;
   onRefresh: () => void;

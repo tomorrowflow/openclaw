@@ -62,6 +62,7 @@ function bootSandbox(
     addEventListener: (_name: string, listener: typeof receive) => (receive = listener),
   };
   runInNewContext(bootstrap, {
+    crypto,
     ...globals,
     URL,
     window: Object.assign(window, { self: window }),
@@ -84,7 +85,7 @@ function bootSandbox(
   return {
     posted,
     frames,
-    receive: (data: unknown) => receive({ source: parent, origin: parentOrigin, data }),
+    receive: (data: unknown) => receive({ source: parent, origin: parentOrigin, data, ports: [] }),
     dispatch: (event: unknown) => receive(event),
   };
 }
@@ -162,7 +163,6 @@ describe("MCP App sandbox HTTP origin", () => {
         "sandbox bootstrap script",
       );
       const { posted, frames, receive } = bootSandbox(bootstrap, origin);
-      // WebKit navigates an already attached iframe without the referrer the host requested.
       expect(posted).toEqual([
         [
           expect.objectContaining({ method: "ui/notifications/sandbox-proxy-ready" }),
@@ -209,7 +209,11 @@ describe("MCP App sandbox HTTP origin", () => {
           .find((source) => source?.includes("openclaw:html-preview-link")),
         "link reporter script",
       );
-      expect(linked.replace(`<script>${reporter}</script>`, "")).toBe(plain);
+      // Each render mints a fresh inner-port token; compare everything else.
+      const withoutToken = (html: string) => html.replace(/token:"[0-9a-f]{32}"/gu, 'token:""');
+      expect(withoutToken(linked.replace(`<script>${reporter}</script>`, ""))).toBe(
+        withoutToken(plain),
+      );
 
       const posted: unknown[] = [];
       let click: (event: unknown) => void = () => {};
@@ -285,9 +289,9 @@ describe("MCP App sandbox HTTP origin", () => {
           ],
         ]);
         expect(inner.postMessage).not.toHaveBeenCalled();
-        // Widget code cannot answer for the proxy through its relay.
         dispatch({
           source: inner,
+          ports: [],
           origin: "null",
           data: {
             method: "ui/notifications/sandbox-activation",

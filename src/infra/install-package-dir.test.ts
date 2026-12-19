@@ -91,6 +91,68 @@ describe("installPackageDir", () => {
     return { fixtureRoot, sourceDir, targetDir };
   }
 
+  it.each(["nested", "alias", "outbound link", "archive"])(
+    "preserves install input: %s",
+    async (kind) => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("overlap");
+      const inner = path.join(targetDir, "input");
+      const alias = path.join(fixtureRoot, "alias");
+      if (kind === "outbound link") {
+        await fs.symlink(sourceDir, inner, "junction");
+      } else if (kind === "archive") {
+        await fs.writeFile(inner, "archive");
+      } else {
+        await fs.mkdir(inner);
+        if (kind === "alias") {
+          await fs.symlink(inner, alias, "junction");
+        }
+      }
+      const input = kind === "alias" ? alias : inner;
+      const result = await installPackageDir({
+        ...updateOptions(kind === "archive" ? sourceDir : input, targetDir),
+        sourceInputPath: kind === "archive" ? inner : undefined,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("inside the install directory"),
+      });
+      expect((await fs.readdir(targetDir)).toSorted()).toEqual(["input", "marker.txt"]);
+      expect(await fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+    },
+  );
+
+  it("preserves install input before creating a nested staging base", async () => {
+    const { sourceDir, fixtureRoot } = await createSourceFixture();
+    const alias = path.join(fixtureRoot, "alias");
+    await fs.symlink(sourceDir, alias, "junction");
+    const result = await installPackageDir(
+      updateOptions(sourceDir, path.join(alias, "new", "demo")),
+    );
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("staging") });
+    expect(await fs.readdir(sourceDir)).toEqual([]);
+  });
+
+  it.each(["same", "sibling", "dependencies"])(
+    "preserves install input control: %s",
+    async (kind) => {
+      const { targetDir } = await createFixture("control");
+      const source = kind === "sibling" ? targetDir + "-next" : targetDir;
+      const target = kind === "dependencies" ? path.join(targetDir, "node_modules") : targetDir;
+      await fs.mkdir(path.join(source, "node_modules"), { recursive: true });
+      await fs.writeFile(path.join(source, "node_modules", "dep"), "ok");
+      const result = await installPackageDir({
+        ...updateOptions(source, target),
+        publishDependenciesOnly: kind === "dependencies",
+      });
+      expect(result).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(targetDir, "node_modules", "dep"), "utf8")).toBe("ok");
+      expect(await fs.stat(source)).toBeDefined();
+      if (kind !== "sibling") {
+        expect(await fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+      }
+    },
+  );
+
   async function writeManifest(
     sourceDir: string,
     overrides: {
@@ -299,7 +361,6 @@ describe("installPackageDir", () => {
       release.resolve();
       const result = await installing;
 
-      // Restoring the old bytes remains allowed after forward authority closes.
       expect.soft(revokedTargetContents).not.toContain("new");
       expect.soft(result.ok).toBe(false);
       if (!result.ok) {
@@ -476,7 +537,6 @@ describe("installPackageDir", () => {
             if (options?.filter && !(await options.filter(sourceEntry, destinationEntry))) {
               return false;
             }
-            // Node recreates a copied junction as a directory symlink.
             if ((await fs.lstat(sourceEntry)).isSymbolicLink()) {
               throw denied();
             }
@@ -598,8 +658,6 @@ describe("installPackageDir", () => {
         return await realRm(...args);
       });
 
-      // Mirrors the Blacksmith repro: npm 11 preserved this stderr with
-      // `--loglevel=error`, while `--silent` returned empty output.
       vi.mocked(runCommandWithTimeout).mockResolvedValue({
         ...npmSuccess,
         stderr:
@@ -673,12 +731,10 @@ describe("installPackageDir", () => {
       await fs.writeFile(path.join(sourceDir, "marker.txt"), "successor");
 
       await withPluginLifecycleLease(leaseOptions, async (lease) => {
-        // A's inode still matches, so only its copied lease can reject this rollback.
         await expect.soft(original.transaction.rollback()).rejects.toThrow();
         await expectText(targetDir, "new");
         expect((await installPackageDir(installOptions)).ok).toBe(true);
         lease.assertOwned();
-        // The active async context is B's, but A's retained handle still owns A's lease.
         await expect.soft(original.transaction.rollback()).rejects.toThrow();
         await expectText(targetDir, "successor");
         await expectText(originalBackup, "old");

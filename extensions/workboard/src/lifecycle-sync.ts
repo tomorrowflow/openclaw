@@ -8,6 +8,7 @@ import {
   isWorkboardWorktreeCleanupCandidate,
   type WorkboardWorktreeCleanupRuntime,
 } from "./dispatcher-workspace.js";
+import { isWorkboardCardStarting } from "./dispatcher.js";
 import type {
   WorkboardLifecycleSession,
   WorkboardLifecycleSessionReadOptions,
@@ -85,8 +86,6 @@ function needsWorkboardLifecycleReconciliation(card: WorkboardCard, now: number)
   if (card.metadata?.archivedAt) {
     return false;
   }
-  // A running claim can own an accepted session even when persisting its link failed.
-  // Keep those cards, and stale cleanup, in the missed-event recovery sweep.
   const claim = card.metadata?.claim;
   const settled = card.status === "review" || card.status === "blocked" || card.status === "done";
   return Boolean(
@@ -182,8 +181,6 @@ export async function syncWorkboardSubagentEnded(params: {
     for (const matched of synced.cards) {
       const card = await params.store.get(matched.id);
       if (card && isWorkboardWorktreeCleanupCandidate(card)) {
-        // The end hook can precede command cleanup. Gateway replay waits for the
-        // command to release its worktree lease; removal still checks custody.
         if (params.event.runId) {
           await params.runtime.subagent.waitForRun({ runId: params.event.runId });
         }
@@ -516,7 +513,6 @@ export function createWorkboardLifecycleService(params: {
             for (const [sessionKey, linkedCards] of cardsByKey) {
               try {
                 const snapshot = await readSessions({ sessionKey, sweep });
-                // A partial suffix search cannot establish a unique owner or absence.
                 if (!snapshot.complete) {
                   continue;
                 }
@@ -527,7 +523,6 @@ export function createWorkboardLifecycleService(params: {
                   const candidates = lookupKey.startsWith("subagent:workboard-")
                     ? sessions.filter((entry) => entry.key.endsWith(`:${lookupKey}`))
                     : [];
-                  // Persisted links win; an unlinked dispatcher claim needs one configured owner.
                   const session =
                     sessions.find((entry) => entry.key === lookupKey) ??
                     (candidates.length === 1 ? candidates[0] : undefined);
@@ -547,6 +542,9 @@ export function createWorkboardLifecycleService(params: {
                     launch?.phase === "prepared" &&
                     (preparedAcceptanceAt === undefined || preparedAcceptanceAt < launch.preparedAt)
                   ) {
+                    if (isWorkboardCardStarting(store, card.id)) {
+                      continue;
+                    }
                     // A launch prepared since the service started may still be inside its
                     // session create, before the session shows in the snapshot (IOS-A45,
                     // failed 3 seconds after its prepare during back-to-back starts).
@@ -720,8 +718,6 @@ export function createWorkboardLifecycleService(params: {
           return;
         }
         begun = true;
-        // The Gateway lifecycle signal owns the first bounded sweep; terminal
-        // hooks keep end-state writes immediate between 60-second sweeps.
         void reconcile();
       };
       beginWhenGatewayReady();

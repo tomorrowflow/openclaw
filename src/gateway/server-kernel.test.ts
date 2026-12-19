@@ -14,7 +14,12 @@ import {
   stageActivePluginRegistry,
   waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -77,9 +82,10 @@ function createRegisteredChannel(plugin: ChannelPlugin) {
 }
 
 describe("createGatewayKernel", () => {
-  it.each([false, true])(
-    "starts recovered channels only before close (closing=%s)",
-    async (closing) => {
+  it.for(["accepting", "closing", "draining", "restart-signal"] as const)(
+    "starts recovered channels only before close or committed drain (%s)",
+    async (phase, { onTestFinished, signal }) => {
+      const closing = phase === "closing" || phase === "draining";
       const fixture = await createKernelFixture("gateway-kernel-breaker-recovery-close", {
         env: {
           OPENCLAW_SKIP_CHANNELS: undefined,
@@ -132,11 +138,20 @@ describe("createGatewayKernel", () => {
         await expect(kernel.channelManager.recoverAutostartSuppression()).resolves.toBeUndefined();
         expect(startAccount).not.toHaveBeenCalled();
 
-        if (closing) {
+        if (phase === "draining") {
+          onTestFinished(resetGatewayWorkAdmission);
+          markGatewayRestartDraining("restart");
+        } else if (phase === "restart-signal") {
+          const admission = beginGatewayRestartSignalAdmission();
+          assert(admission);
+          onTestFinished(() => {
+            admission.rollback();
+          });
+        } else if (closing) {
           await kernel.prepareClose();
         }
         kernel.releaseStartupAccountStarts();
-        await (closing ? nextTurn() : started.promise);
+        await (closing ? nextTurn() : withinTest(started.promise, signal));
 
         expect(startAccount).toHaveBeenCalledTimes(closing ? 0 : 1);
         expect(kernel.channelManager.isAutoRestartScheduled("telegram", "default")).toBe(false);
@@ -206,7 +221,6 @@ describe("createGatewayKernel", () => {
         if (entry === "public") {
           const { startGatewayServerCore } = await import("./server-start.js");
           const createKernel = createGatewayKernel;
-          // Capture public startup's real owner without retaining the spy through shutdown.
           const factory = vi
             .spyOn(await import("./server-kernel.js"), "createGatewayKernel")
             .mockImplementation(async (...args) => {
@@ -270,7 +284,6 @@ describe("createGatewayKernel", () => {
           });
         });
         const boundHost = kernel.gatewayRequestContext.hostLifecycle!;
-        // Handoff consumption compares the private owner, not a copied predicate.
         expect(boundHost.externalRestart).toBe(hostLifecycle.externalRestart);
         pendingStop = expect(boundHost.request("stop", () => {})).rejects.toThrow(
           "closed instance",
@@ -325,7 +338,6 @@ describe("createGatewayKernel", () => {
         await nextTurn();
         expect(reloadSettled).toHaveBeenCalledOnce();
         if (server) {
-          // Finishing reload alone must not bypass the other admitted producer.
           expectCalls(0, terminalDispose, gatewayStop);
         }
         recoveryStop.resolve();
@@ -629,7 +641,6 @@ describe("createGatewayKernel", () => {
     try {
       await fixture.configure();
       kernel = await fixture.open();
-      // Full startup commits the reloader's config; shutdown persists markers only after that.
       const config = kernel.gatewayRequestContext.getRuntimeConfig();
       kernel.runtimeState.configReloader.getCommittedRuntimeConfig = () => config;
       const markers = vi.spyOn(restartResume, "persistRunningSessionsForRestart");

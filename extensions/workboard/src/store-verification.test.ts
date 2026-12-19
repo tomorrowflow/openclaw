@@ -57,7 +57,6 @@ it("keeps verifications store-owned and inside the room other records leave", as
 });
 
 it("carries checker verdicts out of main's evidence list without evicting card records", async () => {
-  // Cards written when automation.evidence held both checker verdicts and other records.
   const verdict = { id: "v1", recordedAt: 3, checkerId: "reviewer", checkedOwnWork: false };
   const evidence = [
     { kind: "claim", id: "c1", recordedAt: 1, claimedBy: "worker", statement: "c".repeat(300) },
@@ -75,7 +74,6 @@ it("carries checker verdicts out of main's evidence list without evicting card r
     beforeCardWrite: (_key, { card }) => {
       if (!seeded.has(card.id)) {
         seeded.add(card.id);
-        // Main's shape, which the current contract type no longer has.
         const automation = { ...card.metadata?.automation };
         Reflect.set(automation, "evidence", evidence);
         card.metadata = { ...card.metadata, automation };

@@ -17,10 +17,6 @@ import type {
   WorkboardSlotFull,
 } from "./store-constants.js";
 
-/**
- * Guard the first accepted write (including CAS retries), then allow its settlement.
- * Independently authorized effects need separate scopes; settled scopes cannot be reused.
- */
 export type WorkboardWriteAuthority = <T>(
   assertCurrent: () => void,
   run: () => Promise<T>,
@@ -56,7 +52,6 @@ export type WorkboardKeyedStore<T = PersistedWorkboardCard> = {
 
 export type WorkboardSessionPlacementWrite = WorkboardSessionPlacement & {
   source: "operator";
-  /** Undefined requires an absent row; otherwise compare the last observed revision. */
   expectedUpdatedAt?: number;
 };
 

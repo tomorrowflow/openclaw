@@ -13,9 +13,7 @@ import { isClaudeCliBackendId } from "./helpers.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
-  // Option name the backend was invoked with, e.g. --resume-session-at.
   resumeAtArg?: string;
-  // Checkpoint value that option carried, when the attempt targeted one.
   resumeCheckpointId?: string;
 };
 
@@ -68,10 +66,8 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
   return failover ?? error;
 }
 
-// A refused stream may already have started a native session; the runner decides whether to keep it.
 const refusedStreamOutputs = new WeakMap<FailoverError, CliOutput>();
 
-/** Refuses unparseable CLI output while retaining the stream's partial facts for the runner. */
 export function createCliStreamRefusalError(
   message: string,
   context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane">,
@@ -89,7 +85,6 @@ export function readCliStreamRefusalOutput(error: unknown): CliOutput | undefine
   return error instanceof FailoverError ? refusedStreamOutputs.get(error) : undefined;
 }
 
-/** Adds the run's tool facts to a refused stream's partial output, as a returned turn carries them. */
 export function recordCliStreamRefusalToolEffects(
   error: unknown,
   effects: Pick<CliOutput, "toolSummary" | "acceptedSessionSpawns">,
@@ -98,6 +93,16 @@ export function recordCliStreamRefusalToolEffects(
   if (output && error instanceof FailoverError) {
     refusedStreamOutputs.set(error, { ...output, ...effects });
   }
+}
+
+const reusedProcessAuthFailures = new WeakSet<FailoverError>();
+
+export function markCliReusedProcessAuthFailure(error: FailoverError): void {
+  reusedProcessAuthFailures.add(error);
+}
+
+export function isCliReusedProcessAuthFailure(error: unknown): error is FailoverError {
+  return error instanceof FailoverError && reusedProcessAuthFailures.has(error);
 }
 
 export function resolveCliResumeAtError(
@@ -109,8 +114,6 @@ export function resolveCliResumeAtError(
     return undefined;
   }
   const message = formatErrorMessage(error).toLowerCase();
-  // Older CLIs reject the resume option itself as unknown; Claude Code rejects
-  // a checkpoint its transcript compacted away by naming the checkpoint uuid.
   const rejectedOption = Boolean(
     resumeAt?.resumeAtArg &&
     message.includes(resumeAt.resumeAtArg.toLowerCase()) &&
@@ -124,8 +127,6 @@ export function resolveCliResumeAtError(
   if (!rejectedOption && !rejectedCheckpoint) {
     return undefined;
   }
-  // A rejected local option is already a recovery fact; provider policy must
-  // not materialize before the caller can use its remaining retry budget.
   return createCliFailoverError(
     "CLI backend cannot resume from the stored checkpoint.",
     "session_expired",

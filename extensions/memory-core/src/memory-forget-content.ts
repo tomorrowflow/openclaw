@@ -11,8 +11,6 @@ export function referencesSession(
     `(?:^|[\\s[/:])(?:sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#;:/]+)`,
     "gu",
   );
-  // Decode archive filenames with the session owner's grammar; a shared prefix
-  // or an arbitrary dotted suffix is not the selected session's identity.
   return (
     [...value.matchAll(references)].some(([, reference]) =>
       sessionIds.has(parseUsageCountedSessionIdFromFileName(reference!) ?? reference!),
@@ -33,7 +31,6 @@ export function scrubMemoryContent(params: {
   corpusSnippets: ReadonlySet<string>;
   agentId: string;
 }): { content: string; removedEntries: number; removedLines: number } {
-  // Preserve surviving line endings so unrelated artifacts do not enter the purge plan.
   const lines = params.content.split("\n");
   const corpusSnippets = [...params.corpusSnippets];
   let removedEntries = 0;
@@ -70,11 +67,21 @@ export function scrubMemoryContent(params: {
     }
     let end = index + 1;
     while (end < lines.length) {
-      const nextHeading = /^(#{1,6})\s/u.exec(lines[end] ?? "");
+      const next = lines[end] ?? "";
+      if (!heading && rowIndent === undefined) {
+        const separator = next.trimEnd();
+        if (
+          !separator ||
+          /^ {0,3}(?:-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|\*(?:[ \t]*\*){2,})$/u.test(separator)
+        ) {
+          break;
+        }
+      }
+      const nextHeading = /^(#{1,6})\s/u.exec(next);
       if (
-        (rowIndent !== undefined && (lines[end] ?? "").search(/\S/u) <= rowIndent) ||
+        (rowIndent !== undefined && next.search(/\S/u) <= rowIndent) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
-        /\bSession ID:/iu.test(lines[end] ?? "")
+        /\bSession ID:/iu.test(next)
       ) {
         break;
       }

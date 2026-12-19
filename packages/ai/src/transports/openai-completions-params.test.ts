@@ -1,5 +1,10 @@
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import { wrapPluginSystemContextSection } from "../../../../src/agents/hook-system-context-boundary.js";
+import {
+  buildProjectContextSection,
+  prepareContextFilesForPrompt,
+} from "../../../../src/agents/system-prompt-context-files.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import { FAILED_ASSISTANT_REPLAY_TEXT } from "../replay-turn-classification.js";
@@ -120,6 +125,64 @@ it("derives relocated instructions once for repeated requests using one prompt r
     sanitize.mockRestore();
   }
 });
+
+it.each(["raw override", "hook addition", "workspace"] as const)(
+  "preserves literal attempt markers from %s in provider requests",
+  (source) => {
+    const literal = [
+      "<!-- ordinary comment -->",
+      "&lt;!-- openclaw:attempt:STABLE -->",
+      ...["STABLE", "DYNAMIC", "PERMISSION"].flatMap((section) => [
+        `<!-- openclaw:attempt:${section} -->`,
+        `${section} authored content`,
+        `<!-- /openclaw:attempt:${section} -->`,
+      ]),
+    ].join("\n");
+    const opaque =
+      source === "hook addition"
+        ? wrapPluginSystemContextSection(literal)
+        : source === "workspace"
+          ? buildProjectContextSection(
+              prepareContextFilesForPrompt([{ path: "EXAMPLE.md", content: literal }]),
+            ).join("\n")
+          : literal;
+    assert(opaque !== undefined);
+    const systemPrompt = `${opaque}${SYSTEM_PROMPT_CACHE_BOUNDARY}Runtime`;
+    const context: Context = {
+      systemPrompt,
+      preparedSystemPrompt: prepareSystemPrompt(systemPrompt),
+      messages: [{ role: "user", content: "Question", timestamp: 1 }],
+    };
+    const expected = `${opaque}\nRuntime`;
+    const responses = buildOpenAIResponsesParams(
+      { ...native, api: "openai-responses" },
+      context,
+      undefined,
+    );
+    expect(responses.instructions).toBe(expected);
+    expect(buildOpenAICompletionsParams(native, context, undefined).messages[0]).toEqual({
+      role: "developer",
+      content: expected,
+    });
+    const cached = buildOpenAICompletionsParams(
+      makeCompletionsModel({
+        provider: "openrouter",
+        id: "anthropic/claude-sonnet-4-6",
+        baseUrl: "https://openrouter.ai/api/v1",
+        reasoning: false,
+      }),
+      context,
+      { cacheRetention: "short" },
+    );
+    expect(cached.messages[0]).toEqual({
+      role: "system",
+      content: [
+        { type: "text", text: opaque.trimEnd(), cache_control: { type: "ephemeral" } },
+        { type: "text", text: `${opaque.slice(opaque.trimEnd().length)}\nRuntime` },
+      ],
+    });
+  },
+);
 
 describe("OpenAI completions output budgets", () => {
   it.each([
@@ -1040,7 +1103,6 @@ describe("OpenAI completions compatibility and tools", () => {
         ],
       },
     );
-    // The surviving tool is parameter-free and open as written, so it is sent non-strict.
     expect(params.tools?.map((entry) => entry.function)).toEqual([
       expect.objectContaining({ name: "lookup_weather", strict: false }),
     ]);
@@ -1079,7 +1141,6 @@ describe("OpenAI completions compatibility and tools", () => {
     }
   });
 
-  // A declared route sends strict: false even for a schema closed as written; others omit it.
   it("sends strict: false only on a route that declares the field", () => {
     const closed = objectSchema(
       { path: { type: "string" } },
@@ -1087,7 +1148,6 @@ describe("OpenAI completions compatibility and tools", () => {
     );
     const strictOf = (model: Partial<ToolsModel>, parameters: Record<string, unknown>) =>
       request(model, undefined, toolContext(parameters)).tools?.[0]?.function;
-    // An undeclared custom endpoint sends the tool exactly as before: no strict field.
     expect(strictOf(proxy, closed)).not.toHaveProperty("strict");
     expect(strictOf({ ...proxy, compat: { supportsStrictMode: true } }, closed)).toHaveProperty(
       "strict",

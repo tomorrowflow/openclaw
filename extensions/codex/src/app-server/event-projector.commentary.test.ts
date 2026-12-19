@@ -50,7 +50,6 @@ describe("CodexAppServerEventProjector text and guardian projection", () => {
 
     const result = fixture.result(projector);
 
-    // Unphased previews must remain replaceable, not append-only channel replies.
     expect(onPartialReply).not.toHaveBeenCalled();
     expect(result.assistantTexts).toEqual([answer]);
     expect(result.lastAssistant?.content).toEqual(fixture.text(answer));
@@ -140,7 +139,6 @@ describe("CodexAppServerEventProjector text and guardian projection", () => {
           data: { itemId: "msg-commentary", text: commentaryText },
         });
       }
-      // Identical completion snapshots must not dedupe the first buffered channel notification.
       await fixture.complete(projector, commentaryItem("msg-commentary", commentaryText));
       if (phaseKnownAt === "completed") {
         expect(
@@ -608,7 +606,6 @@ describe("CodexAppServerEventProjector text and guardian projection", () => {
               longWork += value.length;
             }
           }
-          // Retaining probe arguments would itself keep every historical snapshot alive.
           trimProbe.mockClear();
           startsWithProbe.mockClear();
           joinProbe.mockClear();
@@ -923,6 +920,7 @@ it("includes started-item text in the final_answer stream before subsequent delt
   await fixture.start(projector, finalItem("msg-1", "Hello "));
   expect(onAgentEvent).toHaveBeenCalledWith({
     stream: "assistant",
+    assistantAppendBase: "",
     data: expect.objectContaining({ text: "Hello ", delta: "Hello " }),
   });
 
@@ -932,6 +930,7 @@ it("includes started-item text in the final_answer stream before subsequent delt
 
   expect(onAgentEvent).toHaveBeenCalledWith({
     stream: "assistant",
+    assistantAppendBase: "Hello world",
     data: expect.objectContaining({ text: "Hello world!", delta: "!" }),
   });
   expect(onPartialReply.mock.calls.map(([payload]) => payload)).toEqual([

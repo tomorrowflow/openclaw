@@ -22,7 +22,6 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { encodeWindowsLauncherScript } from "./windows-launcher-encoding.js";
 
-// Platform fixtures do not create host files; node discovery still uses its real bootstrap.
 vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../runtime-process-scripts.generated.mjs")>();
@@ -96,7 +95,6 @@ const probeResult = (text: boolean): SpawnSyncReturns<string> => ({
 const originalArgv = process.argv;
 const originalExecArgv = process.execArgv;
 const ttyMock = createCliTtyMock();
-// Exercise the Node-only recovery branch when Bun owns Vitest; process-boundary cases still launch Node.
 const bunVersionDescriptor = Object.getOwnPropertyDescriptor(process.versions, "bun");
 const nodeVersionDescriptor = Object.getOwnPropertyDescriptor(process.versions, "node")!;
 const execPathDescriptor = Object.getOwnPropertyDescriptor(process, "execPath")!;
@@ -119,7 +117,7 @@ beforeEach(async () => {
   home = "";
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", { value: undefined, configurable: true });
-    Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
+    Object.defineProperty(process.versions, "node", { value: "26.15.1", configurable: true });
     Object.defineProperty(process, "execPath", { value: testNodeExecPath, configurable: true });
   }
   mockProcessPlatform("linux");
@@ -219,7 +217,7 @@ describe("runtime recovery discovery", () => {
       mocks.probe.mockReturnValue({
         ...probeResult(true),
         stdout: JSON.stringify({
-          nodeVersion: patched ? "24.22.1" : "24.21.0",
+          nodeVersion: patched ? "24.24.0" : "24.21.0",
           sqliteProbe: sqlite(true),
         }),
       });

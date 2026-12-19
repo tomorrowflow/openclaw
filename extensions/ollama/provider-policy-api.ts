@@ -53,16 +53,41 @@ export function normalizeResolvedModel({
       findNormalizedProviderValue(config?.models?.providers, provider),
     ),
   });
+  if (model.api === "openai-completions") {
+    // The compatible transport sends to the resolved model URL, even when
+    // the provider's native endpoint points elsewhere.
+    if (
+      normalizeProviderId(provider) !== "ollama" ||
+      isCloudModelRef(model.id) ||
+      isHostedOllamaCloud(model.baseUrl?.trim() || baseUrl)
+    ) {
+      return undefined;
+    }
+    // Ollama's chat endpoint reads max_tokens. Omitting reasoning_effort
+    // leaves thinking enabled on models that default to it.
+    const { compat } = model;
+    const mapOff =
+      model.reasoning &&
+      model.thinkingLevelMap?.off === undefined &&
+      compat?.supportsReasoningEffort !== false &&
+      compat?.supportedReasoningEfforts === undefined &&
+      compat?.reasoningEffortMap === undefined &&
+      (compat?.thinkingFormat ?? "openai") === "openai";
+    return {
+      ...model,
+      compat: {
+        ...compat,
+        maxTokensField: compat?.maxTokensField ?? ("max_tokens" as const),
+        ...(mapOff ? { reasoningEffortMap: { off: "none", none: "none" } } : {}),
+      },
+    };
+  }
   if (model.api !== "ollama" || isHostedRoute({ provider, modelId: model.id, baseUrl })) {
     return undefined;
   }
-  // Qwen3.5 maps native low to thinking-on, which can exhaust the summary deadline.
-  // Keep ordinary server summaries efficient without restricting explicit effort.
   return { ...model, compactionThinkingDefault: "off" as const };
 }
 
-/** Server routes prefer discovery; known cloud routes keep the ordinary surface.
- * Untagged aliases retain the server default because configured rows have no remote-source metadata. */
 export function resolveToolSearchMode({
   provider,
   modelId,
@@ -81,11 +106,6 @@ const OLLAMA_NON_REASONING_THINKING_PROFILE = {
   defaultLevel: "off",
 } satisfies ProviderThinkingProfile;
 
-/**
- * Provider policy surface for Ollama: normalize provider configs used by
- * core defaults/normalizers. This runs during config defaults application and
- * normalization paths (not Zod validation).
- */
 export function normalizeConfig({
   provider,
   providerConfig,

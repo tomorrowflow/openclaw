@@ -16,7 +16,6 @@ import {
 
 export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
 
-/** Preserve explicit off until the selected route maps it to its native value. */
 export function resolveOpenAISimpleReasoningEffort<TApi extends Api>(
   model: Model<TApi>,
   reasoning: SimpleStreamOptions["reasoning"] | undefined,
@@ -31,7 +30,6 @@ export function resolveOpenAIRequestReasoning(
   },
   reasoning: string | undefined,
 ): { effort: string | undefined; thinkingEnabled: boolean | undefined } {
-  // Logical off can map to a minimum effort; native none only uses its own explicit mapping.
   const requested = normalizeOpenAIReasoningEffort(reasoning ?? "off");
   const modelLevel = MODEL_CATALOG_THINKING_LEVELS.find((candidate) => candidate === requested);
   const modelMapped = modelLevel ? model.thinkingLevelMap?.[modelLevel] : undefined;
@@ -76,7 +74,6 @@ export function resolveOpenAIRequestReasoning(
       )
         ? undefined
         : effort,
-    // Binary thinking is independent of scalar effort support.
     thinkingEnabled:
       intent === undefined
         ? undefined

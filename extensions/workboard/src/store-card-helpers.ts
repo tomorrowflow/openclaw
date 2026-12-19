@@ -332,8 +332,6 @@ export function assertCanMutateClaimedCard(
   if (!scope) {
     return;
   }
-  // A retry keeps the agent (claim owner) and often the session, so only the run id tells a
-  // superseded attempt that finished late apart from the card's current one.
   const runId = normalizeOptionalString(scope.runId);
   if (runId && runId !== card.runId && cardHasRunAttempt(card, runId)) {
     throw new Error(

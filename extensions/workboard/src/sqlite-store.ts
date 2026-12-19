@@ -25,7 +25,6 @@ type WorkboardSqliteStores = WorkboardPersistence & {
 export function createWorkboardSqliteStores(options: {
   dbPath?: string;
   workerModuleUrl: URL;
-  /** Schema discovery must not allocate a durable store before a tool executes. */
   lazy?: boolean;
 }): WorkboardSqliteStores {
   const databasePath = path.resolve(

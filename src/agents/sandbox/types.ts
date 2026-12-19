@@ -53,9 +53,14 @@ export type SandboxDockerConfig = Omit<
   Required<Pick<SandboxDockerSettings, RequiredDockerConfigKeys>> & {
     /** Resolved container environment; SecretRef inputs arrive as runtime snapshot strings. */
     env?: Record<string, string>;
+    agentBindSource?: {
+      agentId: string;
+      startIndex?: number;
+      externalSourcesDisabled: boolean;
+      reservedTargetsDisabled: boolean;
+    };
   };
 
-/** In-process provenance, bound to the original resolved allowlist; never serialized. */
 export const SANDBOX_DEFAULT_TOOL_ALLOW = Symbol.for("openclaw.sandbox.defaultToolAllow");
 
 export type SandboxToolPolicy = {
@@ -66,10 +71,6 @@ export type SandboxToolPolicy = {
 
 export type SandboxToolPolicySource = {
   source: "agent" | "global" | "default";
-  /**
-   * Config key path hint for humans.
-   * (Keyed agent entries use `agents.entries.*.…` form.)
-   */
   key: string;
 };
 
@@ -84,7 +85,6 @@ export type SandboxToolPolicyResolved = SandboxToolPolicy & {
 
 export type SandboxWorkspaceAccess = NonNullable<AgentSandboxConfig["workspaceAccess"]>;
 
-/** Prepared resource ownership; only proven profiles retain cross-session workspaces. */
 export type SandboxIsolationSubject =
   | { kind: "profile"; profileId: string }
   | { kind: "session"; sessionKey: string };
@@ -120,7 +120,6 @@ export type SandboxConfig = {
   scope: SandboxScope;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceRoot: string;
-  // Podman must omit only the inherited bare /run tmpfs default; explicit /run is rejected.
   dockerTmpfsSource: "default" | "configured";
   docker: SandboxDockerConfig;
   ssh: SandboxSshConfig;
@@ -136,20 +135,14 @@ export type SandboxBrowserContext = {
 };
 
 export type SandboxContext = {
-  /** Run-owned filesystem projection prepared before synchronous tool assembly. */
   fsPreparation?: SandboxFsPreparation;
-  /** Creators release retained authority after last use; supplied contexts remain caller-owned. */
   [Symbol.dispose]?: () => void;
   enabled: boolean;
-  /** Immutable creator policy: this session may never escape to a host execution target. */
   required?: true;
-  /** Core-prepared execution projection; ordinary rw sandboxes retain the requested workspace. */
   workspaceSource?: "managed-worktree";
-  /** Selected repository subdirectory within the full private projection. */
   workspaceCwd?: string;
   backendId: SandboxBackendId;
   sessionKey: string;
-  /** Agent admitted by sandbox policy resolution, which may differ from the requester. */
   agentId?: string;
   workspaceDir: string;
   agentWorkspaceDir: string;

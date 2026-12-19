@@ -53,10 +53,15 @@ async function complete(runtime: ReturnType<typeof setup>, input = request()) {
   await expect(runtime.executor(params(input, vi.fn()))).resolves.toMatchObject({ type: "done" });
 }
 
-function setupDirect(id = MODEL) {
+function setupDirect(id = MODEL, thinkingLevels?: string[]) {
   const applyStreamPolicy = extraParamsRuntime.applyExtraParamsToAgent;
   const endpoint = { api: "openai-responses" as const, baseUrl: "https://api.openai.com/v1" };
-  const model = { ...logicalModel, ...endpoint, id };
+  const model = {
+    ...logicalModel,
+    ...endpoint,
+    id,
+    ...(thinkingLevels ? { compat: { supportsReasoningEffort: true, thinkingLevels } } : {}),
+  };
   const openai = { ...endpoint, auth: "api-key" as const, apiKey: AUTH_MARKER, models: [] };
   const runtimeConfig: OpenClawConfig = {
     ...config,
@@ -89,16 +94,37 @@ function setupDirect(id = MODEL) {
   return { runtime, accountCatalog, model };
 }
 
+it("keeps a pinned Persistent turn on fixed effort when the prepared fallback lacks a deadline", async () => {
+  const { runtime, model } = setupDirect(MODEL, ["medium"]);
+  const input = request(model.id);
+  input.options = {};
+  const execution = params(input, vi.fn());
+  await runtime.withPreparedInference(
+    () => runtime.executePrepared(execution),
+    execution,
+    "persistent",
+  );
+  expect(input.options.reasoning).toBe("medium");
+  expect(transport.requests[0]?.reasoning).toMatchObject({ effort: "medium" });
+});
+
 it("continues one Persistent worker deadline through a local tool result", async () => {
-  const { runtime, model } = setupDirect("gpt-6.3-astra");
+  const { runtime, model } = setupDirect("gpt-6.3-astra", ["medium", "persistent"]);
   const deadline = {
     type: "reasoning_deadline",
     id: "rd_1",
     deadline: "2026-12-12T12:00:00Z",
     reason: "activated",
   };
+  const reasoning = {
+    type: "reasoning",
+    id: "rs_1",
+    summary: [],
+    encrypted_content: "encrypted_1",
+  };
   transport.outputs.push([
     deadline,
+    reasoning,
     {
       type: "function_call",
       id: "fc_1",
@@ -136,6 +162,7 @@ it("continues one Persistent worker deadline through a local tool result", async
     expect(payload.reasoning).toEqual({ experimental: { persistent: { deadline: "24h" } } });
   }
   expect(transport.requests[1]?.input).toContainEqual(deadline);
+  expect(transport.requests[1]?.input).toContainEqual(reasoning);
   expect(transport.requests[1]?.input).toContainEqual({
     type: "function_call_output",
     call_id: "call_lookup",
@@ -159,7 +186,7 @@ it("uses session speed and publishes a downgrade for a direct credential", async
     { requestedTier: "ultrafast", responseTier: "priority" },
   ]);
   for (const fastMode of [false, true]) {
-    runtime.readPromptCacheContext.mockReturnValue({ boundaryCount: 0, fastMode });
+    runtime.readPromptCacheContext.mockReturnValue({ fastMode });
     const inferenceRequest = request();
     Object.assign(inferenceRequest.options, { fastMode: "ultrafast" });
     await complete(runtime, inferenceRequest);
@@ -170,7 +197,6 @@ it("uses session speed and publishes a downgrade for a direct credential", async
 it("uses the shared Auto deadline across repeated worker inference requests", async () => {
   const runtime = setup({ sessionId: SESSION_ID, updatedAt: 1, fastMode: false });
   runtime.readPromptCacheContext.mockReturnValue({
-    boundaryCount: 0,
     fastMode: "auto",
     fastModeStartedAtMs: 100,
     fastModeAutoOnSeconds: 1,

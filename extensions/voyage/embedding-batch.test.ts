@@ -132,6 +132,9 @@ it("preserves real default requests, grouping, and configured query parameters",
     remote: { baseUrl, apiKey: "voyage-loopback-key" },
   });
   assert(provider, "expected configured Voyage embedding provider");
+  expect(voyageMemoryEmbeddingProviderAdapter.resolveIndexModel?.("voyage/voyage-3")).toBe(
+    provider.model,
+  );
   expect(provider.maxInputTokens).toBe(32000);
   await expect(provider.embedBatch([{ text: "first" }, "second"])).resolves.toEqual(vectors);
   expect(received).toEqual([
@@ -191,7 +194,6 @@ it("clamps polling and avoids status fetch after expiry", async ({ signal }) => 
   const rejection = expect(result).rejects.toThrow("voyage batch batch-0 timed out after 1000ms");
   const settled = Promise.allSettled([result, rejection]);
   try {
-    // The polling owner logs immediately before arming its wait; submission may span I/O turns.
     await withinTest(
       awaitGateBeforeSettlement(polling.promise, result, "Voyage batch settled before polling"),
       signal,

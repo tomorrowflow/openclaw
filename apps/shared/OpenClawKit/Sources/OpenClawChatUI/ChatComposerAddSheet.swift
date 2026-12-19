@@ -66,6 +66,7 @@ struct ChatPickerAttachmentFocus: ViewModifier {
 struct ChatComposerAddSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let isAttachmentInputEnabled: Bool
+    let onCloseButton: () -> Void
     let onAttachPhotos: ([PHAsset]) -> Void
     let onClose: (ChatComposerAddFollowUp?) -> Void
     let onBranchSwitch: () -> Void
@@ -239,7 +240,7 @@ struct ChatComposerAddSheet: View {
                     }
                 }
                 if Self.showsCloseButton(for: self.path) {
-                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close") { self.onClose(nil) }
+                    OpenClawSheetCloseItem(identifier: "chat-composer-add-close", action: self.onCloseButton)
                 }
             }
             .navigationDestination(for: Route.self) { route in
@@ -612,7 +613,7 @@ private struct ChatComposerPhotoRow: View {
         }
     }
 
-    private static let tileShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private static let tileShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     private static func photoLabel(_ asset: PHAsset) -> Text {
         if asset.mediaType == .video {

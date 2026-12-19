@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -93,9 +94,7 @@ it.skipIf(process.platform === "win32")(
       if (Number.isInteger(descendantPid) && descendantPid > 0) {
         try {
           process.kill(descendantPid, "SIGKILL");
-        } catch {
-          /* Already retired. */
-        }
+        } catch {}
       }
     }
   },
@@ -155,12 +154,12 @@ it.each([false, true])(
   "charges interrupt settlement against cleanup budget (exhausted: %s)",
   async (exhausted) => {
     const controller = new AbortController();
-    // Model settlement time without charging unrelated runner scheduling delays.
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const run = runFixture(
         async () => {
           controller.abort(new Error("interrupted fixture"));
+          await setImmediate();
           vi.setSystemTime(Date.now() + (exhausted ? 240 : 80));
           throw controller.signal.reason;
         },

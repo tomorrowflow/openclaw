@@ -13,7 +13,6 @@ const SANDBOX_DOCKER_ENV_TARGET_IDS = new Set([
   "agents.entries.*.sandbox.docker.env.*",
 ]);
 
-/** Classifies authored config credentials for Doctor and secrets audit. */
 export function classifyConfigSecretTarget(
   config: OpenClawConfig,
   target: DiscoveredConfigSecretTarget,

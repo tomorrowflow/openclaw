@@ -56,7 +56,7 @@ With `reuse_evidence=true`:
 - Within **two minutes**, scan at most **100** recent runs, probe at most **40** target receipt inventories, and fully validate at most **five** matching receipts per role. Nonmatching inventories do not spend full-validation budget.
 - Empty-string inputs equal absent inputs (GitHub omits them from `github.event.inputs`); nonempty defaults and candidate descriptor bytes match exactly.
 - Raw successful children, or failed children accepted by current Q grants, may come from failed, cancelled, or active parents at the same Q or across Q. Independent Q requires authenticated tooling lineage; the original producer Q is not relabeled.
-- Logs identify reuse, evaluated rejections, skipped runs, and fresh dispatches. Current-parent adoption witness/immutable plan bind each selection.
+- A job- or step-scoped waiver does not prevent fresh dispatch on a reuse miss. A lookup or policy error is not a miss and blocks dispatch if no verified receipt was found. Logs distinguish reuse, rejected evidence, and fresh dispatch. The current-parent adoption witness and immutable plan bind each selection.
 - Admitted P evaluates retained evidence using the candidate and pinned Q grants. A whole-child waiver does not require any run. Frozen Q still supplies dispatch inputs.
 - Collectors/final verification recheck live attempt/conclusion, tooling lineage, inputs, artifact identity/digest/expiry, and successful trusted seal/upload. A newer attempt invalidates reuse; never rerun an adopted child to repair collection.
 - Current-parent source/publication admission, successful-parent changelog reuse, and artifact producers' sealed receipts are unchanged.
@@ -72,6 +72,7 @@ fail_on_regression=false
 gh workflow run openclaw-performance.yml \
   --repo openclaw/openclaw \
   --ref main \
+  -f mode=qa-lab \
   -f target_ref=<code-sha> \
   -f profile=release \
   -f repeat=3 \
@@ -80,8 +81,8 @@ gh workflow run openclaw-performance.yml \
   -f fail_on_regression="$fail_on_regression"
 ```
 
-- No separate mandatory prepublish wait for this beta signal. Compare available Kova, gateway-startup, and CLI-startup metrics with earlier release evidence/clawgrit before publish/closeout; record regressions and investigate product impact.
-- Stable/full needs blocking performance, subject only to checked-in policy's exact Kova grants. Retain failed reports; record waived work separately from passing tests.
+- No separate mandatory prepublish wait for this beta signal. Compare available QA Lab, gateway-startup, and CLI-startup metrics with earlier release evidence/clawgrit before publish/closeout; record regressions and investigate product impact.
+- Stable/full needs blocking performance, subject only to checked-in policy’s exact performance grants. Retain failed reports; record waived work separately from passing tests.
 - `npm-beta-v1` defers performance. Every selected child still needs terminal evidence and proof of artifact-only publication.
 
 ### Admit and dispatch the exact tuple

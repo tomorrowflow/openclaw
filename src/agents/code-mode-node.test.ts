@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import { symlink } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -120,8 +121,24 @@ async function runNodeProbe(
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
     const trace = path.join(directory, "threads");
-    const fixture = new URL(workerUrl);
+    let fixture = new URL(workerUrl);
     if (traceThreads) {
+      // Keep TypeScript loader work under strace out of the first cell's execution budget.
+      const { build } = await import("esbuild");
+      const outfile = path.join(directory, "watchdog.mjs");
+      await symlink(
+        fileURLToPath(new URL("../../node_modules", import.meta.url)),
+        path.join(directory, "node_modules"),
+      );
+      await build({
+        entryPoints: [fileURLToPath(workerUrl)],
+        outfile,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        packages: "external",
+      });
+      fixture = pathToFileURL(outfile);
       fixture.searchParams.set("threadTrace", trace);
     }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {
@@ -202,6 +219,13 @@ it.each([
     expect.stringMatching(/^code-mode-node:/),
   );
   expect(onBoundary).toHaveBeenCalledTimes(calls);
+});
+
+it("marks MCP declarations supplied without provenance by an executor", async () => {
+  const result = await execute('return (await API.read("mcp/home.d.ts")).bytes;', {
+    apiFiles: [{ path: "mcp/home.d.ts", content: "fixture", bytes: 7 }],
+  });
+  expect(result).toMatchObject({ status: "completed", networkContentObserved: true });
 });
 
 it("bounds a worker that never acknowledges input and admits a healthy successor", async () => {
@@ -311,8 +335,6 @@ it.skipIf(process.platform !== "linux")(
 );
 
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
-  // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.
-  // A standalone process exercises native OOM without changing the test runner's V8 flags.
   const observed = await runNodeProbe(`
       let boundaries = 0;
       let failure;
@@ -352,11 +374,9 @@ it("reports heap exhaustion, recovers, and bounds captured output below the heap
     result: { error: expect.stringContaining("Inspect any completed actions before retrying") },
   });
 });
-// Bun lacks V8's GCProfiler and --expose_gc; native OOM is covered above.
 it.skipIf(Boolean(process.versions.bun))(
   "stops sustained near-limit major collections even with zero reported duration and recovers",
   async () => {
-    // Keep retained allocations live and measure occupancy after native collections.
     const pressureSource = `
       const data = globalThis.retained = [];
       collectGarbage();
@@ -428,7 +448,6 @@ it.each([
             return;
           }
           const result = waiting(outcome);
-          // Pressure must spare live continuations even while their task is idle.
           channel("openclaw.memory.critical").publish({});
           expect(await resume(result)).toMatchObject({
             status: "completed",
@@ -465,7 +484,6 @@ it("interrupts guest execution after an async yield and recovers the worker", as
       { executionTimeoutMs: 30 },
     ),
   ).toMatchObject(guestTimeout);
-  // Includes cold Worker startup, but must not spend the 5 s wall budget.
   expect(performance.now() - started).toBeLessThan(2_000);
   expectComplete(await execute("return 42"), "42");
 });

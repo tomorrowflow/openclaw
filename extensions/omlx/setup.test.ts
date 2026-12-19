@@ -192,7 +192,6 @@ describe("oMLX setup through the inference catalog", () => {
       models: [
         { id: "custom-chat", contextWindow: 8_192 },
         { id: modelId, contextWindow: 32_768 },
-        // No model_type: unknown, which is offered as chat.
         { id: "unclassified", contextWindow: 32_768 },
       ],
     });
@@ -263,6 +262,32 @@ describe("oMLX setup through the inference catalog", () => {
       }),
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports all advertised IDs even when eligibility and field spellings differ", async () => {
+    fixture([
+      null,
+      { model_name: " alternate ", model_type: "llm" },
+      { modelName: "voice", model_type: "tts" },
+      { model: "disabled", enabled: false },
+      { id: "chosen", model: "other" },
+    ]);
+    await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+      provider: { models: expect.arrayContaining([expect.objectContaining({ id: "alternate" })]) },
+      outcomes: [
+        {
+          status: "ready",
+          modelIdCatalog: { modelIds: ["alternate", "voice", "disabled", "chosen"] },
+        },
+      ],
+    });
+  });
+
+  it("reports unavailable for a nonempty list without model IDs", async () => {
+    fixture([null, {}, { id: " " }]);
+    await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+      outcomes: [{ status: "unavailable" }],
+    });
   });
 
   it.each([{ models: [] }, { models: [rows[0], rows[3]] }])(

@@ -73,6 +73,30 @@ describe("resolveThinkingDefault", () => {
     expect(resolveFor("fixture", "reasoning-model", { agentId: "alpha" })(cfg)).toBe(expected);
   });
 
+  it.each([
+    [false, "off"],
+    [undefined, "high"],
+  ] as const)("isolates a declared fallback's thinking override (%s)", (thinking, expected) => {
+    const cfg = {
+      ...configFor("custom", "https://custom.example/v1", {
+        models: [modelDefinition("model"), modelDefinition("custom/model")],
+      }),
+      ...config(
+        { models: modelThinking("custom/custom/model", "high") },
+        {
+          model: { primary: "custom/model", fallbacks: ["custom/custom/model"] },
+          models: {
+            ...modelThinking("custom/model", "low"),
+            ...(thinking === undefined ? {} : modelThinking("custom/custom/model", thinking)),
+          },
+        },
+      ),
+    };
+    const agent = { agentId: "alpha" };
+    expect(resolveFor("custom", "model", agent)(cfg)).toBe("low");
+    expect(resolveFor("custom", "custom/model", agent)(cfg)).toBe(expected);
+  });
+
   it("accepts legacy duplicated OpenRouter keys for per-model thinking", () => {
     const model = "openrouter/hunter-alpha";
     const cfg = config({ models: modelThinking(`openrouter/${model}`, "high") });
@@ -987,7 +1011,6 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         cfg,
         provider: "qwen",
         model: modelId,
-        // The caller has selected this wire row; preserve its identity with the prepared profile.
         catalogResolver: () => row,
         agentRuntime: "openclaw",
         providerPolicySource: registry,
@@ -1117,7 +1140,6 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           cfg,
           provider: "qwen",
           model: qwen4ModelId,
-          // The caller has selected this wire row; preserve its identity with the prepared profile.
           catalogResolver: () => qwen4Row,
           agentRuntime: "openclaw",
           providerPolicySource: registry,

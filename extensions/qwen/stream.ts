@@ -1,5 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { streamSimple } from "openclaw/plugin-sdk/llm";
+import {
+  clampThinkingLevel,
+  resolveOpenAIModelReasoningEfforts,
+  resolveOpenAIRequestReasoning,
+  streamSimple,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   normalizeProviderId,
@@ -96,7 +101,6 @@ function resolveQwenStreamProviderId(ctx: ProviderWrapStreamFnContext): string |
   if (endpoint.endpointClass !== "modelstudio-native") {
     return undefined;
   }
-  // Custom names keep their identity; the physical endpoint selects payload constraints.
   return endpoint.hostname === new URL(QWEN_TOKEN_PLAN_CN_BASE_URL).hostname ||
     endpoint.hostname === new URL(QWEN_TOKEN_PLAN_GLOBAL_BASE_URL).hostname
     ? QWEN_TOKEN_PLAN_PROVIDER_ID
@@ -135,8 +139,6 @@ function patchQwenEffortPayload(
   modelGeneration: "3.8" | "4",
 ): void {
   delete payload.thinking;
-  // An explicit token budget owns reasoning depth; Qwen rejects it together
-  // with reasoning_effort. Preserve caller budgets instead of overriding them.
   if (!enableThinking || payload.thinking_budget !== undefined) {
     delete payload.reasoning_effort;
     return;
@@ -208,6 +210,39 @@ function patchTokenPlanGlmPayload(
   }
 }
 
+// Resolve configured effort once. Replacement payloads may choose another allowed
+// wire value but must not restore a disabled scalar or an excluded downgrade.
+function configuredGlm5Effort(model: Parameters<StreamFn>[0], level: QwenThinkingLevel) {
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  const map = model.thinkingLevelMap;
+  if (!efforts && !map && !asOptionalObjectRecord(model.compat)?.reasoningEffortMap) {
+    return undefined;
+  }
+  const logical = model.id === "glm-5" ? model : { ...model, id: "glm-5" };
+  const requested =
+    level && level !== "adaptive" && map?.[level] === null
+      ? clampThinkingLevel(logical, level)
+      : level;
+  const resolved = resolveOpenAIRequestReasoning(logical, requested);
+  const selected = normalizeQwenThinkingLevel(resolved.effort);
+  const excluded = (value: QwenThinkingLevel) =>
+    value && value !== "adaptive" && value !== selected && map?.[value] === null;
+  return {
+    selected,
+    enabled: resolved.thinkingEnabled,
+    constrain(payload: Record<string, unknown>, raw: unknown) {
+      const effort = payload.reasoning_effort;
+      if (
+        excluded(normalizeQwenThinkingLevel(raw)) ||
+        excluded(normalizeQwenThinkingLevel(effort)) ||
+        (efforts && (typeof effort !== "string" || !efforts.includes(effort)))
+      ) {
+        delete payload.reasoning_effort;
+      }
+    },
+  };
+}
+
 function readQwenThinkingFormatFromModel(
   model: Parameters<StreamFn>[0],
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
@@ -227,7 +262,6 @@ function createQwenThinkingPayloadPatch(
   sourceApi: ProviderWrapStreamFnContext["sourceApi"],
 ): Parameters<typeof createPayloadPatchStreamWrapper>[1] {
   return ({ payload: payloadObj, model, options }) => {
-    // Thinking-only Token Plan models reject disabled thinking, including /think off.
     const effectiveThinkingLevel = resolveQwenThinkingLevel(thinkingLevel, options);
     const enableThinking =
       forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
@@ -239,7 +273,6 @@ function createQwenThinkingPayloadPatch(
     } else {
       payloadObj.enable_thinking = enableThinking;
     }
-    // A prepared logical contract owns mapping; physical IDs are a standalone fallback.
     const qwenGeneration = tokenPlanContract
       ? tokenPlanContract.family === "qwen"
         ? tokenPlanContract.modelGeneration
@@ -252,15 +285,10 @@ function createQwenThinkingPayloadPatch(
     if (qwenGeneration && effectiveThinkingFormat === undefined) {
       patchQwenEffortPayload(payloadObj, effectiveThinkingLevel, enableThinking, qwenGeneration);
     } else if (tokenPlanContract?.family === "deepseek-v4") {
-      // DashScope's OpenAI endpoint uses enable_thinking, while DeepSeek V4
-      // also requires replay reasoning_content and high/max effort mapping.
       patchTokenPlanDeepSeekV4Payload(payloadObj, effectiveThinkingLevel, enableThinking);
     } else if (tokenPlanContract?.family === "kimi") {
-      // Final Token Plan constraints own Kimi replay after caller hooks and
-      // tool-choice normalization; this pass only strips generic fields.
       patchTokenPlanKimiPayload(payloadObj, false);
     } else if (tokenPlanContract?.family === "glm") {
-      // GLM accepts OpenClaw's reasoning levels directly; only GLM 5.2 accepts max.
       patchTokenPlanGlmPayload(
         payloadObj,
         effectiveThinkingLevel,
@@ -300,7 +328,6 @@ export function createQwenThinkingWrapper(
 }
 
 export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
-  // Simple completions use dispatch aliases; payload policy follows the original wire API.
   const sourceApi = ctx.sourceApi ?? ctx.model?.api;
   if (sourceApi && sourceApi !== "openai-completions") {
     return undefined;
@@ -322,16 +349,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     ? undefined
     : resolveQwenThinkingContract(streamProviderId, ctx.modelId);
   const tokenPlanProvider = isQwenTokenPlanProviderId(streamProviderId);
-  // The picker catalog is intentionally curated; direct Token Plan refs still
-  // need provider constraints unless an explicit transport format owns them.
   const useWireConstraints =
     (tokenPlanProvider || tokenPlanContract?.family === "qwen") &&
     !explicitLegacyThinkingFormat &&
     thinkingFormat === undefined;
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);
   if (useWireConstraints) {
-    // One wrapper owns defaults before the caller and wire constraints afterward.
-    // A generic replacement patch would overwrite the caller's chosen effort again.
     const underlying = ctx.streamFn ?? streamSimple;
     const thinkingLevel = ctx.thinkingLevel;
     const wireSourceApi = ctx.sourceApi;
@@ -349,9 +372,15 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
       ) {
         return underlying(model, context, options);
       }
-      const requestedThinkingLevel = resolveQwenThinkingLevel(thinkingLevel, options);
+      const level = resolveQwenThinkingLevel(thinkingLevel, options);
+      const glm5 =
+        tokenPlanContract?.family === "glm" && ctx.modelId === "glm-5"
+          ? configuredGlm5Effort(model, level)
+          : undefined;
+      const requestedThinkingLevel = glm5 ? glm5.selected : level;
       const requestedEnableThinking =
-        forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+        glm5?.enabled ??
+        (forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options }));
       return underlying(model, context, {
         ...options,
         onPayload: wrapProviderPayloadHook(
@@ -425,6 +454,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                     tokenPlanContract.supportsMax,
                   );
                 }
+                glm5?.constrain(payload, rawThinkingLevel);
               } else {
                 delete payload.thinking;
                 delete payload.reasoning_effort;
@@ -438,6 +468,11 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
             const payloadObj = asPayloadRecord(payload);
             if (payloadObj) {
               patchPayload({ payload: payloadObj, model, context, options });
+              if (glm5) {
+                payloadObj.enable_thinking = requestedEnableThinking;
+                patchTokenPlanGlmPayload(payloadObj, glm5.selected, requestedEnableThinking, false);
+                glm5.constrain(payloadObj, glm5.selected);
+              }
             }
           },
         ),

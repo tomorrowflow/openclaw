@@ -181,7 +181,6 @@ describe("CLI stream-json output limit", () => {
       try {
         expect(managedRun.cancel).toHaveBeenCalledWith("manual-cancel");
       } finally {
-        // Let the baseline finish too; a missing cancel must fail without hanging.
         exited.resolve();
         await failure;
       }
@@ -201,7 +200,6 @@ describe("CLI stream-json output limit", () => {
     let yielded = 0;
     let closed = false;
     let aborted = false;
-    // Plugin transports still resolve the backend executable; keep that off the host PATH.
     context.preparedBackend.backend.command = process.execPath;
     context.executionTarget = {
       kind: "plugin",
@@ -211,7 +209,6 @@ describe("CLI stream-json output limit", () => {
         });
         try {
           yield { type: "system", subtype: "init", session_id: "native-first-turn" };
-          // The baseline keeps pulling these records after the turn is already lost.
           while (yielded < 12) {
             yielded += 1;
             yield record;
@@ -229,9 +226,7 @@ describe("CLI stream-json output limit", () => {
       reason: "format",
       message: streamJsonOutputLimitErrorText("line", maxPendingLineChars),
     });
-    // No tool ran, so model fallback may replay the prompt.
     expect(hasModelFallbackStop(failure)).toBe(false);
-    // The fallback retry resumes this refused first turn's native session.
     expect(context.params.persistStoppedFirstCliSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: "native-first-turn" }),
     );
@@ -267,7 +262,6 @@ describe("CLI stream-json output limit", () => {
     expect(failure).toMatchObject({
       message: streamJsonOutputLimitErrorText("line", maxPendingLineChars),
     });
-    // Another model replaying the prompt would run the completed tool again.
     expect(hasModelFallbackStop(failure)).toBe(true);
   });
 });

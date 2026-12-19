@@ -13,7 +13,6 @@ import type { SandboxContext } from "./sandbox/types.js";
 import { resolveSessionSkillResourceCatalog } from "./session-placement-skill-resources.js";
 import { getAgentWorkspaceAccess, WorkspaceAccessUnavailableError } from "./workspace-access.js";
 
-/** Bind already-admitted identities to the filesystem owner for this attempt. */
 export function prepareInstalledSkillCatalog(params: {
   snapshot: SkillSnapshot | undefined;
   workspaceDir: string;
@@ -46,7 +45,6 @@ export function prepareInstalledSkillCatalog(params: {
       (skill) =>
         !skill.disableModelInvocation &&
         (!fallback || fallback.has(skill.name)) &&
-        // Legacy snapshots cannot identify renamed secret owners reliably.
         (!unavailableOwners || keys.get(skill.name) !== undefined) &&
         !isSkillSecretOwnerUnavailable(keys.get(skill.name) ?? skill.name),
     )

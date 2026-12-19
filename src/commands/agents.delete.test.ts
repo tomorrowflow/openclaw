@@ -226,6 +226,21 @@ describe("agents delete command", () => {
     expectNoLocalMutation();
   });
 
+  it("does not delete a different agent when given a display name", async ({ state }) => {
+    const cfg = agentConfig({
+      entries: { main: {}, ops: {}, "ops-cn": { name: "Ops 中文" } },
+    });
+    const sessions = { "agent:ops:main": session("ops") };
+    await state.setup({ cfg, sessions });
+
+    await removeAgent({ id: "Ops 中文", json: true });
+
+    expectJsonFailure(expect.stringContaining('Agent "Ops 中文" not found'));
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expectNoLocalMutation();
+    expectSessionStore(cfg, sessions);
+  });
+
   it.for(["invalid id", "sole agent", "inherited-auth owner"] as const)(
     "rejects deletion of %s before mutation",
     async (kind, { state }) => {
@@ -307,6 +322,17 @@ describe("agents delete command", () => {
     expect(readAgentDeletionJournal("alpha")).toBeUndefined();
     expect(readExecApprovalsSnapshot()).toEqual(approvals);
     expectSessionStore(cfg, sessions);
+  });
+
+  it("waits for the Gateway deletion receipt beyond the normal RPC deadline", async ({ state }) => {
+    await state.setup();
+    gatewayMocks.callGateway.mockResolvedValue({ removedBindings: 0, removed: [], failed: [] });
+    await removeAgent();
+    expect(gatewayMocks.callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ method: "agents.delete", timeoutMs: null }),
+    );
+    expect(runtime.log).toHaveBeenCalledWith("Deleted agent: ops");
+    expectNoLocalMutation();
   });
 
   it.for(["remote target", "established WebSocket"] as const)(
@@ -586,7 +612,6 @@ describe("agents delete command", () => {
   it.for(["files gone", "directory remains", "unknown id"] as const)(
     "retires an unconfigured agent that is still registered (%s)",
     async (shape, { state }) => {
-      // A retired agent removed from config by hand keeps its registry row.
       await state.setup();
       const agentDir = path.join(state.stateDir, "agents", "retired", "agent");
       if (shape !== "unknown id") {
@@ -600,7 +625,6 @@ describe("agents delete command", () => {
         const confirm = vi.fn(async () => false);
         wizardMocks.createClackPrompter.mockReturnValue({ confirm });
         await agentsDeleteCommand({ id: "retired" });
-        // Nothing is removed silently: the prompt names the remaining directory.
         expect(confirm).toHaveBeenCalledWith(
           expect.objectContaining({
             message: expect.stringMatching(
@@ -610,14 +634,12 @@ describe("agents delete command", () => {
         );
         expect(registeredAgentIds()).toContain("retired");
         expectNoLocalMutation();
-        // Confirming moves the named directory to Trash and removes the registration.
         confirm.mockResolvedValue(true);
         await agentsDeleteCommand({ id: "retired" });
         expect(moveToTrash.mock.calls.map(([target]) => target)).toContain(agentDir);
         expect(registeredAgentIds()).not.toContain("retired");
         return;
       }
-      // Doctor's state migration reports the missing store on every run until it is retired.
       const skipped = async () =>
         (await migrateLegacyMediaPersistence({ env: process.env })).warnings.filter((warning) =>
           warning.startsWith("Skipped missing registered agent database"),
@@ -641,7 +663,6 @@ describe("agents delete command", () => {
       expect(configMocks.replaceConfigFile).not.toHaveBeenCalled();
       expect(registeredAgentIds()).not.toContain("retired");
       expect(readAgentDeletionJournal("retired")?.cleanupCompleted).toBe(true);
-      // One cleanup, then silence.
       for (let run = 0; run < 2; run += 1) {
         expect(await skipped()).toEqual([]);
       }
@@ -651,8 +672,6 @@ describe("agents delete command", () => {
   it.for(["own workspace", "workspace now used by ops"] as const)(
     "deletes the recorded files of a retired agent after a keep-files deletion (%s)",
     async (shape, { state }) => {
-      // A keep-files deletion keeps the registration; its journal is the only record of a
-      // custom workspace once config no longer names the agent.
       await state.setup();
       const agentDir = path.join(state.stateDir, "agents", "retired", "agent");
       const workspace = path.join(
@@ -681,7 +700,6 @@ describe("agents delete command", () => {
       const trashed = moveToTrash.mock.calls.map(([target]) => target);
       expect(registeredAgentIds()).not.toContain("retired");
       if (shape === "workspace now used by ops") {
-        // A surviving agent's workspace is never trashed.
         expect(trashed).not.toContain(workspace);
         return;
       }
@@ -695,7 +713,6 @@ describe("agents delete command", () => {
   it("shows Doctor's restore-first warning for a held store before confirming", async ({
     state,
   }) => {
-    // Lost deletion history: Doctor reconstructs it and holds the retired agent's store back.
     await state.setup();
     const storePath = path.join(
       state.stateDir,
@@ -719,12 +736,10 @@ describe("agents delete command", () => {
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: restoreFirst }));
     expect(registeredAgentIds()).toContain("retired");
     expectNoLocalMutation();
-    // A store outside Doctor's holds keeps the ordinary confirmation.
     await agentsDeleteCommand({ id: "ops" });
     expect(confirm).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: 'Delete agent "ops" and prune workspace/state?' }),
     );
-    // --force prints the same warning and proceeds.
     await removeAgent({ id: "retired", json: true });
     expect(runtime.error).toHaveBeenCalledWith(restoreFirst);
     expect(registeredAgentIds()).not.toContain("retired");

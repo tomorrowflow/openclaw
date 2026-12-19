@@ -60,7 +60,6 @@ async function patchCliSessionBindingInStore(
   await patchSessionEntryCore(
     { agentId: params.agentId, sessionKey, storePath },
     (entry) => {
-      // Native ids can survive reset. Publication belongs to the exact local lifecycle/writer.
       if (!sameCliSessionWriter(entry, expected)) {
         return null;
       }
@@ -128,7 +127,6 @@ async function patchCliSessionForkBinding(
   });
 }
 
-/** Arm a checkpointed fork before retrying a stalled resume. */
 export async function armCliSessionForkInStore(
   params: CliSessionForkStoreParams & Required<Pick<CliSessionStoreTarget, "sessionStore">>,
 ): Promise<SessionEntry | undefined> {
@@ -137,7 +135,6 @@ export async function armCliSessionForkInStore(
   );
 }
 
-/** The admitted CLI lane owns launch; only a distinct native successor consumes the durable marker. */
 export function buildCliSessionForkRunParams(
   params: CliSessionForkStoreParams &
     (
@@ -213,7 +210,6 @@ export function buildCliSessionForkRunParams(
   };
 }
 
-/** A native result can update continuity only for the binding it resumed. */
 function getResumedCliSessionBinding(
   entry: SessionEntry,
   provider: string,
@@ -223,7 +219,6 @@ function getResumedCliSessionBinding(
   return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
 }
 
-/** Compaction rewrites the native transcript, not its account, cursor, or reuse fingerprints. */
 export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
@@ -234,7 +229,6 @@ export async function persistCliCompactionCheckpoint(
   const checkpointId = params.binding.resumeCheckpointId;
   let compactionAnchor: CliSessionBinding["compactionAnchor"];
   if (checkpointId && params.sessionKey && params.storePath) {
-    // The backend reported a forkable summary. Pair its native pin with the copied transcript.
     try {
       const reader = prepareSessionTranscriptHydration({
         agentId: params.agentId,
@@ -244,7 +238,6 @@ export async function persistCliCompactionCheckpoint(
       });
       const tail = await reader.readRecentActiveEvents(2);
       const tip = tail.at(-1);
-      // Stop saves the streamed answer locally. Native compaction can cover its input alone.
       const last =
         isIndexedSessionEntry(tip) && tip.type === "message" && isStoppedPartialMessage(tip.message)
           ? tail.at(-2)
@@ -253,7 +246,6 @@ export async function persistCliCompactionCheckpoint(
         compactionAnchor = { checkpointId, entryId: last.id };
       }
     } catch {
-      // Compaction already succeeded. Keep the new pin even when local replay is unavailable.
       createSubsystemLogger("agents/cli-runner").warn(
         "Could not anchor the native summary in local history",
       );
@@ -338,7 +330,6 @@ export async function settleCliSessionResult(
   }
 }
 
-/** Publish native continuity before the placement owner releases its session lane. */
 export async function persistCliSessionBindingResult(
   params: CliSessionStoreTarget & {
     result: EmbeddedAgentRunResult;
@@ -369,7 +360,6 @@ export async function persistCliSessionBindingResult(
         if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
-        // Preserved completions acknowledge input only in the native session they resumed.
         setCliSessionBinding(entry, params.provider, { ...binding, transcriptCursor });
         return true;
       },
@@ -386,11 +376,6 @@ export async function persistCliSessionBindingResult(
   });
 }
 
-/**
- * A directly stopped first turn has no settled result, but its flushed native session is
- * the chat's only continuity. The turn owner still guards the write; caller abort does not,
- * and an existing binding is never replaced.
- */
 export async function persistStoppedFirstCliSessionInStore(
   params: CliSessionStoreTarget & {
     binding: CliSessionBinding;
@@ -417,7 +402,6 @@ export async function persistStoppedFirstCliSessionInStore(
   });
 }
 
-/** Clears a failed/invalid native binding; a turn owner supplies its exact commit guard. */
 export async function clearCliSessionInStore(
   params: CliSessionStoreTarget & {
     expectedSessionId?: string;
@@ -456,7 +440,6 @@ export async function clearCliSessionInStore(
   return await patchCliSessionBindingInStore({
     ...params,
     expectedSession: { ...entry, sessionId: params.expectedSessionId ?? entry.sessionId },
-    // Pre-run compaction can seed its known row; post-run clears never recreate a deleted session.
     fallbackEntry: params.expectedSessionId ? undefined : entry,
     update: clearEntry,
     onCommitted: clearCachedEntries,

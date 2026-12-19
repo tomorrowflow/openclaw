@@ -159,7 +159,12 @@ export function createTelegramApi(options: {
       } else if (method === "getMe") {
         succeedTelegram(res, options.bot);
       } else if (method === "getUpdates") {
-        updates.poll(res);
+        // An empty startup probe must complete before the worker begins long polling.
+        if (body.timeout === 0 && updates.pendingUpdates.length === 0) {
+          succeedTelegram(res, []);
+        } else {
+          updates.poll(res);
+        }
       } else if (method === "getChat") {
         succeedTelegram(res, { ...options.chat, ...options.chatDetails });
       } else if (method === "sendMessage") {
@@ -168,6 +173,9 @@ export function createTelegramApi(options: {
           date: options.now?.() ?? 1_754_000_000,
           chat: options.chat,
           text: body.text,
+          ...(body.message_thread_id !== undefined
+            ? { message_thread_id: body.message_thread_id, is_topic_message: true }
+            : {}),
         });
       } else {
         succeedTelegram(res);

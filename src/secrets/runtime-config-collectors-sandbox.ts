@@ -1,4 +1,3 @@
-/** Collects agent-scoped sandbox SecretRefs (SSH material, container env) during runtime preparation. */
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntriesWithSource, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import { resolveSandboxScope } from "../agents/sandbox/config.js";
@@ -77,7 +76,6 @@ function readSandboxSettings(
   };
 }
 
-/** Collects sandbox secret inputs once for every agent whose current sandbox can consume them. */
 export function collectAgentSandboxAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;

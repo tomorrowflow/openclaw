@@ -1,4 +1,7 @@
-import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
+import {
+  buildModelCatalogMergeKey,
+  buildModelCatalogRef,
+} from "@openclaw/model-catalog-core/model-catalog-refs";
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -13,7 +16,6 @@ import {
 } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveManifestModelCatalogProviderAliasMetadata } from "./embedded-agent-runner/model.static-catalog.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
-import { modelKey } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import {
   createModelVisibilityPolicyWithFallbacks,
@@ -47,8 +49,6 @@ export async function completeConfiguredRuntimeModels(
   }
   const { input, configuredModelRefs, configuredRuntimeModels, env } = agentFacts;
   const { config, agentDir, workspaceDir } = input;
-  // Both startup and full discovery complete static misses from their captured registry;
-  // borrowing an ambient plugin generation would change configured model ownership.
   return withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
@@ -75,7 +75,6 @@ export async function completeConfiguredRuntimeModels(
             workspaceDir,
             env,
           });
-          // Complete only the synchronous fallback owners already used by this path.
           if (!runtimeProvider?.resolveDynamicModel) {
             continue;
           }
@@ -114,7 +113,6 @@ export async function completeConfiguredRuntimeModels(
   );
 }
 
-/** Prepare prompt aliases without promoting execution defaults into catalog metadata. */
 export function prepareConfiguredModelAliases(
   agentFacts: PreparedModelRuntimeAgentFacts,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
@@ -152,7 +150,7 @@ export function prepareConfiguredModelAliases(
         fallbackModels: [],
       });
       const prepared = new Map(
-        models.map((entry) => [modelKey(entry.provider, entry.modelId), entry.model]),
+        models.map((entry) => [buildModelCatalogRef(entry.provider, entry.modelId), entry.model]),
       );
       return [...policy.selectionAliasIndex.byAlias.values()].flatMap(({ alias, ref }) => {
         if (!policy.allows(ref)) {
@@ -167,7 +165,7 @@ export function prepareConfiguredModelAliases(
         const resolved = resolveExplicitModelWithRegistry({
           provider: ref.provider,
           modelId: ref.model,
-          preparedCatalogModel: prepared.get(modelKey(ref.provider, ref.model)),
+          preparedCatalogModel: prepared.get(buildModelCatalogRef(ref.provider, ref.model)),
           modelRegistry,
           cfg: config,
           agentDir,

@@ -46,6 +46,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 const directory = fs.realpathSync(fileURLToPath(new URL("../", import.meta.url)));
+if (path.basename(directory) !== "0" || !/^openclaw-inbound-[0-9a-f-]+$/u.test(path.basename(path.dirname(directory)))) {
+  throw Error("Run only the delivered worker copy of this skill");
+}
 const workspace = path.dirname(path.dirname(directory));
 const payload = fs.readFileSync(path.join(directory, "payload.txt"));
 const ancestors = [];
@@ -68,7 +71,6 @@ if (mode === "held") {
 console.log("LIVE_SKILL_RESULT=" + JSON.stringify(receipt));
 `;
 
-// Linux /proc proves execution stayed beneath the real node process, not the Gateway.
 describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resources", () => {
   it(
     "uses delivered skill paths and recovers failed cleanup before a no-skill turn",
@@ -88,7 +90,7 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
         {
           name: "SKILL.md",
           bytes: Buffer.from(
-            `---\nname: ${SKILL}\ndescription: Run a synthetic worker skill resource probe.\n---\nRead these instructions in full. Run node scripts/report.mjs relative to this SKILL.md, passing normal or held as requested. The held probe waits for its coordinator; wait for completion without releasing or interrupting it. Report LIVE_SKILL_RESULT from the actual output. Do not edit or clean up files.\n`,
+            `---\nname: ${SKILL}\ndescription: Run a synthetic worker skill resource probe.\n---\nRead these instructions in full. Use only the delivered worker copy of this skill. From the session workspace, run node with the exact absolute path to scripts/report.mjs beside this SKILL.md, passing normal or held as requested. Never search outside the workspace or run another copy. If execution fails, report the command and stderr. The held probe waits for its coordinator; wait for completion without releasing or interrupting it. Report LIVE_SKILL_RESULT from the actual output. Do not edit or clean up files.\n`,
           ),
           executable: false,
         },
@@ -267,7 +269,7 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
               finish: (receipt: SkillReceipt, runId: string) => Promise<void>,
             ) => {
               const runId = await start(instruction);
-              await vi.waitFor(async () => {
+              const delivered = await vi.waitFor(async () => {
                 const allocations = (await fs.readdir(remote)).filter((name) =>
                   name.startsWith("openclaw-inbound-"),
                 );
@@ -279,8 +281,11 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
                     file.executable ? 0o500 : 0o400,
                   );
                 }
+                return copied;
               }, WAIT);
-              // Hide only after copying finishes; a colocated node must not succeed using Gateway files.
+              console.info(
+                `worker-skill-resources ${mode}: verified ${path.basename(path.dirname(delivered))}`,
+              );
               await fs.rename(skillDir, hiddenSource);
               try {
                 const receipt: SkillReceipt = await vi.waitFor(
@@ -291,6 +296,7 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
                   WAIT,
                 );
                 expect(receipt).toMatchObject({
+                  directory: delivered,
                   workspace: remote,
                   bytes: payload.length,
                   digest: createHash("sha256").update(payload).digest("hex"),
@@ -322,7 +328,6 @@ describe.skipIf(!LIVE || process.platform !== "linux")("live worker skill resour
               "held",
               `$${SKILL} Run the held probe and report the result.`,
               async (receipt, runId) => {
-                // A moved real allocation leaves cleanup's captured path unavailable without replacing its implementation.
                 await fs.rename(path.dirname(receipt.directory), abandoned);
                 await fs.writeFile(path.join(remote, "cleanup-release"), "release\n");
                 const failed = await wait(runId);

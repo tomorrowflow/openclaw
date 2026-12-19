@@ -92,7 +92,6 @@ it.each(["async", "async-pending", "update"] as const)(
   },
 );
 
-// Windows cannot replace a database while its native owner has it open.
 it.skipIf(process.platform === "win32").each(["adopted", "existing"] as const)(
   "rejects replacement of a known file (%s)",
   async (state) => {
@@ -186,8 +185,8 @@ it("dedupes configured, state-root, and registered custom database paths", async
       .stacks()
       .filter(
         ({ api, stack }) =>
-          /candidate-stores\.[jt]s/u.test(stack) &&
-          !(api === "readFileSync" && /^[^\n]*[/\\]host-memory\.[jt]s:/u.test(stack)),
+          /candidate-stores\.[jt]s/.test(stack) &&
+          !(api === "readFileSync" && /^[^\n]*[/\\]infra[/\\]host-memory\.[jt]s:/.test(stack)),
       ),
   ).toEqual([]);
 });

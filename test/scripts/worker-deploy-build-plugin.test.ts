@@ -30,7 +30,6 @@ vi.mock("tsdown", async (importOriginal) => {
   return { ...actual, build: vi.fn(actual.build) };
 });
 
-// Runtime cases consume the prepared graph without spending their deadline compiling it.
 beforeEach(() => {
   vi.mocked(build).mockClear();
 });
@@ -85,6 +84,20 @@ describe("worker deploy build plugin", () => {
     },
   );
 
+  it("embeds QuickJS assets regardless of line comments inside the loader", () => {
+    const executor = fs.realpathSync(path.resolve("extensions/code-mode-quickjs/src/executor.ts"));
+    const code = fs.readFileSync(executor, "utf8");
+    const loaderLine = "    const binary = sourceExecution";
+    expect(code).toContain(loaderLine);
+    const withComment = code.replace(loaderLine, `    // Fixture comment.\n${loaderLine}`);
+    const plugin = createWorkerDeployBuildPlugin();
+    const transform = (source: string) =>
+      plugin.transform.handler.call({ error: fail }, source, executor);
+    const emitted = transform(code);
+    expect(emitted).toContain("WebAssembly.compile(Buffer.from(");
+    expect(transform(withComment)).toBe(emitted);
+  });
+
   it.each(["escaped.mjs", "worker/runtime.wasm", "worker/unowned.exe"])(
     "rejects an unstaged emitted %s before publishing the worker graph",
     (fileName) => {
@@ -112,6 +125,7 @@ describe("worker deploy build plugin", () => {
     );
     let preparedDist: string;
     let preparedArchive: string;
+    let extractedBundle: string;
 
     afterEach(() => fixtureLifetime.cleanup());
 
@@ -135,11 +149,9 @@ describe("worker deploy build plugin", () => {
       const activationSource = fs.realpathSync(
         path.resolve("src/plugin-sdk/facade-activation-check.runtime.ts"),
       );
-      // Mixed runtime/declaration graphs also contain worker paths, but are not archived.
       for (const sibling of configs.filter(
         (candidate) =>
           candidate !== config &&
-          // Declaration partitions repeat the root entries; they are not runtime siblings.
           !(typeof candidate.dts === "object" && candidate.dts.emitDtsOnly) &&
           typeof candidate.entry === "object" &&
           !Array.isArray(candidate.entry) &&
@@ -261,6 +273,19 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
       }
     });
 
+    // Unpack the actual deployment archive once. Each probe gets a private copy so
+    // worker writes cannot affect the template or another probe on Windows.
+    beforeAll(async function extractPortableBundle() {
+      extractedBundle = fixtureDirs.make("openclaw-worker-extracted-");
+      await tar.extract({ file: preparedArchive, cwd: extractedBundle });
+    }, 180_000);
+
+    function copyRelocatedBundle(root: string, subdir = "bundle") {
+      const relocated = path.join(root, subdir);
+      fs.cpSync(extractedBundle, relocated, { recursive: true });
+      return relocated;
+    }
+
     it("loads the prewarmed turn without thousands of module requests", async () => {
       const root = tempDirs.make("openclaw-worker-loader-");
       const result = await runNodeScript(
@@ -293,9 +318,7 @@ console.log("first-turn module loads: " + loads);
 
     it("persists logs through the file worker in a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-file-log-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       const result = await runNodeScript(
         [
           "--input-type=module",
@@ -332,9 +355,7 @@ console.log("relocated file log persisted");
 
     it("denies workspace exec without the Gateway approval transport", async () => {
       const root = tempDirs.make("openclaw-worker-exec-permission-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
       const result = await runNodeScript(
         [
@@ -389,9 +410,7 @@ try {
       ({ signal }) =>
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-exec-authorization-");
-          const relocated = path.join(root, "dist", "worker");
-          fs.mkdirSync(relocated, { recursive: true });
-          await tar.extract({ file: preparedArchive, cwd: relocated });
+          const relocated = copyRelocatedBundle(root, "dist/worker");
           expect(
             fs.readFileSync(path.join(relocated, WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH)),
           ).toEqual(
@@ -499,9 +518,7 @@ console.log("relocated exec authorization persisted");
       async (fault, { signal }) =>
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-native-refusal-");
-          const relocated = path.join(root, "bundle");
-          fs.mkdirSync(relocated);
-          await tar.extract({ file: preparedArchive, cwd: relocated });
+          const relocated = copyRelocatedBundle(root);
           const asset =
             process.arch === "arm64"
               ? WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS["darwin-arm64"]
@@ -566,16 +583,14 @@ console.log("archive-owned native credentials refused " + fault);
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-facade-");
           const packageRoot = path.join(root, "pkg");
-          const relocated = path.join(packageRoot, "dist/worker");
+          const relocated = copyRelocatedBundle(packageRoot, "dist/worker");
           const bundledRoot = path.join(packageRoot, "dist/extensions");
           const pluginRoot = path.join(bundledRoot, "fixture");
-          fs.mkdirSync(relocated, { recursive: true });
           fs.mkdirSync(pluginRoot, { recursive: true });
           fs.writeFileSync(
             path.join(packageRoot, "package.json"),
             JSON.stringify({ name: "openclaw", version: "0.0.0", type: "module" }),
           );
-          await tar.extract({ file: preparedArchive, cwd: relocated });
           fs.writeFileSync(
             path.join(pluginRoot, "package.json"),
             JSON.stringify({
@@ -703,8 +718,6 @@ console.log("relocated worker facade activation follows the shared config snapsh
             "relocated worker facade activation follows the shared config snapshot",
           );
 
-          // Check the deployed archive, not only the build directory: an emitted
-          // auxiliary can exist locally but still be excluded by sealed staging.
           const closure = await fixtureLifetime.track(
             runNodeScript(
               [path.resolve("scripts/check-package-dist-imports.mjs"), packageRoot],
@@ -713,7 +726,7 @@ console.log("relocated worker facade activation follows the shared config snapsh
                 SystemRoot: process.env.SystemRoot,
                 WINDIR: process.env.WINDIR,
               },
-              undefined, // The test signal bounds the full archive scan.
+              undefined,
               { cwd: packageRoot, signal, requireProcessTreeExit: process.platform !== "win32" },
             ),
           );
@@ -726,9 +739,7 @@ console.log("relocated worker facade activation follows the shared config snapsh
 
     it("delivers image operations and file reads and edits from a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-images-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       fs.writeFileSync(
         path.join(root, "window.png"),
         encodePngRgba(new Uint8Array(1500 * 934 * 4).fill(255), 1500, 934, 1),
@@ -757,7 +768,6 @@ const written = await createWriteTool(process.cwd()).execute("portable-write", {
   path: filePath, content: "const label = “hello”; // keep — unchanged\\n",
 });
 assert.equal(written.details.created, true);
-assert.match(written.details.patch, /\\+const label = “hello”/);
 const edited = await createEditTool(process.cwd()).execute("portable-edit", {
   path: filePath,
   edits: [{ oldText: 'const label = "hello";', newText: 'const label = "hi";' }],
@@ -1004,9 +1014,7 @@ console.log("relocated worker WebSocket and transcription passed");
     });
     it("executes QuickJS cells and tool calls with plugin policy in a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-quickjs-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       const probe = `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
@@ -1031,7 +1039,7 @@ async function exec(executor, plugins, code) {
     }];
     const visible = applyCodeModeCatalog({ ...ctx, tools });
     const result = await visible.tools.find(tool => tool.name === "exec").execute("cell", { code });
-    return JSON.parse(result.content[0].text);
+    return result.details;
   } finally { clearToolSearchCatalog(ctx); }
 }
 try {

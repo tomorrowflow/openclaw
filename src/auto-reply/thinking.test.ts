@@ -39,6 +39,7 @@ const {
   resolveThinkingDefaultForModel,
   resolveThinkingProfile,
   resolveThinkingSelectionForModel,
+  toThinkingCatalogEntry,
 } = await import("./thinking.js");
 
 beforeEach(() => {
@@ -113,6 +114,24 @@ describe("profile-owned catalog defaults", () => {
       expect(mocks.profile).not.toHaveBeenCalled();
     },
   );
+
+  it("omits the implicit request when the row offers only harness modes", () => {
+    const row = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    row.compat = { ...row.compat, thinkingLevels: ["high", "ultra"] };
+    const params = input(row);
+    expect(resolveThinkingProfile(params).levels.map(({ id }) => id)).toEqual(["ultra"]);
+    expect(resolveThinkingSelectionForModel(params)).toEqual({
+      requestedLevel: "off",
+      level: "off",
+      supported: false,
+    });
+    expect(resolveThinkingSelectionForModel({ ...params, level: "high" })).toEqual({
+      requestedLevel: "high",
+      level: "off",
+      supported: false,
+    });
+    expect(mocks.profile).not.toHaveBeenCalled();
+  });
 
   it("retains intent while the actual row clamps execution, and rejects an equal unmarked copy", () => {
     const row = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
@@ -518,7 +537,6 @@ describe("provider profiles", () => {
 
   it("lets a stated ladder own the profile without a default", () => {
     mocks.profile.mockReturnValue({ levels: [{ id: "high" }], defaultLevel: "high" });
-    // A mapped wire alias (xhigh -> high) stays hidden on the OpenClaw runtime too.
     const params = thinkingModel({
       api: "openai-responses",
       reasoning: true,
@@ -625,6 +643,30 @@ describe("Persistent turn selection", () => {
     },
   );
 
+  it("offers Persistent only when ClawRouter Responses advertises the deadline", () => {
+    const routed = {
+      ...row,
+      provider: "clawrouter",
+      id: `openai/${model}`,
+      baseUrl: "https://router.example/v1/native/openai/v1",
+      params: {
+        persistentReasoning: {
+          api: "openai-responses",
+          baseUrl: "https://router.example/v1/native/openai/v1",
+          deadline: "24h",
+        },
+      },
+    };
+    const levels = (entry: typeof routed & { compat?: typeof compat }) =>
+      listThinkingLevels(routed.provider, routed.id, [entry], "openclaw");
+    expect(levels({ ...routed, compat })).toContain("persistent");
+    expect(levels(routed)).not.toContain("persistent");
+    expect(levels({ ...routed, baseUrl: "https://other.example/v1", compat })).not.toContain(
+      "persistent",
+    );
+    expect(levels({ ...routed, api: "openai-completions", compat })).not.toContain("persistent");
+  });
+
   it("uses Codex account capabilities without making ChatGPT a Platform endpoint", () => {
     const catalog = [
       {
@@ -671,6 +713,26 @@ describe("Ultra provider boundary", () => {
     });
     expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("max");
     expect(resolveThinkingSelectionForModel(params).requestedLevel).not.toBe("ultra");
+  });
+
+  it("lowers Ultra consistently when a model requires thinking without an effort ladder", () => {
+    const params = {
+      ...thinkingModel({ reasoning: false, compat: { thinkingRequired: true } }),
+      agentRuntime: "openclaw",
+    };
+    expect(resolveThinkingProfile(params).levels.map(({ id }) => id)).toContain("high");
+    expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("high");
+  });
+
+  it.each([
+    { adaptiveThinking: true },
+    { thinkingLevelLabels: { high: "thorough" } },
+    { thinkingRequired: false },
+  ])("preserves standalone catalog metadata through runtime projection %j", (compat) => {
+    const params = thinkingModel({ reasoning: true, compat });
+    const catalog = params.catalog.map(toThinkingCatalogEntry);
+    expect(catalog[0]?.compat).toBe(compat);
+    expect(resolveThinkingProfile({ ...params, catalog })).toEqual(resolveThinkingProfile(params));
   });
 
   it("boosts nonreasoning models only in the host harness", () => {

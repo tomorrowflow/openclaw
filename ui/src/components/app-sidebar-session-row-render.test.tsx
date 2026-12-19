@@ -48,7 +48,6 @@ function createHost(mode: "chip" | "roster" = "roster", snapshot?: Partial<Sideb
   const props = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
   props.sidebarAgentsMode = mode;
   const host = new AppSidebarOwner(context, props);
-  // The full sidebar mounts this owner; row-only fixtures keep the supplied catalog summary.
   host.sessionPullRequests = {
     summary: (_sessionKey, _worktreeId, initial) => initial,
     count: () => undefined,
@@ -231,8 +230,10 @@ it("keeps cached agent rows while the live roster settles", async () => {
     [...host.querySelectorAll(".sidebar-agent-roster__row[data-agent-id]")].map((row) =>
       row.getAttribute("data-agent-id"),
     );
+  const sessionRows = () =>
+    host.querySelectorAll(`[data-agent-group="main"] [data-session-key="${key}"]`);
   await waitForSolid(() => expect(agentIds()).toEqual(["main"]));
-  expect(host.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  expect(sessionRows()).toHaveLength(1);
   const samples: Array<Array<string | null>> = [];
   const sample = () => samples.push(agentIds());
   const observer = new MutationObserver(sample);
@@ -256,7 +257,7 @@ it("keeps cached agent rows while the live roster settles", async () => {
   for (const agents of samples) {
     expect(agents).toEqual(["main"]);
   }
-  expect(host.querySelector(`[data-session-key="${key}"]`)).toBeNull();
+  expect(sessionRows()).toHaveLength(1);
 });
 
 it("keeps a session with only background processes idle", () => {
@@ -287,7 +288,6 @@ it.each([undefined, 1])(
     flush();
     expect(ring()?.getAttribute("aria-label")).toBe("Active run");
 
-    // Preserve the existing queued-parent signal while its subagents are running.
     setCurrent({ ...session, hasActiveRun: true, isRunVisuallyActive: true, status: "queued" });
     flush();
     expect(ring()?.getAttribute("aria-label")).toBe("Subagents working");
@@ -295,8 +295,8 @@ it.each([undefined, 1])(
   },
 );
 
-it("keeps hidden child activity off the idle parent row", () => {
-  const { dom } = mountRow(
+it("adds a ring for accepted child waits, not just busy visible descendants", () => {
+  const { dom, session, setCurrent } = mountRow(
     { icon: "book", unread: true },
     {
       runningChildCount: 1,
@@ -308,6 +308,23 @@ it("keeps hidden child activity off the idle parent row", () => {
   expect(dom.query(".sidebar-child-session-toggle .session-run-spinner")).toBeNull();
   expect(dom.all('[aria-label="Unread"]')).toHaveLength(1);
   expect(dom.query(".sidebar-recent-session__link")?.getAttribute("aria-describedby")).toBeNull();
+
+  const ring = () => dom.query(".sidebar-session-indicator .session-glyph__ring");
+  setCurrent({ ...session, yieldWaitReasons: ["children", "background-command"] });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Waiting for subagents");
+  expect(dom.all(".sidebar-session-indicator .session-glyph__ring")).toHaveLength(1);
+  setCurrent({ ...session, yieldWaitReasons: ["background-command"] });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Waiting for a background command");
+  setCurrent({ ...session, yieldWaitReasons: ["message"] });
+  flush();
+  expect(ring()).toBeNull();
+  expect(dom.query('[aria-label="Waiting for a message"]')).not.toBeNull();
+  setCurrent({ ...session, hasActiveRun: true, isRunVisuallyActive: true, status: "running" });
+  flush();
+  expect(ring()?.getAttribute("aria-label")).toBe("Active run");
+  expect(dom.query('[aria-label="Waiting for a message"]')).toBeNull();
 });
 
 it.each(["owner", "icon"] as const)(
@@ -406,7 +423,6 @@ it("renders the saved chip identity before agent discovery without reviving anot
     );
     expect(card!.querySelector("[data-avatar='⚓']")).not.toBeNull();
   });
-  // The visible name already labels the trigger; no hover tooltip repeats it.
   expect(dom.query("openclaw-tooltip")).toBeNull();
   host.sessionKey = "agent:other:thread";
   context.agentSelection.set("other");

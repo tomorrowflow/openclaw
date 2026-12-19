@@ -16,6 +16,15 @@ Doctor's interactive, health, or plugin-install flow. Repairs use the normal bac
 and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
+Routine imports use normal startup database admission. A current agent database
+with a usable clean-close seal can import legacy sessions during startup. If
+verification is still needed, the Gateway logs the pending import and can serve
+while the background integrity check runs. The import leaves its source files
+in place until verification and settlement. An empty session index with no
+transcripts requires no import. An unreadable legacy agent directory produces
+a warning and keeps its contents for repair. Required schema migrations and
+explicit Doctor maintenance keep their integrity checks.
+
 Startup preserves an unconfigured implicit primary for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it requires the existing shared
 database's primary `schema_meta.app_version` to name such a release, read before
@@ -789,11 +798,12 @@ entries become objects with stable IDs. Obsolete `commandText` and unrecognized
 source labels remain in the backup; current command-use metadata, socket
 credentials, and the row's update timestamp are preserved.
 
-Runtime readers require the current policy format and report `openclaw doctor --fix`
-guidance for a legacy row without replacing it. The update-time Doctor pass
-runs the same migration. Repeating Doctor leaves the normalized row and its IDs
-unchanged. Published SDK and operator input normalization remain available at
-the input boundary.
+Runtime readers refuse legacy policy and tell you to run `openclaw doctor --fix`.
+`openclaw update` runs the same migration. Repeating Doctor leaves the normalized
+row and its IDs unchanged.
+
+Use `agents.main` in policies you submit. The Gateway, node host, and local CLI
+reject writes that include `agents.default`.
 
 ## Template provenance schema
 
@@ -1544,6 +1554,7 @@ against the current SQLite owners before the import can rename profiles.
     | `memorySearch.provider: "auto"`                                                                  | `"openai"`                                                                    |
     | `plugins.openai-codex` policy ids                                                                | `plugins.openai`                                                             |
     | `tools.web.x_search.apiKey`                                                                      | `plugins.entries.xai.config.webSearch.apiKey`                               |
+    | `tools.web.x_search` settings (`enabled`, `model`, `inlineCitations`, `maxTurns`, `timeoutSeconds`, `cacheTtlMinutes`) | `plugins.entries.xai.config.xSearch` (existing plugin settings win) |
     | `session.maintenance.rotateBytes`                                 | removed (deprecated)                                                        |
     | Runtime and channel tuning knobs retired in 2026.7                                               | removed (built-in production defaults apply)                               |
     | `diagnostics.memoryPressureSnapshot`, legacy `diagnostics.memoryPressureBundle`                  | removed (automatic critical-memory snapshots were retired; no replacement automatic capture) |

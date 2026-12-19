@@ -91,14 +91,12 @@ it("never reuses program entitlement across accounts, models, runtimes, routes o
 it("ignores another provider's failed refresh but never grants on this provider's stale rows", () => {
   const failed = (failures: ModelCatalogSnapshot["refreshFailures"]) =>
     resolve({ snapshot: { ...snapshot, refreshFailed: true, refreshFailures: failures } });
-  // An unrelated provider with a bad key or unreachable host leaves this account's facts intact.
   expect(failed([{ acquisition: "provider", provider: "anthropic" }])).toEqual([
     "standard",
     "daybreak_blue",
   ]);
   expect(failed([{ acquisition: "provider", provider: "OpenAI" }])).toBeUndefined();
   expect(failed([{ acquisition: "native", provider: "openai" }])).toBeUndefined();
-  // A failure that names no provider could be this one.
   expect(failed([{ acquisition: "provider" }])).toBeUndefined();
 });
 
@@ -172,7 +170,7 @@ it.each(["openclaw", "codex"])(
   },
 );
 
-it("keeps Standard as the default unless a higher Access program is configured", () => {
+it("keeps Standard as default and never escalates to Daybreak Red", () => {
   const project = (
     cyber: (typeof observation)["cyber"] | readonly ["daybreak_red"] | readonly [],
     config: Parameters<typeof projectModelCatalogAccessPrograms>[0]["config"] = {},
@@ -201,13 +199,17 @@ it("keeps Standard as the default unless a higher Access program is configured",
       agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_red" } } } },
     }),
   ).toBe("daybreak_red");
+  expect(
+    project(["standard", "daybreak_blue"], {
+      agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_red" } } } },
+    }),
+  ).toBe("daybreak_blue");
 });
 
 it.each([
   ["daybreak_blue", "anthropic", "standard"],
   ["daybreak_red", "claude-cli", "standard"],
   ["daybreak_blue", "OpenAI", "daybreak_blue"],
-  // Codex CLI is still an OpenAI model; its runtime keeps the explicit unsupported error.
   ["daybreak_blue", "codex-cli", "daybreak_blue"],
   ["standard", "anthropic", "standard"],
   [undefined, "anthropic", undefined],

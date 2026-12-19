@@ -69,6 +69,19 @@ Exec approvals are enforced locally on the execution host:
 - For shell scripts and direct interpreter/runtime file invocations, OpenClaw also tries to bind one concrete local file operand. If that file changes after approval but before execution, the run is denied instead of executing drifted content.
 - File binding is best-effort, not a complete model of every interpreter/runtime loader path. If exactly one concrete local file cannot be identified, OpenClaw refuses to mint an approval-backed run rather than pretend full coverage.
 
+### Working directories in shell chains
+
+An **Allow Always** approval tied to a directory still works for commands started
+there. After a step such as `cd`, OpenClaw no longer assumes later commands run
+in the starting directory, even if the directory change fails or returns to the
+same location. An independent manual rule can still match, for example when
+both the shell and the approved script use absolute paths.
+
+If a later step needs the starting directory to match its approval, the chain
+may prompt again or be denied when prompts are disabled. Approving the chain
+is one-time only. For unattended jobs, set the working directory on the exec
+request and run the command directly. Existing approvals need no migration.
+
 ### macOS split
 
 OpenClaw keeps its native macOS human-approval panels out of Peekaboo screen
@@ -515,12 +528,14 @@ bare command such as `git push` never matches a node allowlist entry. Have the a
 invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
 choose **Always allow here** on the approval card.
 
-Saved policies that still use the legacy `agents.default` key or `commandText`
-fields are not converted on load. OpenClaw refuses them until
-`openclaw doctor --fix` moves `agents.default` to `agents.main` and drops
-`commandText`; `openclaw update` runs the same Doctor pass. Plugin and operator
-APIs still accept the legacy shape as input and normalize it before saving. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+Use `agents.main` when submitting an exec approval policy. The Gateway, node host,
+and local CLI reject writes that include `agents.default`.
+
+OpenClaw refuses to load saved policies that still use `agents.default` or
+`commandText`. Run `openclaw doctor --fix` to move `agents.default` to `agents.main`
+and drop `commandText` from saved policy. `openclaw update` runs the same migration.
+See [Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+
 Shell chains such as `echo ok && pwd` still need every top-level segment
 to satisfy allowlist rules.
 
@@ -530,6 +545,13 @@ Examples:
 - `~/path/to/**/bin/peekaboo`
 - `~/.local/bin/*`
 - `/opt/homebrew/bin/rg`
+
+Ordinary spaces, tabs, and line feeds remain eligible for automatic allowlist
+matching. Commands with syntax the parser cannot fully analyze cannot satisfy
+automatic allowlist matching, but OpenClaw still checks the commands it recovers
+for protected operations before normal approval handling. Some commands are
+rejected before allowlist matching in every security mode; see
+[Exec tool](/tools/exec#parameters).
 
 ### Restricting arguments with argPattern
 
@@ -597,6 +619,8 @@ MCP tool on a server configured in `mcp.servers`. The Gateway writes the grant
 to `agents.<agentId>.mcpTools` in this same approvals document. It covers the
 exact agent, configured server name, and tool name, **with any arguments**.
 It does not grant access to other agents, servers, or tools.
+For an agent literally named `default`, OpenClaw offers only `allow-once` or
+`deny` on approval prompts and saves no durable allowlist or MCP grants.
 
 Each entry has `server`, `tool`, `source: "allow-always"`, and `addedAt`
 (Unix milliseconds). `lastUsedAt` is optional. Codex apps, native plugin
@@ -655,6 +679,10 @@ so up front: automation approvals carry a scope line describing exactly what
 Always allow will mint.
 
 Card and ledger previews truncate sanitized text without splitting UTF-16 surrogate pairs.
+Discord and Slack pending exec cards keep the beginning and end of long commands
+at whole-grapheme boundaries, with a marker showing how many characters were hidden.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, shortened
+cards also include a **Review in OpenClaw** link to the full command.
 Those display limits do not shorten the command, working directory, or
 environment used to bind and match a grant.
 
@@ -772,6 +800,10 @@ When a prompt is required, the gateway broadcasts
 `exec.approval.requested` to operator clients. The Control UI and macOS
 app resolve it via `exec.approval.resolve`, then the gateway forwards the
 approved request to the node host.
+
+To see which environment variables a command overrides, open **Request details**
+in the live Control UI approval prompt or expand the command on mobile.
+The details show variable names only. The approval remains bound to the exact values.
 
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch

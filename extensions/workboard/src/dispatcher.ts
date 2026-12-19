@@ -139,6 +139,11 @@ type WorkboardDispatchStartParams = {
 };
 
 const pendingWorkboardDispatches = new WeakMap<WorkboardStore, Promise<void>>();
+const startingCardByStore = new WeakMap<WorkboardStore, string>();
+
+export function isWorkboardCardStarting(store: WorkboardStore, cardId: string): boolean {
+  return startingCardByStore.get(store) === cardId;
+}
 
 function cardHasActiveClaim(card: WorkboardCard, now: number): boolean {
   const claim = card.metadata?.claim;
@@ -275,8 +280,6 @@ export async function dispatchAndStartWorkboardCards(
   params: WorkboardDispatchStartParams,
 ): Promise<WorkboardDispatchAndStartResult> {
   const previous = pendingWorkboardDispatches.get(params.store);
-  // Board filters must share their store's owner-capacity snapshot; otherwise
-  // simultaneous passes can claim different cards for the same active worker.
   const dispatch = previous
     ? previous.then(() => runWorkboardDispatch(params))
     : runWorkboardDispatch(params);
@@ -339,7 +342,6 @@ async function runWorkboardDispatch(
   const boardsById = new Map(boards.map((board) => [board.id, board]));
   const ownerSlotLimit = (card: WorkboardCard) =>
     workboardBoardOwnerSlotLimit(boardsById.get(cardBoardId(card)));
-  // Owner capacity is shared across boards; each card's board sets how much of it may be used.
   const activeByOwner = new Map<string, number>();
   for (const card of cards) {
     if (workboardCardConsumesOwnerSlot(card, now)) {
@@ -349,7 +351,6 @@ async function runWorkboardDispatch(
   }
   const ownerHasRoom = (owner: string, card: WorkboardCard) =>
     (activeByOwner.get(owner) ?? 0) < ownerSlotLimit(card);
-  // Allow one fallback per worker slot without draining the queue during an outage.
   const maxAttempts = maxStarts * 2;
   let attemptedStarts = 0;
 
@@ -425,8 +426,6 @@ async function runWorkboardDispatch(
         resolveAgentWorkspaceRuntime: params.options?.resolveAgentWorkspaceRuntime,
         worktrees: params.worktrees,
       });
-    // Preflight failures leave the card unclaimed; keep them outside the
-    // claim and launch compensation boundary below.
     try {
       if (nodeTarget) {
         // A node ticket runs code on another machine; only unrestricted
@@ -502,8 +501,6 @@ async function runWorkboardDispatch(
         throw new Error(message);
       }
     } catch (error) {
-      // A broader caller may retry a host-authorized card; it must never
-      // override the card's own persisted workspace ceiling.
       const canRequestHostAccess =
         error instanceof WorkboardWorkspaceOutsideRootsError &&
         params.options?.workspaceAccess?.unrestricted === false &&
@@ -541,8 +538,6 @@ async function runWorkboardDispatch(
         },
       );
       claimValue = claimed.token;
-      // Racing card changes never reached a worker and must not consume the
-      // provider-outage budget or starve a later healthy candidate.
       attemptedStarts += 1;
       const context = await params.store.buildWorkerContext(card.id);
       assertOwnerCurrent?.();
@@ -580,6 +575,7 @@ async function runWorkboardDispatch(
         );
         workspaceMutation = { before: workspaceBase, after: materializedCard };
       }
+      startingCardByStore.set(params.store, card.id);
       const prepared = await params.store.prepareExecutionLaunch(card.id, {
         requestedSessionKey: sessionKey,
         now,
@@ -667,24 +663,30 @@ async function runWorkboardDispatch(
         startedAt: now,
         updatedAt: now,
       };
-      const acceptedCard = {
-        ...launched,
-        sessionKey: acceptedSessionKey,
-        runId: run.runId,
-        execution: acceptedExecution,
-      };
-      const updated =
-        (await params.store
-          .acceptExecutionLaunch(card.id, {
-            expectedLaunch: prepared.launch,
-            acceptedAt: Math.max(Date.now(), prepared.launch.preparedAt),
-            expectedSessionKey: sessionKey,
-            expectedRunId: runId,
+      const associated = await params.store
+        .acceptExecutionLaunch(card.id, {
+          expectedLaunch: prepared.launch,
+          acceptedAt: Math.max(Date.now(), prepared.launch.preparedAt),
+          expectedSessionKey: sessionKey,
+          expectedRunId: runId,
+          sessionKey: acceptedSessionKey,
+          runId: run.runId,
+          execution: acceptedExecution,
+        })
+        .catch(() => undefined);
+      const logged = await params.store
+        .addWorkerLog(
+          card.id,
+          {
+            level: "info",
+            message: `Dispatcher started subagent run ${run.runId}.`,
             sessionKey: acceptedSessionKey,
             runId: run.runId,
-            execution: acceptedExecution,
-          })
-          .catch(() => undefined)) ?? acceptedCard;
+          },
+          { ownerId, token: claimValue },
+        )
+        .catch(() => undefined);
+      const updated = logged ?? associated ?? launched;
       if (!nodeTarget) {
         activeByOwner.set(ownerId, (activeByOwner.get(ownerId) ?? 0) + 1);
       }
@@ -695,20 +697,6 @@ async function runWorkboardDispatch(
         runId: run.runId,
         ...(directCardId ? { card: updated } : {}),
       });
-      // A worker already accepted this run. Logging must never revoke its
-      // claim, block live execution, or reopen the owner's capacity slot.
-      await params.store
-        .addWorkerLog(
-          updated.id,
-          {
-            level: "info",
-            message: `Dispatcher started subagent run ${run.runId}.`,
-            sessionKey: acceptedSessionKey,
-            runId: run.runId,
-          },
-          { ownerId, token: claimValue },
-        )
-        .catch(() => undefined);
     } catch (error) {
       const message = formatErrorMessage(error);
       startFailures.push({
@@ -742,9 +730,7 @@ async function runWorkboardDispatch(
           );
         }
         await params.store.settleLaunchFailure(card.id, message);
-      } catch {
-        // Leave the original start failure visible; dispatch will diagnose stale claims later.
-      }
+      } catch {}
       if (params.worktrees) {
         const failedCard = await params.store.get(card.id).catch(() => undefined);
         if (failedCard) {
@@ -756,6 +742,8 @@ async function runWorkboardDispatch(
           }).catch(() => undefined);
         }
       }
+    } finally {
+      startingCardByStore.delete(params.store);
     }
   }
 

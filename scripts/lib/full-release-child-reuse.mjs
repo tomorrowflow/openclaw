@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   evidenceReadRetryDelay,
+  releaseEvidenceRead,
   isReleaseGhServerError,
   normalizeReleaseAttemptJob,
   readReleaseJobListing,
@@ -28,6 +29,7 @@ import {
   isFailedReleaseJob,
   isWaived,
   readReleaseValidationWaiversAsync,
+  RELEASE_VALIDATION_WAIVERS_PATH,
 } from "./release-validation-waivers.mjs";
 
 const MAX_RUNS = 100;
@@ -42,6 +44,16 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/u;
 function requireEvidence(condition, message) {
   if (!condition) {
     throw new Error(`Full release child evidence ${message}`);
+  }
+}
+
+class ChildEvidenceUnavailableError extends Error {}
+
+async function readChildEvidence(operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    throw new ChildEvidenceUnavailableError(error.message, { cause: error });
   }
 }
 
@@ -61,7 +73,6 @@ function normalizedInputs(inputs) {
       ),
     "requires scalar dispatch inputs",
   );
-  // GitHub omits empty-string dispatch inputs from github.event.inputs.
   return Object.fromEntries(
     Object.entries(inputs)
       .filter(([key, value]) => key !== "dispatch_id" && value !== "")
@@ -88,8 +99,6 @@ function requestValue(request) {
 }
 
 function githubFailureReason(error) {
-  // Classify the original response without exposing its body, identity, or credentials.
-  // Keep the ordinary gh route: --include selects a different Octopool transport.
   const output = [error?.message, error?.stderr, error?.stdout].join("\n");
   for (const [reason, pattern] of [
     ["secondary-rate-limit", /secondary rate limit|abuse detection mechanism/iu],
@@ -115,28 +124,29 @@ function dependencies(repository, deps) {
   const github = async (endpoint, { smallerPageFallback = false, replay = true } = {}) => {
     const args = ["api", "repos/" + repository + "/" + endpoint];
     const stage = `API GET ${args[1]}`;
+    const read = releaseEvidenceRead(args, deadlineMs);
     remaining(stage);
     const load = async () => {
       for (let attempt = 0; ; attempt += 1) {
         const timeout = Math.min(60_000, remaining(stage));
         try {
-          return deps.github
+          const output = deps.github
             ? JSON.stringify(await deps.github(endpoint))
-            : await execGhReadAsync(args, {
+            : await execGhReadAsync(read.args, {
                 timeout,
                 maxBuffer: 4 * 1024 * 1024,
                 env: { ...process.env, OCTOPOOL_FRESH: "1" },
               });
+          return read.body(output);
         } catch (error) {
           const serverError = isReleaseGhServerError(error);
           if (smallerPageFallback && serverError) {
             throw error;
           }
-          let delay;
+          let delay = read.quotaDelay(error, attempt);
           try {
-            delay = evidenceReadRetryDelay(args, error, attempt);
+            delay ??= evidenceReadRetryDelay(args, error, attempt);
           } catch {
-            // Report the read stage and endpoint, never raw CLI output or response bodies.
             const status =
               /HTTP [1-5][0-9]{2}\b/u.exec(
                 `${error?.message ?? ""}\n${error?.stderr ?? ""}`,
@@ -168,8 +178,6 @@ function dependencies(repository, deps) {
             immutableReads: deps.immutableReads,
           });
         }
-        // Local verifiers can use gh's authenticated session without exporting
-        // its token. The shared verifier below still checks metadata and bytes.
         const archiveBytes = execGhRead(
           ["api", `repos/${repository}/actions/artifacts/${params.expected.artifactId}/zip`],
           {
@@ -295,8 +303,6 @@ function validatePublisher(jobs, receipt) {
       receipt.publisher?.jobName === PUBLISHER_JOB,
     "publisher job identity is invalid",
   );
-  // Job-level continue-on-error does not authenticate the upload. Both exact
-  // steps must have succeeded, including when a later cleanup step failed.
   for (const name of [
     "Checkout trusted child evidence tooling",
     "Seal exact child attempt evidence",
@@ -349,13 +355,25 @@ async function validateEvidence(selection, request, deps) {
     const lineage = await deps.github(
       `compare/${selection.workflowSha}...${lineageTarget}?per_page=1`,
     );
-    requireEvidence(
+    const producerIsAncestor =
       ["ahead", "identical"].includes(lineage?.status) &&
-        lineage.merge_base_commit?.sha === selection.workflowSha,
-      "workflow SHA is not a main ancestor or the candidate SHA",
-    );
+      lineage.merge_base_commit?.sha === selection.workflowSha;
+    if (!producerIsAncestor) {
+      const producerDiff =
+        request.policyTargetVersion && lineage?.merge_base_commit?.sha === request.targetSha
+          ? await deps.github(`compare/${request.targetSha}...${selection.workflowSha}?per_page=1`)
+          : null;
+      requireEvidence(
+        producerDiff?.status === "ahead" &&
+          producerDiff.ahead_by === 1 &&
+          producerDiff.merge_base_commit?.sha === request.targetSha &&
+          producerDiff.files?.length === 1 &&
+          producerDiff.files[0]?.filename === RELEASE_VALIDATION_WAIVERS_PATH &&
+          producerDiff.files[0]?.status === "modified",
+        "workflow SHA is neither an eligible ancestor nor candidate-bound tooling",
+      );
+    }
   }
-  // The archive owner returns fresh metadata; validate that one acquisition below.
   const downloaded = await deps.downloadArchive({
     deadlineMs: deps.deadlineMs,
     expected: {
@@ -427,7 +445,6 @@ async function validateEvidence(selection, request, deps) {
   const currentJobs = await readAttemptJobs(deps, run, run.run_attempt);
   validatePublisher(currentJobs, receipt);
   const compositeJobs = receipt.jobs.slice();
-  // P evaluates raw executions against the current admitted candidate and Q grants.
   if (request.policyTargetVersion || request.role === "stableClientCompatibility") {
     const attempts = new Map([[run.run_attempt, currentJobs]]);
     for (const [index, job] of receipt.jobs.entries()) {
@@ -479,19 +496,18 @@ async function validateEvidence(selection, request, deps) {
       jobs: compositeJobs,
     };
     requireEvidence(
-      terminalPolicyPass(
-        child,
-        request.policyTargetVersion,
-        request.targetSha,
-        request.waiverPolicy,
-        request.requiredJobs,
+      await readChildEvidence(() =>
+        terminalPolicyPass(
+          child,
+          request.policyTargetVersion,
+          request.targetSha,
+          request.waiverPolicy,
+          request.requiredJobs,
+        ),
       ),
       "workload does not pass recovery release policy",
     );
   }
-  // The source parent is the pinned dispatch origin, not a live evidence producer.
-  // Its later reruns do not supersede the independently checked child attempt.
-  // Read the exact origin below, including when immutable payloads are replayed.
   const parent = await deps.github(
     `actions/runs/${selection.sourceParentRunId}/attempts/${selection.sourceParentAttempt}`,
     { replay: false },
@@ -507,7 +523,6 @@ async function validateEvidence(selection, request, deps) {
       parent.head_repository?.full_name === request.repository,
     "source parent origin is invalid",
   );
-  // A rerun begun during verification invalidates the previously sealed attempt.
   const currentRun = await deps.github(`actions/runs/${selection.runId}`);
   validateRun(currentRun, selection, request);
   return {
@@ -523,7 +538,6 @@ export async function validateReusableReleaseChild(selection, request, deps = {}
     const normalized = requestValue(request);
     const resolved = dependencies(request.repository, deps);
     if (request.policyTargetVersion) {
-      // Receipt recovery may supply the policy from its separately authenticated admission.
       normalized.waiverPolicy =
         deps.waiverPolicy ??
         (await readReleaseValidationWaiversAsync(async (sourcePath) =>
@@ -556,7 +570,12 @@ export async function validateReusableReleaseChild(selection, request, deps = {}
 
 export async function discoverReusableReleaseChild(request, deps = {}) {
   const normalized = requestValue(request);
-  const resolved = dependencies(request.repository, deps);
+  const { github, downloadArchive, ...options } = dependencies(request.repository, deps);
+  const resolved = {
+    ...options,
+    github: (...args) => readChildEvidence(() => github(...args)),
+    downloadArchive: (params) => readChildEvidence(() => downloadArchive(params)),
+  };
   if (request.policyTargetVersion) {
     normalized.waiverPolicy = await readReleaseValidationWaiversAsync(async (sourcePath) =>
       decodeReleaseValidationSource(
@@ -585,6 +604,7 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
   let scanned = 0;
   let probed = 0;
   let evaluated = 0;
+  let lookupError;
   const skipped = {};
   const skip = (reason) => {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
@@ -664,11 +684,17 @@ export async function discoverReusableReleaseChild(request, deps = {}) {
       summary(true);
       return verified.selection;
     } catch (error) {
+      if (error instanceof ChildEvidenceUnavailableError) {
+        lookupError ??= error;
+      }
       if (evaluated === previousEvaluated) {
         skip("artifact probe failed");
       }
       report(`${request.role} run ${run.id}: rejected: ${error.message}`);
     }
+  }
+  if (lookupError) {
+    throw lookupError;
   }
   summary(false);
   return null;
