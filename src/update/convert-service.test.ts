@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as native from "../daemon/exec-file.js";
 import type * as RuntimePinState from "../daemon/runtime-pin-state.js";
+import type { DaemonRuntimePinSnapshot } from "../daemon/runtime-pin-types.js";
 import type * as ServiceLayout from "../daemon/service-layout.js";
 import type * as ServiceReconciliation from "../daemon/service-reconciliation.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
@@ -14,9 +15,10 @@ import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 const mocks = vi.hoisted(() => ({
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
   stage: vi.fn(),
+  capability: vi.fn(),
   matches: vi.fn(),
   reconcile: vi.fn(),
-  pin: { pin: undefined },
+  pin: { pin: undefined } as Pick<DaemonRuntimePinSnapshot, "pin">,
   task: vi.fn<() => boolean | null>(() => true),
 }));
 vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
@@ -25,7 +27,11 @@ vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof Service>()),
-  resolveGatewayService: vi.fn(() => ({ readCommand: mocks.readCommand, stage: mocks.stage })),
+  resolveGatewayService: vi.fn(() => ({
+    readCommand: mocks.readCommand,
+    stage: mocks.stage,
+    readDefinitionMutationCapability: mocks.capability,
+  })),
 }));
 vi.mock("../daemon/runtime-pin-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof RuntimePinState>()),
@@ -69,6 +75,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(true);
+  mocks.capability.mockResolvedValue({ kind: "writable" });
   mocks.reconcile.mockImplementation(async (options) => {
     await options.install({ preservePolicy: ["Restart"] });
   });
@@ -137,6 +144,15 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   expect(mocks.stage).not.toHaveBeenCalled();
 });
 
+it("keeps refusing a sealed named-profile user service that shares the package", async () => {
+  mocks.capability.mockResolvedValue({ kind: "sealed", reason: "foreign-owner" });
+  mocks.reconcile.mockRejectedValue(new Error("SERVICE_DEFINITION_UNKNOWN: sealed"));
+  await expect(
+    stageReleaseService({ ...params, env: { ...params.env, OPENCLAW_PROFILE: "work" } }),
+  ).rejects.toThrow("SERVICE_DEFINITION_UNKNOWN");
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
+});
+
 it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
   mockProcessPlatform("win32");
   mocks.task.mockReturnValueOnce(false);
@@ -186,5 +202,58 @@ it.each([false, true])(
     }
     expect(mocks.reconcile).not.toHaveBeenCalled();
     expect(mocks.stage).not.toHaveBeenCalled();
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["active", "missing", "user", "disabled", "pinned"] as const)(
+  "keeps the service on its own installer runtime during launcher conversion (%s)",
+  async (scenario) => {
+    const home = await fs.realpath(dirs.make("openclaw-managed-node-"));
+    const tools = path.join(home, ".openclaw", "tools");
+    const old = path.join(scenario === "user" ? home : tools, "node-v26.15.0/bin/node");
+    const current = path.join(tools, "node-v26.15.1/bin/node");
+    for (const executable of [old, current]) {
+      await fs.mkdir(path.dirname(executable), { recursive: true });
+      await fs.writeFile(executable, "", { mode: 0o700 });
+    }
+    if (scenario !== "missing") {
+      await fs.symlink("node-v26.15.1", path.join(tools, "node"));
+    }
+    vi.spyOn(process, "execPath", "get").mockReturnValue(current);
+    vi.spyOn(process, "versions", "get").mockReturnValue({
+      ...process.versions,
+      node: "26.15.1",
+      bun: undefined,
+    });
+    mocks.readCommand.mockResolvedValue({
+      ...command,
+      programArguments: [old, ...command.programArguments.slice(1)],
+    });
+    if (scenario === "pinned") {
+      mocks.pin.pin = { runtime: "node", path: old };
+    }
+    try {
+      await stageReleaseService({
+        ...params,
+        env: { HOME: home },
+        preferPatchedNode: scenario !== "disabled",
+      });
+      expect(mocks.stage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          programArguments: [
+            scenario === "active" ? current : old,
+            "--max-old-space-size=2048",
+            params.launcher,
+            "gateway",
+            "--port",
+            "19999",
+          ],
+        }),
+      );
+    } finally {
+      mocks.pin.pin = undefined;
+    }
   },
 );

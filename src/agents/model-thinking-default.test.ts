@@ -521,7 +521,6 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
       for (const route of [
         { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
         { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
-        { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {
         const profile = prepareCandidateModelProfile({ ...route, wireModelId: route.modelId });
@@ -819,6 +818,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           modelId: "qwen4-max",
           name: "Token Plan",
           provider: "qwen-token-plan",
+          accepted: true,
           requested: "high",
           effective: "high",
         },

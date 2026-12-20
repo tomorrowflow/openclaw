@@ -12,6 +12,7 @@ import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
+import { META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE } from "./meta-embedded-max-capable.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
 import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
@@ -20,6 +21,7 @@ import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE } from "./qwen-token-plan-glm-5.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE } from "./qwen-token-plan-qwen-4-max.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
@@ -37,6 +39,8 @@ const profiles = [
   MINIMAX_M31_FLASH_MODEL_PROFILE,
   ZAI_GLM_52_MODEL_PROFILE,
   ZAI_GLM_53_MODEL_PROFILE,
+  META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE,
+  QWEN_TOKEN_PLAN_QWEN_4_MAX_MODEL_PROFILE,
   META_MUSE_SPARK_1_3_MODEL_PROFILE,
   QWEN_38_FLASH_MODEL_PROFILE,
   QWEN_38_MAX_MODEL_PROFILE,
@@ -89,6 +93,18 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       { selector: { canonicalModelId: "qwen3.8-flash" }, profileId: "openclaw/qwen-3-8-flash" },
       { selector: { canonicalModelId: "qwen3.8-max" }, profileId: "openclaw/qwen-3-8-max" },
       { selector: { canonicalModelId: "qwen4-max" }, profileId: "openclaw/qwen-4-max" },
+      {
+        selector: { canonicalModelId: "muse-spark-1.3" },
+        profileId: "openclaw/meta-embedded-max-capable",
+      },
+      {
+        selector: { canonicalModelId: "muse-wonder-1.0" },
+        profileId: "openclaw/meta-embedded-max-capable",
+      },
+      {
+        selector: { canonicalModelId: "qwen4-max" },
+        profileId: "openclaw/qwen-token-plan-qwen-4-max",
+      },
       { selector: { canonicalModelId: "glm-5" }, profileId: "openclaw/qwen-token-plan-glm-5" },
       {
         selector: { canonicalModelId: "muse-spark-1.3" },
@@ -115,6 +131,8 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/minimax-m31-flash": "openclaw/built-in",
       "openclaw/zai-glm-5-2": "openclaw/built-in",
       "openclaw/zai-glm-5-3": "openclaw/built-in",
+      "openclaw/meta-embedded-max-capable": "openclaw/built-in",
+      "openclaw/qwen-token-plan-qwen-4-max": "openclaw/built-in",
       "openclaw/meta-muse-spark-1-3": "openclaw/built-in",
       "openclaw/qwen-3-8-flash": "openclaw/built-in",
       "openclaw/qwen-3-8-max": "openclaw/built-in",

@@ -311,9 +311,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prepareLocally = Boolean(
-    opts.gitTag || opts.tag || opts.firstDevSwitch || switchingToPackage,
-  );
+  const pin = opts.gitTag ?? localGitCommit(opts);
+  const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -366,7 +365,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  const needsUpstream = opts.sha && !localGitCommit(opts);
+  const needsUpstream = opts.sha && !pin;
   const upstreamRef = needsUpstream ? (await installStatus()).status.git?.upstream : undefined;
   if (needsUpstream && !upstreamRef) {
     throw new Error(
@@ -386,7 +385,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch && !opts.gitTag) {
+  if (!opts.firstDevSwitch && !pin) {
     await saveChannel();
   }
   let request =
@@ -408,7 +407,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         });
     record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(opts.gitTag && channelChanged);
+      channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
@@ -453,7 +452,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
-    (opts.gitTag && record.reason === "timeout")
+    (pin && record.reason === "timeout")
   ) {
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
@@ -680,8 +679,10 @@ async function followRun(
       const restarting =
         isGatewayTransportError(error) ||
         (error instanceof GatewayClientRequestError &&
-          error.retryable &&
-          error.gatewayCode === "UNAVAILABLE");
+          error.gatewayCode === "UNAVAILABLE" &&
+          (error.retryable ||
+            error.message ===
+              "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
       if (!restarting) {
         throw error;
       }
@@ -741,6 +742,7 @@ async function updateWithoutGateway(
     prepareUpdate({
       runId,
       runningRoot: opts.runningRoot,
+      restart: opts.restart,
       firstDevSwitch: opts.firstDevSwitch,
       runningVersion: VERSION,
       channel,
@@ -759,12 +761,7 @@ async function updateWithoutGateway(
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
-  if (
-    (opts.tag || opts.gitTag) &&
-    opts.restart &&
-    outcome.status === "current" &&
-    outcome.pluginsChanged
-  ) {
+  if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(

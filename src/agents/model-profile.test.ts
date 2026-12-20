@@ -342,7 +342,25 @@ describe("OpenClaw model profiles", () => {
     },
   );
 
+  it.each(["muse-spark-1.3", "muse-wonder-1.0"])("binds embedded Meta %s", (canonicalModelId) => {
+    const { resolved } = resolveBuiltInModelProfile({
+      ...selectedContext,
+      providerId: "meta",
+      canonicalModelId,
+      wireModelId: canonicalModelId,
+    });
+    expect(resolved.profileId).toBe("openclaw/meta-embedded-max-capable");
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("high");
+  });
+
   it("binds Qwen4 Max high only to its direct embedded canonical identity", () => {
+    expect(
+      resolveBuiltInModelProfile({
+        ...selectedContext,
+        providerId: "qwen-token-plan",
+        canonicalModelId: "qwen4-max",
+      }).resolved.profileId,
+    ).toBe("openclaw/qwen-token-plan-qwen-4-max");
     const profileId = "openclaw/qwen-4-max";
     const context = {
       ...selectedContext,
@@ -370,7 +388,6 @@ describe("OpenClaw model profiles", () => {
     for (const other of [
       { ...context, canonicalModelId: "qwen4-max-preview" },
       { ...context, canonicalModelId: "QWEN4-MAX" },
-      { ...context, providerId: "qwen-token-plan" },
       { ...context, providerId: "modelstudio" },
       { ...context, runtime: "codex" },
     ]) {
