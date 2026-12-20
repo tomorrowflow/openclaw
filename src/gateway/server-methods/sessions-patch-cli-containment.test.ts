@@ -248,3 +248,43 @@ it("admits an explicitly consented chat and refuses a required sandbox at invoca
     await expect(invoke()).rejects.toThrow("requires a sandbox");
   });
 });
+
+it("admits a node-placed Claude CLI from a sandboxed agent and keeps a required sandbox", async () => {
+  installBackend();
+  await withOpenClawTestState({ label: "cli-node-placement-sandbox" }, async (state) => {
+    setRuntimeConfigSnapshot(cfg);
+    const placed: SessionEntry = { ...entry, execHost: "node", execNode: "fixture-node" };
+    const scope = { agentId: "main", sessionKey, env: state.env };
+    const check = async (selected: SessionEntry) => {
+      await replaceSessionEntry(scope, selected);
+      const result = await prepareSessionPatchRuntimeSelection({
+        cfg,
+        agentId: "main",
+        patch: { key: sessionKey, model: `${model.provider}/${model.model}` },
+        entry: { ...selected },
+        expectedEntry: selected,
+        callerCanConsent: false,
+        hydrateThinkingCatalog: false,
+      });
+      if (result.ok) {
+        result.release?.();
+      }
+      const invoked = await assertAgentHarnessExecutionEnvironment(
+        cliRuntimeExecutionMetadata(backend, { nativeTools: ["Bash"], nodePlacement: true }),
+        { config: cfg, agentId: "main", sessionId: entry.sessionId, sessionKey },
+      ).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+      return { result, invoked };
+    };
+    const admitted = await check(placed);
+    expect(admitted).toMatchObject({ result: { ok: true }, invoked: undefined });
+    const required = await check({ ...placed, sandbox: "required" });
+    expect(required.result).toMatchObject({
+      ok: false,
+      error: { details: { reason: "sandbox-required" } },
+    });
+    expect(required.invoked).toContain("requires a sandbox");
+  });
+});

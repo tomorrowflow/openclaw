@@ -22,6 +22,9 @@ Otherwise, an administrator
 can choose **Continue for this session** to use the native runtime's permissions;
 OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
 this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
+A Claude CLI session placed on a paired node runs on that node, not on the Gateway
+host, so an agent's optional sandbox does not block it. A chat that requires a
+sandbox still refuses it.
 Filesystem and media tools served by OpenClaw retain their own policy and use the
 prepared session sandbox when one applies.
 

@@ -66,6 +66,8 @@ export type AgentHarnessExecutionMetadata = Pick<
 > & {
   remoteExecutionSupported?: boolean;
   toolExecutionMediated?: boolean;
+  /** The native runtime runs on a paired node, so the Gateway host sandbox does not contain it. */
+  nodePlacement?: boolean;
 };
 
 type ExecutionEnvironmentFacts = {
@@ -117,7 +119,7 @@ function resolveAgentHarnessExecutionRestriction(
       " cannot enforce this chat's workspace-only file access. Choose another runtime or ask an administrator to review the file-access policy.",
     ],
     [
-      !consented && facts.sandboxed && !harness.toolExecutionMediated,
+      !consented && facts.sandboxed && !harness.toolExecutionMediated && !harness.nodePlacement,
       "sandbox",
       " runs on the Gateway host, outside the sandbox. Use its own permissions for this chat, or choose another runtime.",
     ],

@@ -32,6 +32,7 @@ export function cliRuntimeExecutionMetadata(
     executionEnvironment: "host-only",
     conversationToolPolicySupport: exactToolAvailability ? "exact" : undefined,
     toolExecutionMediated,
+    nodePlacement: execution.nodePlacement === true,
     remoteExecutionSupported:
       execution.nodePlacement === true || (backend.bundleMcp && toolExecutionMediated),
   };
@@ -83,6 +84,7 @@ export function resolveSessionRuntimeExecutionMetadata(params: {
     });
   return {
     ...metadata,
+    nodePlacement,
     remoteExecutionSupported:
       metadata.remoteExecutionSupported || nodePlacement || canMediateExecution,
     toolExecutionMediated:
