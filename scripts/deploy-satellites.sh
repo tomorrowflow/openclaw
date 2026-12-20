@@ -119,7 +119,7 @@ claude_version() { claude --version 2>/dev/null | sed -nE 's/^([0-9]+\.[0-9]+\.[
 claude_at_least() {
   [ -z "$CLAUDE_MIN" ] && return 0
   v=$(claude_version)
-  [ -n "$v" ] && [ "$(printf '%s\n%s\n' "$CLAUDE_MIN" "$v" | sort -V | head -1)" = "$CLAUDE_MIN" ]
+  [ -n "$v" ] && awk -v v="$v" -v m="$CLAUDE_MIN" 'BEGIN{split(v,a,".");split(m,b,".");for(i=1;i<=3;i++)if(a[i]+0!=b[i]+0)exit !(a[i]+0>b[i]+0);exit 0}'
 }
 SCRIPT
 CLAUDE_PRELUDE="CLAUDE_MIN=$CLAUDE_MIN
@@ -130,7 +130,7 @@ $CLAUDE_VERSION_FNS"
 read -r -d '' ENSURE_CLAUDE_SCRIPT <<'SCRIPT' || true
 if ! claude_at_least; then
   echo "claude $(claude_version || true) is below $CLAUDE_MIN; running claude update"
-  claude update </dev/null || true
+  perl -e 'alarm shift; exec @ARGV' 300 claude update </dev/null || true
 fi
 if claude_at_least; then
   [ -z "$CLAUDE_MIN" ] || echo "claude $(claude_version) >= $CLAUDE_MIN"
