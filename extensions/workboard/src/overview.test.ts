@@ -320,7 +320,7 @@ describe("projectWorkboardOverview", () => {
   });
 
   it("puts a PR the merge step leaves to the operator in front of the operator until it is merged or closed", () => {
-    const accept = { round: 0, verdict: "accept" as const, decidedBy: "operator" as const };
+    const accept = { round: 0, verdict: "accept" as const };
     const waits = (reason: "operator_merge" | "conflict", state: WorkboardPullRequestState) => ({
       status: "done" as const,
       worktree: published(NOW - DAY, accept, {

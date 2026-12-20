@@ -423,8 +423,8 @@ describe("projectWorkboardTrust", () => {
   });
 
   it.each([
-    ["gave no valid report", { reportMissing: true }],
-    ["could not run the proof", { notRun: true }],
+    ["gave no valid report", { reportMissing: true } as const],
+    ["could not run the proof", { notRun: true } as const],
   ])("counts a round whose verifier %s as neither verified nor scored", (_name, flag) => {
     const at = MONDAY + HOUR;
     const cards = [

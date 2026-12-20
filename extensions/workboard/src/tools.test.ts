@@ -145,7 +145,18 @@ describe("workboard tools", () => {
       if (!Array.isArray(sessionsTools)) {
         throw new Error("Expected Sessions board tools from the registered factory.");
       }
-      const tools = toolsByName([...createWorkboardTools({ store, gateway }), ...sessionsTools]);
+      const tools = toolsByName([
+        ...createWorkboardTools({
+          store,
+          gateway: {
+            ...gateway,
+            request: async () => {
+              throw new Error("unexpected gateway request");
+            },
+          },
+        }),
+        ...sessionsTools,
+      ]);
       const read = expectDefined(tools.get("workboard_sessions_board_read"), "Sessions board read");
       const update = expectDefined(
         tools.get("workboard_sessions_board_update"),
