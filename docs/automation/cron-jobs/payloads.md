@@ -68,7 +68,7 @@ New jobs that can run tools always store an explicit tool policy. A job created 
 `--tools` (or with `*`) stores `*`: each run uses the owner session's current tool policy,
 including its group, agent, sandbox, and runtime restrictions. A `read-only` owner session
 stays `read-only` for its isolated and current-session jobs: their runs omit managed mutation
-tools and deny exec, and the ceiling follows the owner session's current mode. An agent that requests a
+tools and deny exec, and the ceiling follows the owner session's current mode. A detached job inherits its scheduling session's spawn depth, so `agents.defaults.subagents.maxSpawnDepth` also bounds `sessions_spawn` from isolated and current-session runs. An agent that requests a
 finite list is capped to the tools available to its creating turn and cannot widen the
 stored list. If a requested name, group, or pattern matches no captured tool, agent-created
 jobs and agent tool-cap edits fail with that entry in the error instead of saving a partial
@@ -575,6 +575,8 @@ With `announce`, agent, command, and script results belong to the chat or topic 
   </Accordion>
   <Accordion title="What 'fresh session' means for isolated jobs">
     A new transcript/session id per run. OpenClaw carries safe preferences (thinking/fast/verbose settings, labels, display names, sidebar placement, custom categories, icons and colors, dashboard face and presentation, explicit user-selected model/auth overrides), but does not inherit ambient conversation context from an older automation session row: channel/group routing, send or queue policy, elevation, origin, or ACP runtime binding. Use `current` or `session:<id>` when a recurring job should deliberately build on the same conversation context.
+
+    Detached runs check the linked conversation's current communication limits whenever a peer message is sent or received, including cross-agent and resumed runs. These limits are not copied to the automation. Changes apply to the next message; an explicit stricter automation override still applies. Use **Reset** in the session menu's **Advanced** settings to remove a saved override.
 
     Messages sent to the job's `cron:<jobId>` session, for example with `sessions_send`, address its latest run. A message still queued when that run ends can fail, and the next run reassigns the key, so later runs start without it. Put information that later runs need in the job payload or [scratch](#job-scratch-and-quiet-results).
 

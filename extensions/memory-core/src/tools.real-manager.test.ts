@@ -19,10 +19,14 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetMemoryEntries } from "./memory-forget.js";
 import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
 import * as generationLease from "./memory/manager-index-generation-lease.js";
-import { createManagerIndexFixture } from "./memory/manager-index.test-support.js";
+import {
+  createManagerIndexFixture,
+  memoryIndexFixtureWriter,
+} from "./memory/manager-index.test-support.js";
 import { createMemoryGetTool, createMemorySearchTool, testing } from "./tools.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./memory/index.js");
@@ -87,6 +91,42 @@ describe("memory_search real manager", () => {
       messages: [{ role, content, timestamp: "2026-08-30T09:00:00.000Z" }],
     });
   }
+
+  it("restores unrelated facts after forgetting an index-only session citation", async () => {
+    const cfg = keywordConfig();
+    const filePath = path.join(fixture.paths.workspace, memoryPath);
+    const content = "My project codename is Amberwombat. [main/sessions/main/other#L1]";
+    await fs.writeFile(filePath, content);
+    let manager = await indexedManager(cfg);
+    const query = () => manager.search("Amberwombat", { minScore: 0 });
+    expect(await query()).toEqual([expect.objectContaining({ path: memoryPath })]);
+
+    // Only the indexed chunk has the stale citation; the file hash still matches.
+    const db = memoryIndexFixtureWriter(manager);
+    expect(
+      db
+        .prepare("UPDATE memory_index_chunks SET text = ? WHERE path = ? AND source = 'memory'")
+        .run(`${content}\nSession ID: target; morning delivery`, memoryPath).changes,
+    ).toBe(1);
+    const report = await forgetMemoryEntries({ cfg, agentId: "main", sessionIds: ["target"] });
+    expect(report.artifacts.indexSources).toBe(1);
+    expect(await fs.readFile(filePath, "utf8")).toBe(content);
+    const indexed = () =>
+      memoryIndexFixtureWriter(manager)
+        .prepare("SELECT text FROM memory_index_chunks WHERE path = ? AND source = 'memory'")
+        .all(memoryPath);
+    expect(indexed()).toEqual([]);
+    await manager.close();
+    manager = await fixture.getFreshManager(cfg);
+    await manager.sync({ reason: "cli" });
+    expect(indexed()).toEqual([{ text: content }]);
+    expect(await query()).toEqual([
+      expect.objectContaining({
+        path: memoryPath,
+        snippet: expect.stringContaining("Amberwombat"),
+      }),
+    ]);
+  });
 
   beforeEach(() => testing.resetMemorySearchToolCooldowns());
   afterEach(() => {

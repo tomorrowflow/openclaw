@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -42,14 +43,14 @@ export function schedulePluginMaintenance(): void {
           { runPluginMaintenance },
           { readUpdateChannelConfig },
           { resolveEffectiveUpdateChannel },
-          { resolveStartupInstallStatus },
+          { currentUpdateCheckLifecycle },
           { resolvePluginBatchReload },
           { pluginConvergenceSettled },
         ] = await Promise.all([
           import("./run.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
-          import("../infra/update-install-status.js"),
+          import("../infra/update-check-lifecycle.js"),
           import("../cli/plugins-lifecycle-client.js"),
           import("../cli/update-cli/update-command-plugins-internals.js"),
         ]);
@@ -59,7 +60,7 @@ export function schedulePluginMaintenance(): void {
         }
         const [{ storedChannel }, { status }, reload] = await Promise.all([
           readUpdateChannelConfig(false),
-          resolveStartupInstallStatus(false, new AbortController().signal),
+          currentUpdateCheckLifecycle().initialize(),
           resolvePluginBatchReload(),
         ]);
         const result = await runPluginMaintenance({
@@ -185,6 +186,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     }
     if (outcome.status === "succeeded") {
       await attachInstallerGitWrapper(trial.previous, prefix);
+      await settleOwedServiceDefinition(trial.runId);
     }
     if (!trial.reported) {
       trial.reported = true;
@@ -254,13 +256,7 @@ export async function announceReady(buildId: string | null): Promise<void> {
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.trial" &&
-      "trial" in message
-    ) {
+    if (isRecord(message) && message.type === "openclaw.trial" && "trial" in message) {
       // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
       resolve(message.trial as Trial | null);
     }

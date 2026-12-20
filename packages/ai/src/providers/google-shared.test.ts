@@ -9,6 +9,7 @@ import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js"
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
+  buildGoogleSimpleThinking,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -70,6 +71,39 @@ it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output
       { thinking: { enabled: false } },
     ).config?.thinkingConfig,
   ).toBeUndefined();
+});
+
+it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
+  const thinkingFor = (
+    fixture: ReturnType<typeof makeModel>,
+    reasoning: "xhigh" | "max" = "xhigh",
+  ) =>
+    buildParams(
+      fixture,
+      { messages: [] },
+      {
+        thinking: buildGoogleSimpleThinking(fixture, { reasoning }),
+      },
+    ).config?.thinkingConfig;
+  const hydrogen = {
+    ...makeModel("gemini-4-hydrogen"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: "xhigh" as const },
+  };
+  const carbon = {
+    ...makeModel("gemini-4-carbon"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: null },
+  };
+  const argon = { ...makeModel("gemini-4-argon"), reasoning: true };
+
+  expect(thinkingFor(hydrogen)).toEqual({ includeThoughts: true, thinkingLevel: "XHIGH" });
+  expect(thinkingFor(hydrogen, "max")).toEqual({
+    includeThoughts: true,
+    thinkingLevel: "XHIGH",
+  });
+  expect(thinkingFor(carbon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+  expect(thinkingFor(argon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
 });
 
 const response = (fields: Partial<GenerateContentResponse>) =>
@@ -333,6 +367,28 @@ it("closes partial text before reporting a failed candidate", async () => {
     errorCode: "SAFETY",
     errorType: "google_generation_failed",
     errorMessage: "Google generation stopped (SAFETY): Provider rejected the generated response",
+  });
+});
+
+it.each([
+  "ESCALATION",
+  "MALFORMED_RESPONSE",
+  "MISSING_THOUGHT_SIGNATURE",
+  "MODEL_ARMOR",
+  "PUP_LIMITED_DISABLED",
+])("reports %s as a typed generation failure", async (reason) => {
+  const chunk = partialFinish(FinishReason.OTHER, "Model output could not be parsed");
+  const finishCandidate = chunk.candidates[0];
+  if (!finishCandidate) {
+    throw new Error("Expected a candidate in the partial finish fixture");
+  }
+  Object.assign(finishCandidate, { finishReason: reason });
+  const { result } = await runFixture([chunk]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: reason,
+    errorType: "google_generation_failed",
+    errorMessage: `Google generation stopped (${reason}): Model output could not be parsed`,
   });
 });
 
