@@ -4,7 +4,9 @@
 #   deploy-satellites.sh prepare-source  build the checked-out commit on source satellites
 #   deploy-satellites.sh prepare         stage the installed build next to each running node
 #   deploy-satellites.sh activate        switch each node to the staged build and restart it,
-#                                        once no Workboard card is working on that node
+#                                        once no Workboard card is working on that node;
+#                                        first runs `claude update` when the node's Claude
+#                                        Code is older than the build requires
 #   deploy-satellites.sh provision       apply the node profile (Claude settings, skills, tool checks)
 #
 # sync-and-deploy.sh starts `prepare-source` in the background before its own
@@ -100,6 +102,43 @@ else
 fi
 [[ -n "$SHA" ]] || { echo "[satellites] cannot read the build sha" >&2; exit 1; }
 TARBALL="$HOME/openclaw-cli-$SHA.tar.zst"
+
+# Node tickets refuse a Claude Code older than the build's managed-input floor
+# (extensions/anthropic/cli-managed-runtime.ts), so read it from the installed
+# build instead of keeping a second copy here.
+CLAUDE_MIN=""
+if [[ "$PHASE" == activate || "$PHASE" == provision ]]; then
+  CLAUDE_MIN=$(grep -rhoE 'requires Claude Code [0-9]+\.[0-9]+\.[0-9]+ or newer' "$GLOBAL_ROOT/dist/extensions/anthropic" 2>/dev/null \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1 || true)
+  [[ -n "$CLAUDE_MIN" ]] || echo "[satellites] WARNING — no Claude Code minimum found in $GLOBAL_ROOT/dist/extensions/anthropic; skipping the node claude version check"
+fi
+# Prepended to node-user scripts: claude_at_least is true when the node's
+# claude reports CLAUDE_MIN or newer, or when there is no minimum to meet.
+read -r -d '' CLAUDE_VERSION_FNS <<'SCRIPT' || true
+claude_version() { claude --version 2>/dev/null | sed -nE 's/^([0-9]+\.[0-9]+\.[0-9]+) \(Claude Code\)$/\1/p'; }
+claude_at_least() {
+  [ -z "$CLAUDE_MIN" ] && return 0
+  v=$(claude_version)
+  [ -n "$v" ] && awk -v v="$v" -v m="$CLAUDE_MIN" 'BEGIN{split(v,a,".");split(m,b,".");for(i=1;i<=3;i++)if(a[i]+0!=b[i]+0)exit !(a[i]+0>b[i]+0);exit 0}'
+}
+SCRIPT
+CLAUDE_PRELUDE="CLAUDE_MIN=$CLAUDE_MIN
+$CLAUDE_VERSION_FNS"
+
+# Runs before the node restart: the node host resolves the claude binary once
+# at startup, so the restart is what picks up an updated one.
+read -r -d '' ENSURE_CLAUDE_SCRIPT <<'SCRIPT' || true
+if ! claude_at_least; then
+  echo "claude $(claude_version || true) is below $CLAUDE_MIN; running claude update"
+  perl -e 'alarm shift; exec @ARGV' 300 claude update </dev/null || true
+fi
+if claude_at_least; then
+  [ -z "$CLAUDE_MIN" ] || echo "claude $(claude_version) >= $CLAUDE_MIN"
+else
+  echo "claude $(claude_version || true) is still below $CLAUDE_MIN after claude update; the node keeps its old build" >&2
+  false
+fi
+SCRIPT
 
 # as_node_user <target> <script>: run a bash script as the node user, locally
 # or on <user@host>, with its systemd user bus.
@@ -263,6 +302,14 @@ wait_for_idle_node() {
 activate_one() {
   local name="$1" kind="$2" target="$3"
   wait_for_idle_node "$name"
+  if [[ "$kind" == macos-source ]]; then
+    as_mac "$target" "$CLAUDE_PRELUDE
+$ENSURE_CLAUDE_SCRIPT"
+  else
+    as_node_user "$target" "set -euo pipefail
+$CLAUDE_PRELUDE
+$ENSURE_CLAUDE_SCRIPT"
+  fi
   case "$kind" in
     macos-source)
       as_mac "$target" "
@@ -406,6 +453,7 @@ while IFS='|' read -r tool_os label check; do
   bash -c "$check" </dev/null >/dev/null 2>&1 || missing="$missing, $label"
 done <"$stage/tools.manifest"
 rm -rf "$stage"
+claude_at_least || missing="$missing, claude>=$CLAUDE_MIN (found $(claude_version || true); deploy activate runs claude update)"
 echo "settings.$OS.json, skills: $(ls ~/.claude/skills | tr '\n' ' ')library: $(ls ~/.claude/library 2>/dev/null | tr '\n' ' ')mcp: $(ls ~/.claude/mcp 2>/dev/null | grep -v '^secrets.env$' | tr '\n' ' ')"
 if [ -n "$missing" ]; then
   echo "missing tools: ${missing#, }"
@@ -420,6 +468,7 @@ provision_one() {
   [[ -d "$PROFILE_DIR/claude/mcp" ]] && pack+=(-C "$RENDERED_DIR" claude/mcp)
   local land='umask 077 && mkdir -p ~/.cache && cat > ~/.cache/openclaw-node-profile.tar'
   local script="OS=$os
+$CLAUDE_PRELUDE
 $PROVISION_SCRIPT"
   case "$kind" in
     local-systemd)
