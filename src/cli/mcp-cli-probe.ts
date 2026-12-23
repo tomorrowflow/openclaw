@@ -2,6 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import type {
+  ToolAvailability,
+  ToolAvailabilitySandbox,
+} from "../agents/tool-availability-explanation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
@@ -95,6 +99,49 @@ export async function probeMcpServers(
     }
   }
   return { ...result, ...(cleanupError ? { cleanupError } : {}) };
+}
+
+export type McpProbeAgentAvailability = Record<
+  string,
+  { sandbox: ToolAvailabilitySandbox; tools: ToolAvailability[] }
+>;
+
+export async function explainMcpProbeAgents(
+  config: OpenClawConfig,
+  toolNames: readonly string[],
+): Promise<McpProbeAgentAvailability> {
+  const [{ explainToolAvailability }, { listAgentIds }] = await Promise.all([
+    import("../agents/tool-availability-explanation.js"),
+    import("../agents/agent-roster.js"),
+  ]);
+  const entries: Array<[string, McpProbeAgentAvailability[string]]> = [];
+  for (const agentId of listAgentIds(config)) {
+    const report = await explainToolAvailability({
+      config,
+      agentId,
+      toolNames,
+      pluginId: "bundle-mcp",
+    });
+    entries.push([report.agentId, { sandbox: report.sandbox, tools: report.tools }]);
+  }
+  return Object.fromEntries(entries);
+}
+
+export function formatMcpProbeAgentLines(agents: McpProbeAgentAvailability): string[] {
+  const lines: string[] = [];
+  for (const [agentId, report] of Object.entries(agents)) {
+    const available = report.tools.filter((tool) => tool.available).length;
+    lines.push(
+      terminalText`- ${agentId}: ${available} of ${report.tools.length} MCP tools available`,
+    );
+    for (const tool of report.tools) {
+      if (!tool.available) {
+        const source = tool.block.source ? ` (${tool.block.source})` : "";
+        lines.push(terminalText`  ${tool.name}: blocked by ${tool.block.stage}${source}`);
+      }
+    }
+  }
+  return lines;
 }
 
 export function resolveMcpProbeIssue(params: {

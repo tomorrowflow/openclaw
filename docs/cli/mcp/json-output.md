@@ -101,6 +101,8 @@ Read commands report invalid config, unknown servers, and disabled named checks 
     The report also waits for session cleanup. If local transport or client closure cannot be confirmed, the optional top-level `cleanupError` string explains the failure and the command exits nonzero. Discovered servers, tools, and catalog diagnostics remain in the same report. `doctor --probe` includes local cleanup failures as error-level issues for the checked server. Connection checks before `add` or `configure --probe` save configuration also fail when local cleanup is uncertain.
     Failed HTTP POST diagnostics include the status code when available without printing the server response body.
 
+    With `probe --agents --json`, the report gains an `agents` object keyed by agent id. Each entry has the agent's `sandbox` summary and a `tools` array with one `{ "name", "available" }` item per probed tool name; blocked tools add a `block` object with `stage`, `source`, `detail`, and `fix`. See [Per-agent tool availability](/cli/mcp/registry#per-agent-tool-availability).
+
     An unconfirmed Streamable HTTP session DELETE logs a warning but does not fail these commands or prevent saving configuration once local cleanup succeeds. Rerun the command for a local cleanup failure; if it persists, restart the process that owns the MCP connection.
 
   </Accordion>
