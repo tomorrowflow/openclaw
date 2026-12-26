@@ -328,10 +328,17 @@ OpenClaw maps these models and `gemini-*-latest` alias reasoning controls to
 `thinkingLevel` so default/low-latency runs do not send disabled
 `thinkingBudget` values.
 
-`/think adaptive` keeps Google's dynamic thinking semantics instead of choosing
-a fixed OpenClaw level. Gemini 3, Gemini 4, and Gemini Helium omit a fixed `thinkingLevel` so
-Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
-`thinkingBudget: -1`.
+`/think adaptive` is supported on Gemini 2.5 (`thinkingBudget: -1`, Google's
+dynamic thinking budget). Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use
+discrete `thinkingLevel` values and do not offer `adaptive`. Automatic config
+repair and `openclaw doctor --fix` migrate saved preferences to the fixed level
+the route previously used. See [Google adaptive thinking migration](/gateway/doctor/config-migrations#google-adaptive-thinking-migration)
+for route-specific levels and session repair.
+
+Gemini Hydrogen and Gemini Helium default to `high` across Google providers
+(`google`, `google-vertex`, `google-gemini-cli`); Gemini Neon and Carbon
+default to `medium`. Use `/think medium` or `/think low` to reduce reasoning
+effort.
 
 Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
 and `xhigh`; `off` sends `minimal`. Only rows with
