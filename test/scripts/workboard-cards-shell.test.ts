@@ -31,7 +31,9 @@ describe("list_all_workboard_cards", () => {
       esac
     `);
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ cards: [{ id: "a" }, { id: "b" }] });
+    expect(JSON.parse(result.stdout)).toEqual({
+      cards: [{ id: "a" }, { id: "b" }],
+    });
   });
 
   it("fails when a later page cannot be read", () => {
@@ -43,5 +45,58 @@ describe("list_all_workboard_cards", () => {
     `);
     expect(result.status).not.toBe(0);
     expect(result.stdout).toBe("");
+  });
+});
+
+function selectBusy(cards: unknown[], node = "") {
+  return spawnSync("bash", ["-c", 'source "$HELPER"; select_busy_node_tickets "$NODE"'], {
+    encoding: "utf8",
+    input: JSON.stringify({ cards }),
+    env: { ...process.env, HELPER, NODE: node },
+  });
+}
+
+function nodeCard(id: string, fields: Record<string, unknown>, nodeId = "n1") {
+  return {
+    id,
+    title: id,
+    status: "review",
+    metadata: { automation: { target: { kind: "node-claude", nodeId } } },
+    ...fields,
+  };
+}
+
+describe("select_busy_node_tickets", () => {
+  it("counts running tickets and running verifiers but not an open grill", () => {
+    const result = selectBusy([
+      nodeCard("running", { status: "running" }),
+      nodeCard("verifying", {
+        sessions: [{ role: "verifier", state: "running" }],
+      }),
+      nodeCard("grilling", {
+        sessions: [
+          { role: "implementer", state: "finished" },
+          { role: "grill", state: "running" },
+        ],
+      }),
+      nodeCard("idle", {
+        sessions: [{ role: "implementer", state: "finished" }],
+      }),
+    ]);
+    expect(result.status).toBe(0);
+    expect(
+      result.stdout
+        .trim()
+        .split("\n")
+        .map((line) => line.trim()),
+    ).toEqual(["running  running", "verifying  verifying"]);
+  });
+
+  it("keeps only the given node's tickets", () => {
+    const result = selectBusy(
+      [nodeCard("here", { status: "running" }), nodeCard("there", { status: "running" }, "n2")],
+      "n1",
+    );
+    expect(result.stdout.trim()).toBe("here  here");
   });
 });
