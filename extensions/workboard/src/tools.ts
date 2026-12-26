@@ -55,11 +55,7 @@ function redactedProofResult(card: WorkboardCard) {
   });
 }
 
-/**
- * Whether the agent speaks for the operator on this card: the board's operator
- * delegate, or the feed agent answering in the card's thread. Either may
- * comment on a card another agent claimed, which gives it no moves there.
- */
+/** Whether the agent is the card's board operator delegate, which may comment on a card another agent claimed but gets no moves there. */
 async function commentsForOperator(
   store: WorkboardStore,
   context: OpenClawPluginToolContext | undefined,
@@ -70,10 +66,7 @@ async function commentsForOperator(
     return false;
   }
   const board = (await store.listBoards()).boards.find((entry) => entry.id === cardBoardId(card));
-  return (
-    board?.orchestration?.operatorDelegate?.agentId === agentId ||
-    (await answersOperatorInThread(store, context, card.id))
-  );
+  return board?.orchestration?.operatorDelegate?.agentId === agentId;
 }
 
 const ScopedClaimTokenField = claimTokenField("Claim token for claimed cards.");
@@ -534,7 +527,12 @@ export function createWorkboardTools(params: {
         const card = await store.requireCardByIdOrPrefix(
           readStringParam(record, "id", { required: true }),
         );
-        if (!(await commentsForOperator(store, params.context, card))) {
+        const claim = card.metadata?.claim;
+        if (
+          !claim ||
+          claim.ownerId === ownerId ||
+          !(await commentsForOperator(store, params.context, card))
+        ) {
           return await scopedComment(toolCallId, rawParams);
         }
         return jsonResult({

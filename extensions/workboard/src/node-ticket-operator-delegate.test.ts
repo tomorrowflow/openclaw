@@ -193,6 +193,20 @@ describe("Workboard operator delegate", () => {
     expect(nodeTicketTarget(commented)?.worktree).toEqual(nodeTicketTarget(running)?.worktree);
   });
 
+  it("keeps the delegate's comment on an unclaimed card on the scoped path", async () => {
+    const { store, card } = await delegatedRound();
+    expect(card.metadata?.claim).toBeUndefined();
+
+    await comment(store, "chef", card.id, "Noted.");
+
+    const commented = expectDefined(await store.get(card.id), "commented card");
+    expect(commented.metadata?.comments?.at(-1)).toMatchObject({
+      body: "Noted.",
+      source: "agent:chef",
+    });
+    expect(commented.metadata?.claim).toBeUndefined();
+  });
+
   it("leaves the accept of a pull request that changes a flow report to the operator", async () => {
     const ticket = await finishNodeTicket({
       files: { "docs/flows/dictation.html": "<p>flow</p>" },
