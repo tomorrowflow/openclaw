@@ -23,3 +23,19 @@ list_all_workboard_cards() {
   rm -f "$pages_file"
   return "$rc"
 }
+
+# Reads {"cards":[...]} on stdin and prints the node tickets a build or restart
+# would hurt, one "    <id>  <title>" line each: running, or with a running
+# session (a verifier in review). Pass a node id to keep only that node's cards.
+# An open grill session does not count: it is a dev conversation on the
+# Gateway waiting for the operator, with no node work, and it can stay open for
+# days (VD-2.00 held the 2026-12-26 deploy for over an hour).
+select_busy_node_tickets() {
+  jq -er --arg node "${1:-}" '[.cards[]
+      | select(.metadata.automation.target.kind == "node-claude")
+      | select($node == "" or .metadata.automation.target.nodeId == $node)
+      | select(.metadata.archivedAt == null)
+      | select(.status == "running"
+          or any(.sessions[]?; .state == "running" and .role != "grill"))
+      | "    \(.id)  \(.title)"] | join("\n")'
+}

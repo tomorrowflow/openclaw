@@ -266,12 +266,7 @@ list_busy_node_tickets() {
   node_id="$(oc_openclaw nodes list --json 2>/dev/null \
     | jq -er --arg name "$name" '.paired[] | select(.displayName == $name) | .nodeId')" || return 1
   cards="$(list_all_workboard_cards)" || return 1
-  jq -er --arg id "$node_id" '[.cards[]
-      | select(.metadata.automation.target.kind == "node-claude")
-      | select(.metadata.automation.target.nodeId == $id)
-      | select(.metadata.archivedAt == null)
-      | select(.status == "running" or any(.sessions[]?; .state == "running"))
-      | "    \(.id)  \(.title)"] | join("\n")' <<<"$cards"
+  select_busy_node_tickets "$node_id" <<<"$cards"
 }
 
 # Holds <name>'s activate until no card works on that node. A ticket starting in

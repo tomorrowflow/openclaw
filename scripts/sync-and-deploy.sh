@@ -199,11 +199,7 @@ step() { echo ""; echo "── $1 ───────────────�
 list_busy_node_tickets() {
   local cards
   cards="$(list_all_workboard_cards)" || return 1
-  printf '%s' "$cards" | jq -er '[.cards[]
-      | select(.metadata.automation.target.kind == "node-claude")
-      | select(.metadata.archivedAt == null)
-      | select(.status == "running" or any(.sessions[]?; .state == "running"))
-      | "    \(.id)  \(.title)"] | join("\n")' 2>/dev/null
+  printf '%s' "$cards" | select_busy_node_tickets 2>/dev/null
 }
 
 # Refuse while a Workboard node ticket is running. The build starves the
