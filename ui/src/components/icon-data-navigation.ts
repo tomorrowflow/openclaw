@@ -402,6 +402,50 @@ export const navigationIconData = {
       },
     ],
   ]),
+  monitorFilled: strokeIconData([
+    [
+      "rect",
+      { width: "22", height: "16", x: "1", y: "2", rx: "3", fill: "currentColor", stroke: "none" },
+    ],
+    ["rect", { width: "2", height: "4", x: "11", y: "17", fill: "currentColor", stroke: "none" }],
+    [
+      "rect",
+      { width: "10", height: "2", x: "7", y: "20", rx: "1", fill: "currentColor", stroke: "none" },
+    ],
+  ]),
+  scrollTextFilled: strokeIconData([
+    [
+      "mask",
+      { id: "cu-scroll" },
+      [
+        ["rect", { width: "24", height: "24", fill: "#fff", stroke: "none" }],
+        [
+          "path",
+          {
+            d: "M15 7h-5M15 11h-5",
+            stroke: "#000",
+            "stroke-width": "2",
+            "stroke-linecap": "round",
+            fill: "none",
+          },
+        ],
+      ],
+    ],
+    [
+      "path",
+      {
+        mask: "url(#cu-scroll)",
+        d: "M5 2h12a3 3 0 0 1 3 3v11H5z",
+        fill: "currentColor",
+        stroke: "none",
+      },
+    ],
+    ["path", { d: "M2 5a3 3 0 0 1 3-3v7H3a1 1 0 0 1-1-1z", fill: "currentColor", stroke: "none" }],
+    [
+      "path",
+      { d: "M5 18h17v1a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z", fill: "currentColor", stroke: "none" },
+    ],
+  ]),
 } as const satisfies Record<string, IconData>;
 
 export const navigationFilledIconNames = {
@@ -419,4 +463,8 @@ export const navigationFilledIconNames = {
   usage: "usageFilled",
   users: "usersFilled",
   workboard: "workboardFilled",
+  kanban: "workboardFilled",
+  layoutDashboard: "dashboardsFilled",
+  monitor: "monitorFilled",
+  scrollText: "scrollTextFilled",
 } as const satisfies Record<string, keyof typeof navigationIconData>;

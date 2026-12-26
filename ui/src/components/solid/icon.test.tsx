@@ -127,4 +127,13 @@ describe("Solid icons", () => {
     view.unmount();
     expect(independentSvg?.isConnected).toBe(true);
   });
+
+  it("marks the Workboard pages' navigation icons as selected with a filled glyph", () => {
+    const workboardPageIcons: IconName[] = ["kanban", "layoutDashboard", "monitor", "scrollText"];
+    for (const name of workboardPageIcons) {
+      const view = render(() => <Icon name={name} filled />);
+      expect(view.container.querySelector('svg [fill="currentColor"]'), name).not.toBeNull();
+      view.unmount();
+    }
+  });
 });
