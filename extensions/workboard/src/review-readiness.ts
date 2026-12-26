@@ -146,12 +146,17 @@ export function verificationNotRun(
   });
 }
 
+/** The operator reads the card's verdict and verification before deciding its rounds. */
+export function operatorDecidesSighted(card: WorkboardCard): boolean {
+  return card.kind === "spec";
+}
+
 /**
  * The imported round that waits for the operator's decision, whose review
  * stays blind on operator reads. Undefined once the operator decided it by
  * moving the card to done (a failed publish blocks the card in phase
- * `imported`), for a probe, which nobody decides, and for a spec card, whose
- * verdict and verification the operator reads before deciding.
+ * `imported`), for a probe, which nobody decides, and for a card the
+ * operator decides sighted.
  */
 export function undecidedImportedRound(
   card: WorkboardCard,
@@ -162,7 +167,7 @@ export function undecidedImportedRound(
     !worktree ||
     handoff?.phase !== "imported" ||
     card.metadata?.automation?.probe ||
-    card.kind === "spec"
+    operatorDecidesSighted(card)
   ) {
     return undefined;
   }

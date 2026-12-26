@@ -39,6 +39,16 @@ export function createCardSpec(client: GatewayBrowserClient, requestUpdate: () =
     method: "workboard.cards.spec.list",
     live: true,
     onForget: () => reads.clear(),
+    // A live file rewritten since the last list has a new key; drop the stale reads.
+    onListed: (result) => {
+      const { prds, tickets } = specFiles(result);
+      const current = new Set([...prds, ...tickets].map((file) => file.key));
+      for (const key of reads.keys()) {
+        if (key.startsWith("live:") && !current.has(key)) {
+          reads.delete(key);
+        }
+      }
+    },
   });
   return {
     show: files.show,

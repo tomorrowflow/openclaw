@@ -422,6 +422,36 @@ describe("projectWorkboardTrust", () => {
     });
   });
 
+  it("leaves a spec card's round out of the shadow and verifier agreement, since the operator sees both", () => {
+    const at = MONDAY + HOUR;
+    const verification = { verdict: "pass" as const };
+    const cards = [
+      ticket("ticket", {
+        createdAt: MONDAY,
+        worktree: { ...published(at), reviews: [{ round: 0, verdict: "accept", verification }] },
+      }),
+      {
+        ...ticket("spec", {
+          createdAt: MONDAY,
+          worktree: { ...published(at), reviews: [{ round: 0, verdict: "rework", verification }] },
+        }),
+        kind: "spec" as const,
+      },
+    ];
+
+    const trust = projectWorkboardTrust(cards, "app", MONDAY);
+    expect(trust.total).toMatchObject({
+      tickets: 2,
+      verdictRounds: 1,
+      verdictAgreedRounds: 1,
+      verifiedRounds: 2,
+      verifierScoredRounds: 1,
+      verifierAgreedRounds: 1,
+      verifierEscapes: 0,
+    });
+    expect(trust.verdictModels).toEqual([{ rounds: 1, agreed: 1 }]);
+  });
+
   it.each([
     ["gave no valid report", { reportMissing: true } as const],
     ["could not run the proof", { notRun: true } as const],

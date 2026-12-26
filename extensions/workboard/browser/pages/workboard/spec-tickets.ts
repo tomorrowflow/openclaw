@@ -57,18 +57,37 @@ export function specFiles(result: WorkboardNodeFileListResult): SpecFiles {
 }
 
 const MARKER = String.raw`^\s*(?:[-*]\s+)?(?:\[[ xX]\]\s+)?(?:\*\*)?`;
-const TITLE = /^#\s+(?:\d+\s*:\s*)?(.+?)\s*$/m;
+const TITLE = /^#\s+(?:\d+\s*[:·.-]\s*)?(.+?)\s*$/m;
 const BLOCKED_BY = new RegExp(`${MARKER}Blocked by:(?:\\*\\*)?\\s*(.+?)\\s*$`, "im");
-const OPERATOR_RUN = new RegExp(`${MARKER}Operator-run:(?:\\*\\*)?\\s*(.+?)\\s*$`, "gim");
+const BLOCKED_BY_SECTION = /^##\s+Blocked by\s*$([\s\S]*?)(?=^#|(?![\s\S]))/im;
+const BULLET = /^\s*[-*]\s+(.+?)\s*$/gm;
+const OPERATOR_RUN = new RegExp(`${MARKER}Operator-run[:,](?:\\*\\*)?\\s*(.+?)\\s*$`, "gim");
+
+// Bold markers and link targets are Markdown, not the ticket's words.
+function plain(text: string): string {
+  return text.replaceAll("**", "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+}
+
+function blockedBy(markdown: string): string | undefined {
+  const line = BLOCKED_BY.exec(markdown)?.[1];
+  if (line) {
+    return plain(line);
+  }
+  const section = BLOCKED_BY_SECTION.exec(markdown)?.[1] ?? "";
+  const bullets = [...section.matchAll(BULLET)].flatMap((match) =>
+    match[1] ? [plain(match[1])] : [],
+  );
+  return bullets.length > 0 ? bullets.join(", ") : undefined;
+}
 
 export function parseSpecTicket(markdown: string): SpecTicket {
   const title = TITLE.exec(markdown)?.[1];
-  const blockedBy = BLOCKED_BY.exec(markdown)?.[1];
+  const blockers = blockedBy(markdown);
   return {
     ...(title ? { title } : {}),
-    ...(blockedBy ? { blockedBy } : {}),
+    ...(blockers ? { blockedBy: blockers } : {}),
     operatorRun: [...markdown.matchAll(OPERATOR_RUN)].flatMap((match) =>
-      match[1] ? [match[1]] : [],
+      match[1] ? [plain(match[1])] : [],
     ),
   };
 }
