@@ -25,8 +25,9 @@ type WorkboardAutomationNudgeInput = {
   cards: readonly WorkboardCard[];
   sessionKey?: string;
   /**
-   * An operator comment can ask anything of the automation, so it runs it,
-   * except on a node ticket that holds it (see `commentLeftToNodeTicket`).
+   * An operator comment can ask anything of the automation, so it runs it and
+   * the board's operator delegate job, except on a node ticket that holds it
+   * (see `commentLeftToNodeTicket`).
    */
   operatorComment?: boolean;
   /**
@@ -368,7 +369,17 @@ export function createWorkboardAutomationNudgeService(params: {
           : nodeTicketTarget(card) !== undefined;
         gatedByBoard.set(boardId, (gatedByBoard.get(boardId) ?? true) && gated);
       }
-      await nudgeBoards(gatedByBoard, owner, 0);
+      const delegateBoards = new Map(
+        cards.flatMap((card) =>
+          input.operatorComment && !commentLeftToNodeTicket(card)
+            ? [[cardBoardId(card), false] as const]
+            : [],
+        ),
+      );
+      await Promise.all([
+        nudgeBoards(gatedByBoard, owner, 0),
+        nudgeBoards(delegateBoards, owner, 0, "delegate"),
+      ]);
     },
   };
 }

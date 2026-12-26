@@ -56,6 +56,36 @@ describe("workboard.cards.comment automation nudge", () => {
     }
   });
 
+  it("also runs the board's operator delegate job, except for a comment left to a node ticket", async () => {
+    const store = createWorkboardSqliteTestStore();
+    await store.upsertBoard({
+      id: "default",
+      automationJobId: "job-review",
+      orchestration: { operatorDelegate: { agentId: "chef", automationJobId: "job-chef" } },
+    });
+    const request = vi.fn().mockResolvedValue({ ok: true, ran: true });
+    const service = createWorkboardAutomationNudgeService({ store });
+    const { api, invoke } = createGatewayMethodCapture();
+    registerWorkboardGatewayMethods({ api, store, onOperatorComment: service.nudge });
+    try {
+      const { card: running } = await startNodeCard(store);
+      await service.start(nudgeContext(request));
+      await invoke("workboard.cards.comment", { id: running.id, body: "rework as recommended" });
+      expect(request).not.toHaveBeenCalled();
+
+      const card = await store.create({ title: "Plan", status: "backlog", boardId: "default" });
+      service.stop();
+      await service.start(nudgeContext(request));
+      await invoke("workboard.cards.comment", { id: card.id, body: "Release this one." });
+      expect(request.mock.calls.toSorted()).toEqual([
+        ["job-chef", "if-enabled"],
+        ["job-review", "if-enabled"],
+      ]);
+    } finally {
+      service.stop();
+    }
+  });
+
   it("leaves a comment on a running node ticket to the ticket unless a round waits on the board job", async () => {
     const store = createWorkboardSqliteTestStore();
     await store.upsertBoard({ id: "default", automationJobId: "job-review" });

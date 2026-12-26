@@ -165,6 +165,34 @@ describe("Workboard operator delegate", () => {
     expect(lastBrief(gateway)).not.toContain("board delegation");
   });
 
+  it("lets the delegate comment on a running round another agent claimed, never move it", async () => {
+    const { store, card, handoffs, warn } = await delegatedRound();
+    await postVerdict(store, card.id, "Verdict: rework: the flag name is wrong");
+    await comment(store, "chef", card.id, "Rework as recommended: rename the flag.");
+    await move(store, "chef", card.id, "todo");
+    await handoffs.resume(warn);
+    await handoffs.resume(warn);
+    const running = expectDefined(await store.get(card.id), "running card");
+    expect(running).toMatchObject({ status: "running", metadata: { claim: { ownerId: "dev" } } });
+
+    await expect(comment(store, "scout", card.id, "Looks stuck.")).rejects.toThrow(
+      "card is claimed by dev",
+    );
+    await comment(store, "chef", card.id, "The operator wants the flag kept.");
+    await comment(store, "chef", card.id, "Verdict: accept");
+    await expect(move(store, "chef", card.id, "review")).rejects.toThrow("card is claimed by dev");
+
+    const commented = expectDefined(await store.get(card.id), "commented card");
+    expect(commented.status).toBe("running");
+    expect(commented.metadata?.claim?.ownerId).toBe("dev");
+    expect(commented.metadata?.comments?.slice(-2)).toEqual([
+      expect.objectContaining({ body: "The operator wants the flag kept.", source: "agent:chef" }),
+      expect.objectContaining({ body: "Verdict: accept", source: "agent:chef" }),
+    ]);
+    expect(commented.reviewDecisions).toEqual(running.reviewDecisions);
+    expect(nodeTicketTarget(commented)?.worktree).toEqual(nodeTicketTarget(running)?.worktree);
+  });
+
   it("leaves the accept of a pull request that changes a flow report to the operator", async () => {
     const ticket = await finishNodeTicket({
       files: { "docs/flows/dictation.html": "<p>flow</p>" },
