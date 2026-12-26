@@ -33,6 +33,7 @@ import type { CardChanges } from "./view-card-changes.ts";
 import type { CardGrilling } from "./view-card-grilling.ts";
 import type { CardHtmlFiles } from "./view-card-html-files.tsx";
 import type { CardScreenshots } from "./view-card-screenshots.ts";
+import type { CardSpec } from "./view-card-spec.tsx";
 
 export type BoardAutomationState = { jobId: string } & (
   | { status: "loading" }
@@ -54,6 +55,7 @@ export type WorkboardProps = {
   detailScreenshots?: CardScreenshots;
   detailPrototypes?: CardHtmlFiles;
   detailFlows?: CardHtmlFiles;
+  detailSpec?: CardSpec;
   /** The transcript viewer's loopback port; card details open its `/card/<cardId>` through a portal. */
   transcriptViewerPort?: number | null;
   host: object;

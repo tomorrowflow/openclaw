@@ -572,6 +572,43 @@ it("lists only the HTML a round committed under docs/prototypes and serves its e
   }
 });
 
+it("lists the Markdown a spec round committed under docs/prd and docs/issues and serves its text", async () => {
+  const base = commit({ "README.md": "base", "docs/prd/old.md": "# Old" });
+  const prd = "# Contacts sync\n\nSync contacts ✓";
+  const first = commit({
+    "docs/prd/contacts-sync.md": prd,
+    "docs/issues/contacts-sync/01-schema.md": "# 01: Schema",
+    "docs/issues/contacts-sync/notes.txt": "notes",
+    "docs/guide.md": "# Guide",
+    "CHANGELOG.md": "changes",
+  });
+  const card = nodeCard([{ round: 0, changes: changes(base, first) }]);
+
+  expect(await listNodeTicketArtifacts(noNode, card, "spec", COMMITTED)).toEqual(
+    committed([
+      {
+        round: 0,
+        commit: first,
+        paths: ["docs/issues/contacts-sync/01-schema.md", "docs/prd/contacts-sync.md"],
+      },
+    ]),
+  );
+  const read = await readNodeTicketArtifact(
+    noNode,
+    card,
+    "spec",
+    { round: 0 },
+    "docs/prd/contacts-sync.md",
+  );
+  expect(read.mimeType).toBe("text/markdown");
+  expect(read.bytes.toString("utf8")).toBe(prd);
+  for (const file of ["docs/guide.md", "CHANGELOG.md", "docs/prd/old.md"]) {
+    await expect(readNodeTicketArtifact(noNode, card, "spec", { round: 0 }, file)).rejects.toThrow(
+      `spec file not found: round 0 ${file}`,
+    );
+  }
+});
+
 it("refuses a listed prototype over 2 MiB", async () => {
   const base = commit({ "README.md": "base" });
   const big = commit({ "docs/prototypes/T-1/big.html": "x".repeat(2 * 1024 * 1024 + 1) });

@@ -150,14 +150,20 @@ export function verificationNotRun(
  * The imported round that waits for the operator's decision, whose review
  * stays blind on operator reads. Undefined once the operator decided it by
  * moving the card to done (a failed publish blocks the card in phase
- * `imported`), and for a probe, which nobody decides.
+ * `imported`), for a probe, which nobody decides, and for a spec card, whose
+ * verdict and verification the operator reads before deciding.
  */
 export function undecidedImportedRound(
   card: WorkboardCard,
 ): { worktree: WorkboardNodeWorktree; handoff: ImportedHandoff; round: number } | undefined {
   const worktree = card.metadata?.automation?.target?.worktree;
   const handoff = worktree?.handoff;
-  if (!worktree || handoff?.phase !== "imported" || card.metadata?.automation?.probe) {
+  if (
+    !worktree ||
+    handoff?.phase !== "imported" ||
+    card.metadata?.automation?.probe ||
+    card.kind === "spec"
+  ) {
     return undefined;
   }
   const decided =

@@ -3135,6 +3135,7 @@ button.workboard-heading__scope-name:hover {
 .workboard-detail__activity-panel,
 .workboard-detail__changes,
 .workboard-grilling,
+.workboard-spec,
 .workboard-detail__screenshots,
 .workboard-detail__prototypes,
 .workboard-detail__preview,
@@ -3933,6 +3934,101 @@ workboard-inline-text {
 
 .workboard-change__hunk {
   color: var(--muted);
+}
+
+.workboard-spec__heading {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.workboard-spec__warning {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  color: var(--warn);
+  font-size: 0.8rem;
+}
+
+.workboard-spec__warning svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.workboard-spec__tickets {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workboard-spec__ticket {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.workboard-spec__ticket-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+}
+
+.workboard-spec__ticket-number {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.workboard-spec__ticket-title {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.workboard-spec__ticket-card {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.workboard-spec__ticket-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.workboard-spec__ticket-meta,
+.workboard-spec__operator-run {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.workboard-spec__operator-run {
+  padding-inline-start: 18px;
+}
+
+.workboard-spec__file > summary {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+  cursor: var(--cursor-action);
+}
+
+.workboard-spec__markdown {
+  padding-top: 8px;
 }
 
 .workboard-grilling__actions,

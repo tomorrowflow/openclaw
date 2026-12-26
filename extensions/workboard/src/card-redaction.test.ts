@@ -436,6 +436,47 @@ describe("redactOperatorCard", () => {
     ).toEqual(done);
   });
 
+  it("shows a spec card's verdict and verification before the operator decides, unlike a rung a ticket's", () => {
+    const reviewed = (kind?: WorkboardCard["kind"]): WorkboardCard => {
+      const card = visualCard({});
+      return {
+        ...card,
+        ...(kind ? { kind } : {}),
+        metadata: {
+          ...card.metadata,
+          comments: [
+            {
+              id: "v",
+              body: "**Verification:** pass (openai/gpt-6-sol)\n\nxcodebuild test passed",
+              createdAt: 12,
+              source: "agent:verifier",
+            },
+            { id: "d", body: "Verdict: accept", createdAt: 20, source: "agent:dev" },
+          ],
+        },
+      };
+    };
+    const view = (card: WorkboardCard) => {
+      const redacted = redactOperatorCard(card);
+      return {
+        bodies: redacted.metadata?.comments?.map((entry) => entry.body),
+        verification: redacted.metadata?.automation?.target?.worktree?.verification,
+      };
+    };
+
+    expect(view(reviewed("spec"))).toEqual({
+      bodies: [
+        "**Verification:** pass (openai/gpt-6-sol)\n\nxcodebuild test passed",
+        "Verdict: accept",
+      ],
+      verification: DONE_VERIFICATION,
+    });
+    expect(view(reviewed())).toEqual({
+      bodies: [HIDDEN_VERIFICATION_NOTICE, HIDDEN_VERDICT_NOTICE],
+      verification: undefined,
+    });
+  });
+
   it("shows a rung a round's verification that did not run, which carries no result", () => {
     const summary = "Verification did not run: openai/gpt-6-sol: 429 weekly usage limit.";
     const card = visualCard({ verdict: "error", summary, notRun: true });

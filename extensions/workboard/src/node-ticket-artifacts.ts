@@ -38,10 +38,11 @@ type ArtifactKind = {
   committedDirs?: readonly string[];
 };
 
-export type NodeTicketArtifactKind = "screenshot" | "prototype" | "flow";
+export type NodeTicketArtifactKind = "screenshot" | "prototype" | "flow" | "spec";
 
 const PROTOTYPE_DIRS = ["docs/prototypes"];
 const FLOW_DIRS = ["docs/flows"];
+const SPEC_DIRS = ["docs/prd", "docs/issues"];
 const HTML_TYPES = { html: "text/html", htm: "text/html" };
 
 const KINDS: Record<NodeTicketArtifactKind, ArtifactKind> = {
@@ -73,6 +74,14 @@ const KINDS: Record<NodeTicketArtifactKind, ArtifactKind> = {
     maxBytes: 2 * 1024 * 1024,
     liveDirs: () => FLOW_DIRS,
     committedDirs: FLOW_DIRS,
+  },
+  // A spec card's PRD and the ticket files its tickets are drafted from.
+  spec: {
+    noun: "spec file",
+    types: { md: "text/markdown" },
+    maxBytes: 512 * 1024,
+    liveDirs: () => SPEC_DIRS,
+    committedDirs: SPEC_DIRS,
   },
 };
 
