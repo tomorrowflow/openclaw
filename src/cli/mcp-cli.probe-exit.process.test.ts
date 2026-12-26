@@ -20,9 +20,13 @@ async function createTempHome(): Promise<string> {
   return tempDirs.make("openclaw-mcp-probe-process-");
 }
 
-async function writeConfig(home: string, servers: Record<string, unknown>): Promise<string> {
+async function writeConfig(
+  home: string,
+  servers: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+): Promise<string> {
   const configPath = path.join(home, "openclaw.json");
-  await fs.writeFile(configPath, `${JSON.stringify({ mcp: { servers } })}\n`, "utf8");
+  await fs.writeFile(configPath, `${JSON.stringify({ ...extra, mcp: { servers } })}\n`, "utf8");
   return configPath;
 }
 
@@ -199,4 +203,88 @@ describe("mcp probe process exit", () => {
       }
     },
   );
+
+  it("reports per-agent MCP tool availability only with --agents", async (context) => {
+    const home = await createTempHome();
+    const listener = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () =>
+        http.createServer((request, response) => {
+          void (async () => {
+            const message = request.method === "POST" ? await json(request) : undefined;
+            const server = new McpServer({ name: "agents-proof", version: "1" });
+            for (const tool of ["alpha", "beta"]) {
+              server.registerTool(tool, { description: "Return fixture text" }, async () => ({
+                content: [{ type: "text", text: tool }],
+              }));
+            }
+            const transport = new NodeStreamableHTTPServerTransport({
+              sessionIdGenerator: undefined,
+            });
+            response.once("close", () => void server.close());
+            await server.connect(transport);
+            await transport.handleRequest(request, response, message);
+          })().catch(() => response.writeHead(500).end());
+        }),
+    });
+    context.onTestFinished(async () => {
+      listener.listener.closeAllConnections();
+      try {
+        await listener.releaseListener();
+      } finally {
+        await listener.claim.release();
+      }
+    });
+    await writeConfig(
+      home,
+      {
+        gated: {
+          transport: "streamable-http",
+          url: `http://127.0.0.1:${listener.claim.port}/mcp`,
+        },
+      },
+      {
+        agents: {
+          ownership: "explicit",
+          entries: {
+            open: {},
+            locked: { tools: { deny: ["gated__*"] } },
+          },
+        },
+      },
+    );
+
+    const plain = await runProbe(home, ["mcp", "probe", "gated", "--json"]);
+    const plainFailure = formatCliProcessFailure({ reason: "plain probe failed", ...plain });
+    expect(plain.code, plainFailure).toBe(0);
+    expect(JSON.parse(plain.stdout)).not.toHaveProperty("agents");
+
+    const result = await runProbe(home, ["mcp", "probe", "gated", "--agents", "--json"]);
+    const failure = formatCliProcessFailure({ reason: "agents probe failed", ...result });
+    expect(result.code, failure).toBe(0);
+    const output = JSON.parse(result.stdout) as {
+      tools: string[];
+      agents: Record<
+        string,
+        { tools: Array<{ name: string; available: boolean; block?: unknown }> }
+      >;
+    };
+    expect(output.tools).toEqual(["gated__alpha", "gated__beta"]);
+    expect(output.agents.open?.tools).toEqual([
+      { name: "gated__alpha", available: true },
+      { name: "gated__beta", available: true },
+    ]);
+    expect(output.agents.locked?.tools).toEqual([
+      expect.objectContaining({
+        name: "gated__alpha",
+        available: false,
+        block: expect.objectContaining({ stage: "deny" }),
+      }),
+      expect.objectContaining({
+        name: "gated__beta",
+        available: false,
+        block: expect.objectContaining({ stage: "deny" }),
+      }),
+    ]);
+  });
 });

@@ -28,6 +28,8 @@ import { formatCliCommand } from "./command-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 import { registerMcpOAuthCommands } from "./mcp-cli-oauth.js";
 import {
+  explainMcpProbeAgents,
+  formatMcpProbeAgentLines,
   formatMcpProbeIssues,
   probeMcpServers,
   probeMcpServersOrFail,
@@ -560,11 +562,12 @@ export function registerMcpCli(program: Command) {
     .command("probe")
     .description("Connect to configured MCP servers and list available capabilities")
     .argument("[name]", "MCP server name")
+    .option("--agents", "Report which probed MCP tools each configured agent can use")
     .option("--json", "Print JSON")
     .action(
       offlineMcpAction(
         "probe",
-        async (_owner, name: string | undefined, opts: { json?: boolean }) => {
+        async (_owner, name: string | undefined, opts: { json?: boolean; agents?: boolean }) => {
           const loaded = await loadMcpConfig(opts);
           const servers = selectMcpServers(loaded, name, opts);
           if (name && loaded.mcpServers[name]?.enabled === false) {
@@ -579,7 +582,11 @@ export function registerMcpCli(program: Command) {
             );
             return;
           }
-          const result = await probeMcpServers("openclaw-cli-mcp-probe", loaded.config, servers);
+          const probed = await probeMcpServers("openclaw-cli-mcp-probe", loaded.config, servers);
+          const agents = opts.agents
+            ? await explainMcpProbeAgents(loaded.config, probed.tools)
+            : undefined;
+          const result = agents ? { ...probed, agents } : probed;
           if (opts.json) {
             defaultRuntime.writeJson(result);
           } else {
@@ -597,6 +604,11 @@ export function registerMcpCli(program: Command) {
             }
             if (result.cleanupError) {
               defaultRuntime.log(terminalText`! cleanup: ${result.cleanupError}`);
+            }
+            if (agents) {
+              for (const line of formatMcpProbeAgentLines(agents)) {
+                defaultRuntime.log(line);
+              }
             }
           }
           const probeIssues = resolveMcpProbeIssue({ result, servers, path: loaded.path });

@@ -73,7 +73,7 @@ Commands:
 - `openclaw mcp show [name] [--json]`
 - `openclaw mcp status [--verbose] [--json]`
 - `openclaw mcp doctor [name] [--probe] [--json]`
-- `openclaw mcp probe [name] [--json]`
+- `openclaw mcp probe [name] [--agents] [--json]`
 - `openclaw mcp add <name> [flags]`
 - `openclaw mcp set <name> <json>`
 - `openclaw mcp configure <name> [flags]`
@@ -148,6 +148,12 @@ When you supply a replacement in the same `configure` command as `--clear-auth`,
 `--clear-timeouts`, or `--clear-tls`, OpenClaw clears that group first, then
 applies the new values. For example, `--clear-timeouts --timeout 20` sets a
 20-second request timeout and leaves the connection timeout at its default.
+
+### Per-agent tool availability
+
+`openclaw mcp probe --agents` adds, for each configured agent, whether every probed MCP tool is available. Run it before a deploy to prove which tools each agent gets. Plain output prints `- <agent>: <n> of <m> MCP tools available` and one indented line per blocked tool naming the stage that blocked it. With `--json`, the report gains an `agents` object ([JSON shape](/cli/mcp/json-output#probe-json)).
+
+The report applies the server `toolFilter`, the tool profile, and the global and per-agent `tools.allow`, `alsoAllow`, `deny`, and `byProvider` policy. Deny wins. It does not apply sandbox tool policy, channel, group, or sender policy, or subagent and session overrides, so treat it as an upper bound of what a turn can see.
 
 ### Codex tool approvals
 
