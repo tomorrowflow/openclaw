@@ -65,6 +65,7 @@ import {
   createCardPrototypes,
 } from "./view-card-html-files.tsx";
 import { createCardScreenshots, type CardScreenshots } from "./view-card-screenshots.tsx";
+import { createCardSpec, type CardSpec } from "./view-card-spec.tsx";
 import {
   dispatchSummaryMessage,
   workboardScopeSessionChoices,
@@ -100,6 +101,7 @@ export function createWorkboardPage(
     let screenshots: CardScreenshots | undefined;
     let prototypes: CardHtmlFiles | undefined;
     let flows: CardHtmlFiles | undefined;
+    let spec: CardSpec | undefined;
     let changes: CardChanges | undefined;
     let grilling: CardGrilling | undefined;
     type PagePresentation = {
@@ -284,6 +286,8 @@ export function createWorkboardPage(
       prototypes = connected ? createCardPrototypes(host, publishPresentation) : undefined;
       flows?.dispose();
       flows = connected ? createCardFlows(host, publishPresentation) : undefined;
+      spec?.dispose();
+      spec = connected ? createCardSpec(host, publishPresentation) : undefined;
       changes?.dispose();
       changes = connected ? createCardChanges(host, publishPresentation) : undefined;
       grilling?.dispose();
@@ -389,6 +393,7 @@ export function createWorkboardPage(
       screenshots?.show((context.presented && detailCard) || undefined);
       prototypes?.show((context.presented && detailCard) || undefined);
       flows?.show((context.presented && detailCard) || undefined);
+      spec?.show((context.presented && detailCard?.kind === "spec" && detailCard) || undefined);
       const detailJobId = detailCard
         ? state.boards.find((board) => board.id === workboardCardBoardId(detailCard))
             ?.automationJobId
@@ -495,6 +500,7 @@ export function createWorkboardPage(
         detailScreenshots: screenshots,
         detailPrototypes: prototypes,
         detailFlows: flows,
+        detailSpec: spec,
         detailChanges: changes,
         detailGrilling: grilling,
         transcriptViewerPort: transcriptViewerPort(),
@@ -520,6 +526,7 @@ export function createWorkboardPage(
           screenshots?.refresh();
           prototypes?.refresh();
           flows?.refresh();
+          spec?.refresh();
           changes?.refresh();
           void refreshMetadata();
           sessionResolver.refresh();
@@ -864,6 +871,7 @@ export function createWorkboardPage(
         screenshots?.dispose();
         prototypes?.dispose();
         flows?.dispose();
+        spec?.dispose();
         changes?.dispose();
         grilling?.dispose();
         stopVisibility();

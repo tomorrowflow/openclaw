@@ -38,6 +38,7 @@ import {
   DetailTabs,
   detailFlows,
   detailPrototypes,
+  detailSpec,
   detailScreenshots,
   NodeTicketTabPanels,
 } from "./view-card-detail-tabs.tsx";
@@ -293,6 +294,9 @@ function CardDetailsContent(
         : []),
       ...(detailFlows(props, card())
         ? [{ id: "flows", label: t("workboard.detailTabFlows") } as const]
+        : []),
+      ...(detailSpec(props, card())
+        ? [{ id: "spec", label: t("workboard.detailTabSpec") } as const]
         : []),
       ...(card().preview
         ? [{ id: "preview", label: t("workboard.detailTabPreview") } as const]
@@ -672,7 +676,12 @@ function CardDetailsContent(
                   )}
                 </section>
               </section>
-              <NodeTicketTabPanels workboard={props} card={card()} activeTab={activeTab()} />
+              <NodeTicketTabPanels
+                workboard={props}
+                card={card()}
+                activeTab={activeTab()}
+                navigation={navigation}
+              />
               <Show when={card().metadata?.automation?.security ? props.client : undefined}>
                 {(client) => (
                   <SecurityPanel

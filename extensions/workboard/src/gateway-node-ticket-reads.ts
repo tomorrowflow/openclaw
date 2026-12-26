@@ -14,8 +14,9 @@ type Params = Record<string, unknown>;
 
 /**
  * The read-only Gateway methods over a node ticket's rounds: a changed file's
- * diff, and its screenshots, prototypes, and flow reports. `register` adds one
- * operator.read method; `requireCard` resolves the card a request names.
+ * diff, and its screenshots, prototypes, flow reports, and spec files.
+ * `register` adds one operator.read method; `requireCard` resolves the card a
+ * request names.
  */
 export function registerNodeTicketReadMethods(options: {
   register: (method: string, handler: (params: Params) => unknown) => void;
@@ -29,8 +30,8 @@ export function registerNodeTicketReadMethods(options: {
       (entry) => entry !== undefined,
     );
   // operator.read suffices for the node walk: live paths stay inside the dispatcher-owned
-  // worktree.path and normalized screenshotDirs, docs/prototypes, or docs/flows, and the node's
-  // allowReadPaths bound them again. The walk also runs git on the node through
+  // worktree.path and normalized screenshotDirs, docs/prototypes, docs/flows, docs/prd, or
+  // docs/issues, and the node's allowReadPaths bound them again. The walk also runs git on the node through
   // system.run, but with a fixed argv (checked commit id, normalized dirs after `--`)
   // in the worktree the ticket's agent already runs in, so a reader chooses nothing.
   const listArtifacts = async (kind: NodeTicketArtifactKind, input: Params) => {
@@ -92,4 +93,8 @@ export function registerNodeTicketReadMethods(options: {
   register("workboard.cards.prototypes.get", (input) => readHtml("prototype", input));
   register("workboard.cards.flows.list", (input) => listArtifacts("flow", input));
   register("workboard.cards.flows.get", (input) => readHtml("flow", input));
+  register("workboard.cards.spec.list", (input) => listArtifacts("spec", input));
+  register("workboard.cards.spec.get", async (input) => ({
+    markdown: (await readArtifact("spec", input)).bytes.toString("utf8"),
+  }));
 }

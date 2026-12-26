@@ -140,6 +140,7 @@ export type WorkboardUiState = {
     | "screenshots"
     | "prototype"
     | "flows"
+    | "spec"
     | "preview"
     | "security"
     | "session"

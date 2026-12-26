@@ -6,11 +6,13 @@ import { recordWorkboardVisualCheck } from "../../lib/workboard/mutations.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/types.ts";
 import { ChangesPanel, hasCardChanges } from "./view-card-changes.tsx";
+import type { DetailNavigation } from "./view-card-detail-records.tsx";
 import { FlowsPanel } from "./view-card-flows.tsx";
 import { GrillingPanel } from "./view-card-grilling.tsx";
 import { type CardHtmlFiles, hasHtmlFiles, HtmlFilesPanel } from "./view-card-html-files.tsx";
 import { PreviewPanel } from "./view-card-preview.tsx";
 import { hasCommittedScreenshots, ScreenshotsPanel } from "./view-card-screenshots.tsx";
+import { hasSpecFiles, SpecPanel } from "./view-card-spec.tsx";
 import { canMutate, type WorkboardProps, workboardMutationContext } from "./view-helpers.tsx";
 
 type DetailTabId = WorkboardUiState["detailTab"];
@@ -118,11 +120,20 @@ export function detailFlows(props: WorkboardProps, card: WorkboardCard) {
   return listedHtmlFiles(props.detailFlows, card);
 }
 
-/** A node ticket's Grilling, Changes, Screenshots, Prototype, Flows, and Preview tab panels, each only when it has content. */
+/** A spec card's PRD and ticket files, live and committed, once listed and only when there is one. */
+export function detailSpec(props: WorkboardProps, card: WorkboardCard) {
+  void props.revision;
+  const controller = props.detailSpec;
+  const listed = card.kind === "spec" ? controller?.list(card.id) : undefined;
+  return controller && listed && hasSpecFiles(listed) ? { controller, listed } : undefined;
+}
+
+/** A node ticket's Grilling, Changes, Screenshots, Prototype, Flows, Spec, and Preview tab panels, each only when it has content. */
 export function NodeTicketTabPanels(props: {
   workboard: WorkboardProps;
   card: WorkboardCard;
   activeTab: DetailTabId;
+  navigation: DetailNavigation;
 }) {
   return (
     <>
@@ -189,6 +200,19 @@ export function NodeTicketTabPanels(props: {
             cardId={props.card.id}
             listed={shown().listed}
             active={props.activeTab === "flows"}
+            revision={props.workboard.revision}
+          />
+        )}
+      </Show>
+      <Show when={detailSpec(props.workboard, props.card)}>
+        {(shown) => (
+          <SpecPanel
+            spec={shown().controller}
+            card={props.card}
+            cards={getWorkboardState(props.workboard.host).cards}
+            listed={shown().listed}
+            navigation={props.navigation}
+            active={props.activeTab === "spec"}
             revision={props.workboard.revision}
           />
         )}
