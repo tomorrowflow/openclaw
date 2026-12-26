@@ -50,6 +50,7 @@ import {
   sessionReadHandlers,
   disposeSessionReadContexts,
 } from "./sessions-read-cache.test-support.js";
+import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -132,6 +133,64 @@ async function seed(
   }
   return sessionKey;
 }
+
+test("rejects an agentId that only selects a configured agent after rewriting", () => {
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+
+  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "work 中文" })).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_REQUEST", message: 'Unknown agent id "work 中文"' },
+  });
+  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "WORK" })).toMatchObject({
+    ok: true,
+    agentId: "work",
+  });
+});
+
+test("rejects rewritten agent selectors without changing search scope defaults", async () => {
+  await withSearchState(async () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const owner = ensureProfileForEmail("search-selector@example.test").id;
+    const main = await seed("main", "main", owner, "needle");
+    const work = await seed("work", "main", owner, "needle");
+    const context = requestContext(cfg);
+    const client = identifiedClient(owner);
+
+    for (const params of [
+      { agentId: "work 中文", sessionKeys: [work] },
+      { scope: { agentId: "work 中文" } },
+      { scope: { agentId: "" } },
+    ]) {
+      expect(await search(context, client, { query: "needle", ...params })).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST" },
+      });
+    }
+    for (const [params, keys] of [
+      [{ agentId: "WORK", sessionKeys: [work] }, [work]],
+      [{ scope: { agentId: "work" } }, [work]],
+      [{ scope: { agentId: " WORK " } }, [work]],
+      [{ scope: { agentId: "main" } }, [main]],
+      [{ scope: { agentId: "missing-agent" } }, []],
+      [{ scope: { agentId: "   " } }, [main]],
+      [{ scope: {} }, [main, work]],
+      [{}, [main]],
+    ] as const) {
+      const result = await search(context, client, { query: "needle", ...params });
+      expect(result.ok, result.error?.message).toBe(true);
+      expect(
+        result.payload?.results.map((hit) => hit.sessionKey).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(keys.toSorted((a, b) => a.localeCompare(b)));
+    }
+  });
+});
 
 test("guides recall past a current-session echo to an earlier anchored hit", async () => {
   await withSearchState(async () => {
