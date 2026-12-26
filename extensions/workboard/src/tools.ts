@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/core";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type } from "typebox";
 import { redactCard } from "./card-redaction.js";
@@ -21,6 +22,7 @@ import { relatedCardIds } from "./node-ticket-artifacts.js";
 import { readNodeTicketChangeDiff } from "./node-ticket-changes.js";
 import { stopNodeTicket, type NodeTicketStopGateway } from "./node-ticket-stop.js";
 import { nodeTicketReviewComments, nodeTicketTarget } from "./node-ticket.js";
+import { cardBoardId } from "./store-card-helpers.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeCommentSource } from "./store-value-normalizers.js";
 import type { WorkboardStore } from "./store.js";
@@ -51,6 +53,20 @@ function redactedProofResult(card: WorkboardCard) {
     card: redactCard(card),
     proofId,
   });
+}
+
+/** Whether the agent is the card's board operator delegate, which may comment on a card another agent claimed but gets no moves there. */
+async function commentsForOperator(
+  store: WorkboardStore,
+  context: OpenClawPluginToolContext | undefined,
+  card: WorkboardCard,
+): Promise<boolean> {
+  const agentId = context?.agentId;
+  if (!agentId) {
+    return false;
+  }
+  const board = (await store.listBoards()).boards.find((entry) => entry.id === cardBoardId(card));
+  return board?.orchestration?.operatorDelegate?.agentId === agentId;
 }
 
 const ScopedClaimTokenField = claimTokenField("Claim token for claimed cards.");
@@ -328,6 +344,9 @@ export function createWorkboardTools(params: {
   const actor = commentSource && commentSource !== "operator" ? commentSource : "agent:unknown";
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
     createWorkboardCardMutations(store, ownerId, runId);
+  const scopedComment = scopedCardMutation((id, record, scope) =>
+    store.addComment(id, { body: record.body }, scope, actor, params.context?.sessionKey),
+  );
   const tools: AnyAgentTool[] = [
     {
       name: "workboard_list",
@@ -503,9 +522,31 @@ export function createWorkboardTools(params: {
       label: "Workboard Comment",
       description: "Append a compact comment to a Workboard card.",
       parameters: toolSchemas.comment,
-      execute: scopedCardMutation((id, record, scope) =>
-        store.addComment(id, { body: record.body }, scope, actor, params.context?.sessionKey),
-      ),
+      execute: async (toolCallId, rawParams) => {
+        const record = asRecord(rawParams);
+        const card = await store.requireCardByIdOrPrefix(
+          readStringParam(record, "id", { required: true }),
+        );
+        const claim = card.metadata?.claim;
+        if (
+          !claim ||
+          claim.ownerId === ownerId ||
+          !(await commentsForOperator(store, params.context, card))
+        ) {
+          return await scopedComment(toolCallId, rawParams);
+        }
+        return jsonResult({
+          card: redactCard(
+            await store.addComment(
+              card.id,
+              { body: record.body },
+              undefined,
+              actor,
+              params.context?.sessionKey,
+            ),
+          ),
+        });
+      },
     },
     {
       name: "workboard_escalate",
