@@ -1,6 +1,7 @@
 import type { WorkboardCard, WorkboardMergeRegression } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { onlyBillingRefused, readFailedChecks } from "./github-checks.js";
 import {
   GITHUB_PULL_URL_PATTERN,
   githubApi,
@@ -305,7 +306,8 @@ function regressionNotice(
  * between the two leaves the class demoted. Any other merge Workboard made
  * came from the board's merge step and turns `mergeAccepted` off first. A
  * merge the PR state sync saw before it recorded merge facts is not watched.
- * A failure leaves every merge watched and warns.
+ * A merge commit whose failed checks GitHub all refused to start for billing
+ * is no regression. A failure leaves every merge watched and warns.
  */
 export async function watchMergeRegressions(params: {
   store: WorkboardStore;
@@ -353,9 +355,16 @@ export async function watchMergeRegressions(params: {
       params.warn(`workboard regression watch failed for ${repo}: ${formatErrorMessage(error)}`);
       continue;
     }
+    // A merge commit red only from jobs GitHub refused for billing ran no checks to fail.
+    // A token that may not read check runs cannot tell, and the red stands.
+    const billingRed = async (commit: string) =>
+      await readFailedChecks(params.github, token, repo, commit).then(
+        onlyBillingRefused,
+        () => false,
+      );
     for (const merge of merges) {
       const found = mergeRegression(merge, commits);
-      if (!found) {
+      if (!found || (found.kind === "red_main" && (await billingRed(merge.mergeCommit)))) {
         continue;
       }
       const { card } = merge;

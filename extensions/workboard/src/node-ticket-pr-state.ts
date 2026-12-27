@@ -1,7 +1,7 @@
 import type { WorkboardCard, WorkboardPullRequestState } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { runAutoMergeQueue } from "./node-ticket-auto-merge.js";
+import { gatewayMergeApproval, runAutoMergeQueue } from "./node-ticket-auto-merge.js";
 import {
   GITHUB_PULL_URL_PATTERN,
   githubApi,
@@ -11,7 +11,7 @@ import {
   type WorkboardGitHubAccess,
 } from "./node-ticket-publish.js";
 import { watchMergeRegressions } from "./node-ticket-regressions.js";
-import { hostGit, nodeTicketTarget } from "./node-ticket.js";
+import { hostGit, nodeTicketTarget, type WorkboardNodeTicketRuntime } from "./node-ticket.js";
 import type { WorkboardStore } from "./store.js";
 
 export const PULL_REQUEST_SYNC_INTERVAL_MS = 10 * 60_000;
@@ -308,8 +308,11 @@ export async function syncPullRequestStates(params: {
 export function createPullRequestStateSync(params: {
   store: WorkboardStore;
   github: WorkboardGitHubAccess;
+  /** Asks the operator to approve a merge GitHub refused to run checks for. */
+  runtime: WorkboardNodeTicketRuntime;
   now: () => number;
 }) {
+  const approveMerge = gatewayMergeApproval(params.runtime);
   let lastRunAt = params.now();
   let running = false;
   return async (warn: (message: string) => void): Promise<void> => {
@@ -332,6 +335,7 @@ export function createPullRequestStateSync(params: {
         github: params.github,
         cards: await params.store.list(),
         boards: (await params.store.listBoards()).boards,
+        approveMerge,
         now: params.now,
         warn,
       });

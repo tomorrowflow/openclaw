@@ -175,6 +175,7 @@ function normalizeAutoMergeWait(value: unknown): WorkboardAutoMergeWaitRecord | 
     case "head_moved":
     case "operator_merge":
       return { reason: value.reason, since };
+    case "checks_billing":
     case "checks_rerun":
     case "checks_pending":
     case "checks_stuck": {

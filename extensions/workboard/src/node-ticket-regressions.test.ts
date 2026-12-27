@@ -174,6 +174,31 @@ describe("merge regression watch", () => {
     expect((await ticket.docsRung())?.rung).toBe("b");
   });
 
+  it("keeps a rung c class when GitHub refused the merge commit's jobs for billing", async () => {
+    const ticket = await mergedTicket("c");
+    ticket.github.baseHistory.push({
+      oid: MERGE,
+      message: "fix parser (#7)",
+      checks: "FAILURE",
+      parentChecks: "SUCCESS",
+      checkOutcomes: ["FAILURE"],
+    });
+    ticket.github.queue.failedChecks.set(MERGE, [{ id: 31, name: "check", billing: true }]);
+    await ticket.syncPass();
+    expect((await ticket.pullRequest())?.regression).toBeUndefined();
+    expect((await ticket.docsRung())?.rung).toBe("c");
+
+    // Once the budget allows a real run, its failure is a regression.
+    ticket.github.queue.failedChecks.set(MERGE, [{ id: 32, name: "check" }]);
+    await ticket.syncPass();
+    expect((await ticket.pullRequest())?.regression).toEqual({
+      kind: "red_main",
+      commit: MERGE,
+      at: expect.any(Number),
+      demoted: true,
+    });
+  });
+
   it("judges a red merge by its Actions runs when the token may not read its check runs", async () => {
     // A fine-grained token has no Checks permission, which a private repository's check runs need.
     const ticket = await mergedTicket("b");

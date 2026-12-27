@@ -452,9 +452,12 @@ export type WorkboardNodeHandoff =
  * base after its one conflict round. `checks_pending` records, without a
  * notice, when the queue first saw a head's checks unfinished;
  * `checks_stuck` is the notice that they still had not finished hours later.
+ * `checks_billing`: GitHub refused to run the checks for billing (the
+ * Actions budget is spent), so the merge waits for the operator's approval.
  */
 export type WorkboardAutoMergeWait =
   | "base_red"
+  | "checks_billing"
   | "checks_failed"
   | "checks_rerun"
   | "checks_missing"
@@ -475,9 +478,10 @@ export type WorkboardAutoMergeWaitCause =
   | {
       reason: Exclude<
         WorkboardAutoMergeWait,
-        "held_path" | "checks_rerun" | "checks_pending" | "checks_stuck"
+        "held_path" | "checks_billing" | "checks_rerun" | "checks_pending" | "checks_stuck"
       >;
     }
+  | { reason: "checks_billing"; headCommit: string }
   | { reason: "checks_rerun"; headCommit: string }
   | { reason: "checks_pending"; headCommit: string }
   | { reason: "checks_stuck"; headCommit: string }

@@ -1808,7 +1808,10 @@ pages of 100 commits). A merge regressed when a later commit reverts it (git's
 or when the merge commit's own combined checks ended `FAILURE` or `ERROR`
 while its parent's ended `SUCCESS`. Pending checks or a red parent are no
 regression of the merge, and neither is a combined state that is red only
-because a job was cancelled: at least one check must have failed. The watch
+because a job was cancelled: at least one check must have failed. Nor is a
+red merge commit whose failed checks GitHub all refused to start for billing
+(see [checks GitHub refused for billing](#billing-refused-checks)); a check
+run the token may not read cannot tell, so that red still counts. The watch
 records `pullRequest.regression`
 (`{kind: "revert" | "red_main", at, commit}`) with a notice comment, once: a
 recorded regression is never read again. When an agent accepted the merged
@@ -1906,6 +1909,40 @@ fixed.
   },
 }
 ```
+
+<a id="billing-refused-checks" />
+
+**Checks GitHub refused for billing:** when the account's GitHub Actions budget
+is spent (for example the included minutes of a private repository with a $0
+spending limit), GitHub does not start the jobs. Each check run fails with no
+steps and one annotation: "The job was not started because recent account
+payments have failed or your spending limit needs to be increased". That red
+says nothing about the code, so Workboard does not treat it as a failure, and
+it does not merge silently either. Only when a head's combined checks are red,
+Workboard lists its check runs (`GET
+/repos/{repo}/commits/{sha}/check-runs`) and reads a failed run's annotations
+(`GET /repos/{repo}/check-runs/{id}/annotations`); the reads stop at the
+first failed run that is not such a refusal.
+
+- A base branch head red only from refused jobs does not halt the queue, but
+  while it is, every candidate waits for your approval, green checks or not.
+- A PR whose failed checks are all refused jobs waits for your approval. Any
+  other failed check beside them keeps the failed-checks handling above.
+- The wait is `autoMergeWait: {reason: "checks_billing", headCommit}` with one
+  notice, and Workboard asks you once per head through a Gateway plugin
+  approval (`plugin.approval.request`, allow once or deny, 10 minutes). It
+  reaches the connected approval clients (the OpenClaw apps and the Control
+  UI) and the chat channels that [`approvals.plugin`](/tools/exec-approvals-advanced#plugin-approval-forwarding)
+  forwards plugin approvals to. The request names no session, so `mode:
+  "session"` forwards it nowhere; for Signal, add a Signal target with `mode:
+  "targets"` or `"both"`.
+- Approved, Workboard merges the PR the way the held-path approval does:
+  `sha` set to the held head, after reading the card again and the head's
+  check runs, which must still all be refused jobs. The merge is yours, like
+  one on GitHub, without `autoMerged`.
+- Denied, unanswered, or refused at the merge, the PR stays open with a
+  notice, and Workboard does not ask again for that head. Merge it on GitHub,
+  or re-run its checks once the budget allows: a green run merges as usual.
 
 `autoMergeWait: {reason, since}` on `pullRequest` records the reason a PR is
 passed over or the queue halts, so each notice is posted once; a `held_path`

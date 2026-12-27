@@ -288,13 +288,15 @@ export function createFakeGitHub(remote: string) {
   // GraphQL reports, to show a list shorter than the PR; `failFiles` fails the list.
   const queue = {
     baseChecks: "SUCCESS" as string | undefined,
+    baseHead: "b".repeat(40),
     pullHeads: new Map<string, string>(),
     pullChecks: new Map<string, string>(),
     pullFiles: new Map<string, Array<{ filename: string; previous_filename?: string }>>(),
     pullChangedFiles: new Map<string, number>(),
     failFiles: false,
-    // Each head's failed check runs, named in notices.
-    failedChecks: new Map<string, Array<{ id: number; name: string }>>(),
+    // Each commit's failed check runs, named in notices. A `billing` run is a
+    // job GitHub refused to start because the Actions budget is spent.
+    failedChecks: new Map<string, Array<{ id: number; name: string; billing?: true }>>(),
     failRerun: false,
   };
   const merges: Array<{ url: string; sha: string }> = [];
@@ -362,7 +364,10 @@ export function createFakeGitHub(remote: string) {
     if (url.endsWith("/graphql") && String(body?.query).includes("pullRequest(number")) {
       const repository: Record<string, unknown> = {
         defaultBranchRef: {
-          target: { statusCheckRollup: queue.baseChecks ? { state: queue.baseChecks } : null },
+          target: {
+            oid: queue.baseHead,
+            statusCheckRollup: queue.baseChecks ? { state: queue.baseChecks } : null,
+          },
         },
       };
       for (const [, alias, number] of String(body.query).matchAll(
@@ -483,8 +488,19 @@ export function createFakeGitHub(remote: string) {
         name,
         conclusion: "failure",
         html_url: `https://github.com/acme/app/runs/${id}`,
+        output: { title: null, summary: null, annotations_count: 1 },
       }));
       return new Response(JSON.stringify({ total_count: check_runs.length, check_runs }), {
+        status: 200,
+      });
+    }
+    const annotationsOf = Number(/\/check-runs\/(\d+)\/annotations$/.exec(url)?.[1]);
+    if (annotationsOf) {
+      const run = [...queue.failedChecks.values()].flat().find(({ id }) => id === annotationsOf);
+      const message = run?.billing
+        ? "The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings"
+        : "Process completed with exit code 1.";
+      return new Response(JSON.stringify([{ annotation_level: "failure", message }]), {
         status: 200,
       });
     }

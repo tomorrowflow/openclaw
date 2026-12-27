@@ -17,6 +17,7 @@ import { runAutoMergeQueue } from "./node-ticket-auto-merge.js";
 import { PULL_REQUEST_SYNC_INTERVAL_MS } from "./node-ticket-pr-state.js";
 import {
   createFakeGitHub,
+  createLocalNodeGateway,
   finishNodeTicket,
   git,
   postVerdict,
@@ -215,7 +216,12 @@ function acmeQueue() {
   roots.push(hostRepoPath);
   git(hostRepoPath, "init", "-q");
   git(hostRepoPath, "remote", "add", "origin", "git@github.com:acme/app.git");
-  const store = { recordMerge: vi.fn(async () => undefined), setAutoMergeWait: vi.fn() };
+  const store = {
+    recordMerge: vi.fn(async () => undefined),
+    setAutoMergeWait: vi.fn(),
+    get: vi.fn(),
+    addComment: vi.fn(),
+  };
   const warn = vi.fn();
   /** An agent-accepted rung c card whose open PR `number` is on GitHub with green checks. */
   const candidate = (
@@ -403,7 +409,7 @@ describe("runAutoMergeQueue on a mergeAccepted board", () => {
       ],
     ]);
 
-    // Without the board setting a failure is passed over unread, as before.
+    // Without the board setting a failure is passed over without a re-run, as before.
     const plain = acmeQueue();
     plain.github.actionsRuns.set("head-5", ["failure"]);
     await plain.run([plain.candidate(5, { checks: "FAILURE" })]);
@@ -919,5 +925,130 @@ describe("held PR buttons in the board feed", () => {
     await feed.sync();
     expect(sendText.mock.calls.map(([ctx]) => ctx.text)).toEqual([`PR merged: ${PR}`, notice]);
     await feed.stop();
+  });
+});
+
+/** Answers Workboard's merge approvals through the ticket's Gateway; each waits for `answer`. */
+function mergeApprovals(gateway: {
+  respond: ReturnType<typeof createLocalNodeGateway>["respond"];
+}) {
+  const requests: Array<Record<string, unknown> | undefined> = [];
+  const pending: Array<(decision: string | null) => void> = [];
+  const fallback = expectDefined(gateway.respond.getMockImplementation(), "gateway");
+  gateway.respond.mockImplementation((method, params) => {
+    if (method !== "plugin.approval.request") {
+      return fallback(method, params);
+    }
+    requests.push(params);
+    return new Promise((resolve) => {
+      pending.push((decision) => resolve({ id: `plugin:${requests.length}`, decision }));
+    });
+  });
+  return { requests, answer: (decision: string | null) => pending.shift()?.(decision) };
+}
+
+describe("checks GitHub refused for billing", () => {
+  const BILLING = { id: 21, name: "check", billing: true } as const;
+  const REFUSED = "**Auto-merge waits:** GitHub refused to run the checks";
+
+  async function refusedTicket() {
+    const ticket = await acceptedTicket("c");
+    const approvals = mergeApprovals(ticket.gateway);
+    ticket.github.queue.pullChecks.set(PR, "FAILURE");
+    ticket.github.queue.failedChecks.set(ticket.accepted, [BILLING]);
+    await ticket.syncPass();
+    const comments = async () =>
+      (await ticket.store.get(ticket.card.id))?.metadata?.comments?.map((c) => c.body) ?? [];
+    return { ...ticket, approvals, comments };
+  }
+
+  it("holds the PR, asks the operator once per head, and merges it on approval", async () => {
+    const ticket = await refusedTicket();
+    await ticket.syncPass();
+
+    expect(ticket.github.merges).toEqual([]);
+    expect((await ticket.handoff())?.pullRequest?.autoMergeWait).toEqual({
+      reason: "checks_billing",
+      headCommit: ticket.accepted,
+      since: expect.any(Number),
+    });
+    expect((await ticket.comments()).filter((body) => body.startsWith(REFUSED))).toHaveLength(1);
+    expect(ticket.approvals.requests).toEqual([
+      expect.objectContaining({
+        pluginId: "workboard",
+        title: "Merge acme/app#7 without CI?",
+        allowedDecisions: ["allow-once", "deny"],
+      }),
+    ]);
+
+    ticket.approvals.answer("allow-once");
+    await vi.waitFor(async () =>
+      expect((await ticket.handoff())?.pullRequest?.state).toBe("merged"),
+    );
+    const merge = expectDefined(ticket.github.merges[0], "merge");
+    expect(
+      ticket.github.requests.findLast((request) => request.url.endsWith("/pulls/7/merge")),
+    ).toMatchObject({ method: "PUT", body: { merge_method: "merge", sha: ticket.accepted } });
+    // The operator's merge, like one on GitHub.
+    expect((await ticket.handoff())?.pullRequest).not.toHaveProperty("autoMerged");
+    expect((await ticket.comments()).at(-1)).toContain(
+      `**Merged** the held PR as ${merge.sha.slice(0, 7)} on the operator's approval.`,
+    );
+    expect(ticket.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["deny", "the operator denied the merge without CI"],
+    [null, "the operator did not answer the merge approval in time"],
+  ])("keeps the PR held for the operator on the answer %s", async (decision, outcome) => {
+    const ticket = await refusedTicket();
+    ticket.approvals.answer(decision);
+    await vi.waitFor(async () => expect((await ticket.comments()).at(-1)).toContain(outcome));
+    await ticket.syncPass();
+
+    expect(ticket.github.merges).toEqual([]);
+    expect((await ticket.handoff())?.pullRequest?.autoMergeWait?.reason).toBe("checks_billing");
+    expect(ticket.approvals.requests).toHaveLength(1);
+  });
+
+  it("refuses an approved merge once a check failed for real at the held head", async () => {
+    const ticket = await refusedTicket();
+    ticket.github.queue.failedChecks.set(ticket.accepted, [{ id: 22, name: "lint" }]);
+    ticket.approvals.answer("allow-once");
+    await vi.waitFor(async () =>
+      expect((await ticket.comments()).at(-1)).toContain(
+        "it was not merged: a check failed for real since the hold ([lint](https://github.com/acme/app/runs/22))",
+      ),
+    );
+    expect(ticket.github.merges).toEqual([]);
+  });
+
+  it("passes over a real failure beside a refused job without asking, as before", async () => {
+    const queue = acmeQueue();
+    queue.github.queue.failedChecks.set("head-5", [BILLING, { id: 22, name: "lint" }]);
+    await queue.run([queue.candidate(5, { checks: "FAILURE" })]);
+    expect(queue.store.setAutoMergeWait.mock.calls.map(([id, input]) => [id, input.wait])).toEqual([
+      ["card-5", { reason: "checks_failed" }],
+    ]);
+  });
+
+  it("does not halt the queue on a base branch red only from refused jobs, and holds green PRs", async () => {
+    const waits = (queue: ReturnType<typeof acmeQueue>) =>
+      queue.store.setAutoMergeWait.mock.calls.map(([id, input]) => [id, input.wait]);
+    const spent = acmeQueue();
+    spent.github.queue.baseChecks = "FAILURE";
+    spent.github.queue.failedChecks.set(spent.github.queue.baseHead, [BILLING]);
+    await spent.run([spent.candidate(5)]);
+    expect(spent.github.merges).toEqual([]);
+    expect(waits(spent)).toEqual([["card-5", { reason: "checks_billing", headCommit: "head-5" }]]);
+
+    const red = acmeQueue();
+    red.github.queue.baseChecks = "FAILURE";
+    red.github.queue.failedChecks.set(red.github.queue.baseHead, [
+      BILLING,
+      { id: 22, name: "lint" },
+    ]);
+    await red.run([red.candidate(5)]);
+    expect(waits(red)).toEqual([["card-5", { reason: "base_red" }]]);
   });
 });
