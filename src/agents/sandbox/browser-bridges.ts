@@ -9,12 +9,15 @@ import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 
 export type CachedBrowserBridge = {
   bridge: BrowserBridge;
+  scopeKey: string;
   containerName: string;
   authToken?: string;
   authPassword?: string;
 };
 
-export const BROWSER_BRIDGES = new Map<string, CachedBrowserBridge>();
+export type BrowserBridgeKey = string | DisposableStack;
+
+export const BROWSER_BRIDGES = new Map<BrowserBridgeKey, CachedBrowserBridge>();
 
 function closeRetiredBridgeServer(server: Server): Promise<void> {
   if (!server.listening) {
@@ -27,33 +30,33 @@ function closeRetiredBridgeServer(server: Server): Promise<void> {
 
 /** Stop and remove only the cached bridge instance the caller inspected. */
 export async function stopCachedBrowserBridge(
-  sessionKey: string,
+  key: BrowserBridgeKey,
   expected: CachedBrowserBridge,
   assertCurrent?: () => void,
 ): Promise<void> {
   assertCurrent?.();
-  if (BROWSER_BRIDGES.get(sessionKey) !== expected) {
+  if (BROWSER_BRIDGES.get(key) !== expected) {
     return;
   }
   // Disposing a plugin generation leaves the bridges it started listening, and
   // calling back into the retired owner only raises the retired-instance error.
   // Close the listener directly so it cannot keep the Gateway process alive.
   if (getPluginValueInstance(expected.bridge)?.acceptingCalls === false) {
-    BROWSER_BRIDGES.delete(sessionKey);
+    BROWSER_BRIDGES.delete(key);
     await closeRetiredBridgeServer(expected.bridge.server);
     return;
   }
   await stopBrowserBridgeServer(expected.bridge.server);
   assertCurrent?.();
-  if (BROWSER_BRIDGES.get(sessionKey) === expected) {
-    BROWSER_BRIDGES.delete(sessionKey);
+  if (BROWSER_BRIDGES.get(key) === expected) {
+    BROWSER_BRIDGES.delete(key);
   }
 }
 
 /** Stop every cached bridge; a listening bridge keeps the Gateway process alive after close. */
 export async function stopAllCachedBrowserBridges(): Promise<void> {
   const results = await Promise.allSettled(
-    [...BROWSER_BRIDGES].map(([sessionKey, cached]) => stopCachedBrowserBridge(sessionKey, cached)),
+    [...BROWSER_BRIDGES].map(([key, cached]) => stopCachedBrowserBridge(key, cached)),
   );
   const failure = results.find((result) => result.status === "rejected");
   if (failure) {

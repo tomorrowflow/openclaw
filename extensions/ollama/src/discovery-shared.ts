@@ -143,7 +143,7 @@ function readOllamaHostname(baseUrl: string): string | undefined {
   return host?.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
-function hasExplicitRemoteOllamaApiProvider(
+export function hasExplicitRemoteOllamaApiProvider(
   providers: Record<string, Partial<ModelProviderConfig> | undefined> | undefined,
 ): boolean {
   if (!providers) {
@@ -171,7 +171,7 @@ export function shouldUseSyntheticOllamaAuth(
   if (
     coerceSecretRef(providerConfig?.apiKey) ||
     (apiKey && !isOllamaApiKeyMarker(apiKey)) ||
-    !hasMeaningfulExplicitOllamaConfig(providerConfig)
+    (apiKey !== OLLAMA_DEFAULT_API_KEY && !hasMeaningfulExplicitOllamaConfig(providerConfig))
   ) {
     return false;
   }
@@ -319,6 +319,10 @@ export async function resolveOllamaDiscoveryResult(params: {
       });
       const api = explicit?.api ?? provider.api;
       const configuredModels = new Map(explicit?.models?.map((model) => [model.id, model]));
+      const modelContextDefaults = new Map<
+        string,
+        { contextWindow?: number; contextTokens?: number }
+      >();
       return {
         ...(modelIdCatalog
           ? {
@@ -344,6 +348,15 @@ export async function resolveOllamaDiscoveryResult(params: {
                 return [];
               }
               const usesNativeApi = (configured.api ?? api) === "ollama";
+              if (
+                usesNativeApi &&
+                (configured.contextWindow !== undefined || configured.contextTokens !== undefined)
+              ) {
+                modelContextDefaults.set(model.id, {
+                  contextWindow: model.contextWindow,
+                  contextTokens: model.contextTokens,
+                });
+              }
               const thinkingLevelMap =
                 usesNativeApi && configured.thinkingLevelMap === undefined
                   ? model.thinkingLevelMap
@@ -381,14 +394,18 @@ export async function resolveOllamaDiscoveryResult(params: {
                 : model,
             ];
           }),
-          baseUrl: resolveOllamaRuntimeBaseUrl({
-            api,
-            configuredBaseUrl,
-            discoveredBaseUrl: provider.baseUrl,
-          }),
+          baseUrl:
+            configuredBaseUrl && resolveOllamaApiBase(configuredBaseUrl) === provider.baseUrl
+              ? configuredBaseUrl
+              : resolveOllamaRuntimeBaseUrl({
+                  api,
+                  configuredBaseUrl,
+                  discoveredBaseUrl: provider.baseUrl,
+                }),
           api,
           ...(apiKey ? { apiKey } : {}),
         },
+        ...(modelContextDefaults.size ? { modelContextDefaults } : {}),
       };
     },
   });

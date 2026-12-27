@@ -3,7 +3,78 @@ import {
   androidReleaseCommandFacts as commandFacts,
   androidReleaseErrorFacts as errorFacts,
   androidReleaseNativeFacts as nativeFacts,
+  androidReleaseWearRelaunchFacts as wearFacts,
 } from "../../scripts/lib/android-release-e2e-diagnostics.js";
+
+const relaunch = {
+  stage: "wear-relaunch",
+  role: "wear",
+  captureName: "wear-relaunch",
+  applicationId: "private.app",
+  capture: { phase: "wear-relaunch", stateObserved: true },
+};
+
+it.each([
+  { stage: "wear-relaunch-launch" },
+  { role: "phone" },
+  { captureName: "wear-initial" },
+  { capture: { ...relaunch.capture, phase: "wear-initial" } },
+  { capture: { stateObserved: true } },
+  { capture: null },
+  { capture: [] },
+])("rejects unrelated Wear captures: %j", (override) => {
+  expect(wearFacts({ ...relaunch, ...override })).toBeUndefined();
+});
+
+it("does not infer visibility from reader data or expose invalid state", () => {
+  const capture = {
+    ...relaunch.capture,
+    activePackage: "private.app",
+    connected: "true",
+    loading: 0,
+    selectedSession: "private-session",
+    reader: { visible: true },
+    assistantMarkers: { WEAR_SECOND: 3 },
+    exactAssistantMarkers: { WEAR_SECOND: 100 },
+  };
+  expect(wearFacts({ ...relaunch, capture })).toStrictEqual({
+    stateObserved: true,
+    foregroundMatch: true,
+    wearSecondModelCount: 100,
+  });
+  for (const stateObserved of [false, "true"]) {
+    expect(
+      wearFacts({ ...relaunch, capture: { ...capture, stateObserved, activePackage: " " } }),
+    ).toStrictEqual(stateObserved === false ? { stateObserved: false } : undefined);
+  }
+});
+
+it("omits malformed and out-of-range exact marker counts", () => {
+  for (const value of [
+    -1,
+    0.5,
+    101,
+    Infinity,
+    Number.NaN,
+    "1",
+    true,
+    null,
+    [],
+    { text: "private" },
+  ]) {
+    const markers = { WEAR_SECOND: value };
+    expect(
+      wearFacts({
+        ...relaunch,
+        capture: {
+          ...relaunch.capture,
+          exactAssistantMarkers: markers,
+          visibleExactMarkers: markers,
+        },
+      }),
+    ).toStrictEqual({ stateObserved: true });
+  }
+});
 
 const phases = ["initial", "relaunch", "phone-restart", "long-reply", "reader"];
 const phaseReady = (ready: boolean) => Object.fromEntries(phases.map((phase) => [phase, ready]));
@@ -75,19 +146,6 @@ it.each([
 
 it.each([
   ["java.net.UnknownHostException: private-host", "dns"],
-  ["Could not resolve host: private-host", "dns"],
-  ["java.net.ConnectException: Network is unreachable", "unreachable"],
-  ["java.net.ConnectException: connect timed out", "timeout"],
-  ["java.net.SocketException: Connection reset", "connection"],
-  ["HttpErrorStatusCodeException: private-url", "http-status"],
-  [
-    "could not resolve plugin artifact 'org.jetbrains.kotlin.plugin.compose:private'",
-    "kotlin-plugin",
-  ],
-  ["could not resolve plugin artifact 'org.jlleitschuh.gradle.ktlint:private'", "ktlint-plugin"],
-  ["could not resolve plugin artifact 'com.android.application.private:secret'", "plugin-marker"],
-  ["Could not resolve all artifacts for configuration ':classpath'.", "classpath"],
-  ["could not resolve plugin artifact 'private'\nCaused by: UnknownHostException", "dns"],
   ["javax.net.ssl.SSLHandshakeException: private-certificate", "tls"],
   ["java.net.ConnectException: Connection refused to private-host", "connection-refused"],
   ["java.net.SocketTimeoutException: Read timed out from private-host", "timeout"],

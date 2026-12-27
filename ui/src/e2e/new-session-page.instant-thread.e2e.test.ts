@@ -20,6 +20,7 @@ import {
   navigateInApp,
   waitForCommittedChatRoute,
 } from "./new-session-page.test-support.ts";
+import { waitForMobileSidebarDrawerOpen } from "./session-management.test-support.ts";
 
 declare global {
   interface Window {
@@ -95,12 +96,11 @@ suite.define(() => {
   ])(
     "attaches chat before admission and commits only the confirmed URL (incognito: $incognito, replacement: $canonicalReplacement)",
     async ({ incognito, canonicalReplacement }) => {
-      const viewport = incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 };
       await suite.withPage(
         {
           locale: "en-US",
           serviceWorkers: "block",
-          viewport,
+          viewport: incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 },
         },
         async ({ page }) => {
           const gateway = await installMockGateway(page, {
@@ -153,18 +153,13 @@ suite.define(() => {
           );
           if (!incognito) {
             await navigationDrawerToggle(page).click();
-            // Park over the exposed backdrop, outside the sliding drawer. An open
-            // tooltip owns Escape before the drawer's document listener does.
-            await page.locator(".shell-nav-backdrop").hover({
-              position: { x: viewport.width - 12, y: viewport.height / 2 },
-            });
-            await expect
-              .poll(() => page.locator('.shell-nav[aria-modal="true"]:focus-within').count())
-              .toBe(1);
+            await page.mouse.move(0, 0);
             await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");
+            await waitForMobileSidebarDrawerOpen(page);
+            await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
             await page.keyboard.press("Escape");
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))

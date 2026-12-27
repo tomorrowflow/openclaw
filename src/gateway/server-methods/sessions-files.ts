@@ -34,6 +34,7 @@ import {
 } from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
@@ -102,6 +103,16 @@ async function handleSessionFilesRead(
   if (!agentId) {
     return;
   }
+  using timing =
+    context.logGateway &&
+    startSlowRequestDiagnostics<"scopedRead" | "root" | "load" | "read" | "send">(
+      context.logGateway,
+      "slow session files request",
+      `sessions.files.${request.kind}`,
+      "scopedRead",
+      undefined,
+      ["touchedFiles", "workspaceAccess", "workspaceList"],
+    );
   const retainedTransport = request.kind === "download" || request.kind === "preview";
   const read = await retainSessionScopedRead(options, params.sessionKey, agentId, {
     requireMaterialized: true,
@@ -113,7 +124,8 @@ async function handleSessionFilesRead(
   });
   let transportOwnsRead = false;
   let readAuthority: ReturnType<typeof createSessionFileReadAuthority> | undefined;
-  return withSessionFileRoot(
+  timing?.mark("root");
+  return await withSessionFileRoot(
     {
       ...params,
       agentId,
@@ -123,6 +135,7 @@ async function handleSessionFilesRead(
     },
     context.getRuntimeConfig(),
     async (source, assertSourceCurrent, readEntry) => {
+      timing?.mark("load");
       const hostRead = createSessionFileReadAuthority(options, {
         ...source,
         agentId,
@@ -164,9 +177,10 @@ async function handleSessionFilesRead(
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
-          { deviceActivity: request.kind === "list" },
+          { deviceActivity: request.kind === "list", observeSpan: timing?.observeSpan },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
+        timing?.mark("read");
         const repository = loaded.repository;
         retainedRepository = repository;
         assertCurrent();
@@ -293,17 +307,22 @@ async function handleSessionFilesRead(
             path: request.params.path,
             search: request.params.search,
           };
-          result =
-            repository?.kind === "stored"
-              ? await listRepositoryArtifacts(repository, query)
-              : repository
-                ? await repository.inspect("list", query)
-                : await listSessionWorkspaceFiles({
-                    ...loaded,
-                    ...query,
-                    assertCurrent,
-                    authorizeHostRead: hostRead.authorizeHostRead,
-                  });
+          const endWorkspaceList = timing?.observeSpan("workspaceList");
+          try {
+            result =
+              repository?.kind === "stored"
+                ? await listRepositoryArtifacts(repository, query)
+                : repository
+                  ? await repository.inspect("list", query)
+                  : await listSessionWorkspaceFiles({
+                      ...loaded,
+                      ...query,
+                      assertCurrent,
+                      authorizeHostRead: hostRead.authorizeHostRead,
+                    });
+          } finally {
+            endWorkspaceList?.();
+          }
           assertCurrent();
         } else if (request.kind === "assets") {
           result = await getSessionWorkspaceAssets({
@@ -326,6 +345,7 @@ async function handleSessionFilesRead(
                     ...loaded,
                     ...query,
                     requestedPath: request.params.path,
+                    readFileConflict: loaded.readPath?.readFileConflict,
                     assertCurrent,
                     authorizeHostRead: hostRead.authorizeHostRead,
                   });
@@ -352,6 +372,7 @@ async function handleSessionFilesRead(
           }
           result = fileResult;
         }
+        timing?.mark("send");
         const publish = () => {
           assertSourceCurrent();
           if (failure) {
@@ -519,11 +540,15 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
             );
         const worktreeId = loaded.entry.worktree?.id;
         const writeLocalFile = async () => {
-          const write = (assertCurrent = authorize) =>
+          const write = (
+            assertCurrent = authorize,
+            custody?: import("../worker-environments/local-workspace-types.js").LocalWorkspaceCustody,
+          ) =>
             setSessionWorkspaceFile({
               ...params,
               root: loaded.root,
               fileRoot: loaded.fileRoot,
+              custody,
               assertCurrent,
               ...(sandbox ? { sandbox } : {}),
             });
@@ -533,13 +558,22 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           const { withSettledLocalWorkspacePath } =
             await import("../worker-environments/local-workspace-projection.js");
           return await withSettledLocalWorkspacePath(
-            { cwd: loaded.root, assertCurrent: authorize },
+            { cwd: loaded.root, assertCurrent: authorize, allowFileConflict: true },
             async (custody) => {
+              if (custody && custody.worktreeId !== worktreeId) {
+                throw new SessionMutationAuthorizationChangedError(
+                  sessionFilesError(
+                    "session_file_source_changed",
+                    "The workspace changed. Reopen the file before saving.",
+                    { path: params.path },
+                  ),
+                );
+              }
               const update = await write(() => {
                 authorize();
                 custody?.assertCurrent();
-              });
-              if (update.status === "updated") {
+              }, custody);
+              if (update.status === "updated" && !custody?.fileConflict) {
                 await custody?.synchronizeProjection?.();
               }
               return update;

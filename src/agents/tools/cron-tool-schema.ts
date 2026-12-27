@@ -5,6 +5,7 @@ import {
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { AutomationChecksSchema } from "../../cron/automation-checks-schema.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
 import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
@@ -490,7 +491,8 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           }),
         ),
         wakeMode: optionalStringEnum(CRON_WAKE_MODES, {
-          description: 'main jobs: "now" (default) or "next-heartbeat"',
+          deprecated: true,
+          description: "Deprecated. Omit this field and use the schedule to control job timing.",
         }),
         delivery: createCronDeliverySchema(),
         ...(management || !options?.agentSessionKey?.trim()
@@ -587,6 +589,9 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
+      ...(options?.selfRemoveOnly && options.activeRun
+        ? { checks: Type.Optional(AutomationChecksSchema) }
+        : {}),
       in: Type.Optional(
         Type.String({
           description: 'Relative duration for action="next_check" (for example, "15m")',
@@ -597,8 +602,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         description: 'Wake mode for action="wake" (default next-heartbeat)',
       }),
       runMode: optionalStringEnum(CRON_RUN_MODES, {
-        description:
-          'Run mode for action="run": omitted defaults to "due"; use "force" to trigger now.',
+        description: 'Only run when scheduled (default "due"). For manual runs now, pass "force".',
       }),
       runId: Type.Optional(
         Type.String({ description: 'Run id from action="run" to read with action="runs"' }),
@@ -635,7 +639,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       "in",
       "runId",
       ...(options.activeRun
-        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary", "checks"]
         : []),
     ]);
   }

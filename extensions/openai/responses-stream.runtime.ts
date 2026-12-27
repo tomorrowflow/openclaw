@@ -1,8 +1,9 @@
-import { streamSimple, type SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
+import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
   mergeTransportHeaders,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -14,6 +15,19 @@ import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
+
+export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
+  return (
+    ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+    resolveNativeWebSearch({
+      config: ctx.config,
+      provider: model.provider,
+      modelId: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    })
+  );
+}
 
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
@@ -149,13 +163,13 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         transport: "sse",
       },
       streamFn: (model, context, options) => {
-        const sharingOptions: SimpleStreamOptions & { replayResponsesItemIds: false } = {
+        const sharingOptions = {
           ...options,
           headers: mergeTransportHeaders(options?.headers, {
             "x-openai-chatpass-test": "codex-direct",
           }),
-          transport: "sse",
-          replayResponsesItemIds: false,
+          transport: "sse" as const,
+          replayResponsesItemIds: false as const,
           onPayload: wrapProviderPayloadHook(
             options?.onPayload,
             (payload, transformed) => {
@@ -201,18 +215,34 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
     };
   }
   const baseStreamFn = wrapStreamFn?.(streamContext) ?? streamContext.streamFn;
-  const config = ctx.config;
-  const nativeWebSearchAllowedByToolPolicy = ctx.nativeWebSearchAllowedByToolPolicy;
-  return createOpenAIHostedWebSearchWrapper(
-    baseStreamFn,
-    ({ model }) =>
-      nativeWebSearchAllowedByToolPolicy !== false &&
-      resolveNativeWebSearch({
-        config,
-        provider: model.provider,
-        modelId: model.id,
-        api: model.api,
-        baseUrl: model.baseUrl,
-      }),
+  const audioStreamFn: typeof baseStreamFn = baseStreamFn
+    ? (model, context, options) => {
+        const endpoint = classifyOpenAIBaseUrl(model.baseUrl);
+        const shouldInlineAudio =
+          ((model.api === "openai-responses" ||
+            model.api === "openclaw-openai-responses-transport") &&
+            (endpoint === "unresolved" || endpoint === "platform")) ||
+          ((model.api === "openai-chatgpt-responses" ||
+            model.api === "openclaw-openai-chatgpt-responses-transport") &&
+            endpoint === "chatgpt");
+        return baseStreamFn(
+          model,
+          context,
+          shouldInlineAudio
+            ? {
+                ...options,
+                onPayload: wrapProviderPayloadHook(
+                  options?.onPayload,
+                  inlineOpenAIResponsesAudio,
+                  undefined,
+                  true,
+                ),
+              }
+            : options,
+        );
+      }
+    : undefined;
+  return createOpenAIHostedWebSearchWrapper(audioStreamFn, ({ model }) =>
+    addsHostedSearch(ctx, model),
   );
 }

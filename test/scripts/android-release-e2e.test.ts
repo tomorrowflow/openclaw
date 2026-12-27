@@ -123,9 +123,9 @@ it.each([
   "default",
   "gradle-bootstrap-failure",
   "build-failure",
-  "metadata-build-failure",
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
+  "wear-relaunch-failure",
   "wear-long-reply-stale",
   "phone-reader-exhausted",
   "dirty-client",
@@ -270,15 +270,9 @@ it.each([
         helpersAtBuild.push(readFileSync(path.join(options.cwd, uiHelper), "utf8"));
         phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
         wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
-        if (scenario === "metadata-build-failure") {
-          child.stderr.write(
-            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'.\n   > Received status code 408 from server: Request Timeout",
-          );
-          return 1;
-        }
         if (scenario.endsWith("build-failure")) {
           child.stderr.write(
-            "Gradle Core Plugins\nPlugin Repositories (could not resolve plugin artifact 'com.android.application:com.android.application.gradle.plugin:private-version')\nSearched in the following repositories: Google, private-repo",
+            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'.\n   > Received status code 408 from server: Request Timeout",
           );
           return 1;
         }
@@ -367,6 +361,22 @@ it.each([
         emit("16384");
       } else if (args.includes("tcp:0")) {
         emit(args.some((arg) => serialRoles.get(arg) === "phone") ? "4001" : "4002");
+      } else if (args.includes("files/release-validation-failure/wear-relaunch.json")) {
+        emit(
+          JSON.stringify({
+            phase: "wear-relaunch",
+            stateObserved: true,
+            activePackage: "private.package",
+            connected: false,
+            loading: true,
+            selectedSession: true,
+            exactAssistantMarkers: { WEAR_SECOND: 1, WEAR_FIRST: 2 },
+            visibleExactMarkers: { WEAR_SECOND: 0 },
+            transport: "private-transport",
+            assistantIdentities: [{ id: "private-id", text: "private-reply" }],
+            sessionId: "private-session",
+          }),
+        );
       } else if (args.includes("files/release-validation-failure/phone-reader.json")) {
         emit(
           JSON.stringify({
@@ -383,6 +393,10 @@ it.each([
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
+        if (scenario === "wear-relaunch-failure" && role === "wear" && count === 2) {
+          emit("java.lang.IllegalStateException: private-text\nFAILURES!!!\n");
+          return 0;
+        }
         const failsReader =
           scenario === "phone-reader-exhausted" && role === "phone" && count === 2;
         const failsLongReply =
@@ -479,7 +493,30 @@ it.each([
         },
       });
       expect(JSON.stringify(proof)).not.toContain("private-");
+    } else if (scenario === "wear-relaunch-failure") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "wear-relaunch",
+        cleanupConfirmed: true,
+      });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "wear-relaunch",
+        kind: "wear-relaunch",
+        details: {
+          stateObserved: true,
+          foregroundMatch: false,
+          connected: false,
+          loading: true,
+          selectedSession: true,
+          wearSecondModelCount: 1,
+          wearSecondVisibleCount: 0,
+        },
+      });
+      expect(JSON.stringify(proof)).not.toMatch(/private[-.]/u);
     } else if (scenario === "wear-long-reply-stale") {
+      expect(proof.diagnostics).not.toContainEqual(
+        expect.objectContaining({ kind: "wear-relaunch" }),
+      );
       expect(proof).toMatchObject({
         status: "failed",
         failure: "wear-long-reply",
@@ -517,13 +554,15 @@ it.each([
         details: expect.objectContaining({
           buildFailure: "dependency-resolution",
           buildRepositories: ["gradle-distribution"],
+          buildResolutionStage: "distribution",
+          buildHttpStatus: "408",
           exitCode: 1,
         }),
       });
       expect(JSON.stringify(proof)).not.toContain("private-version");
       expect(launchedFrom).toEqual([]);
       expect(mocks.gateway).not.toHaveBeenCalled();
-    } else if (scenario === "metadata-build-failure") {
+    } else if (scenario.endsWith("build-failure")) {
       expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
       expect(proof.diagnostics).toContainEqual({
         stage: "build",
@@ -536,21 +575,6 @@ it.each([
         }),
       });
       expect(JSON.stringify(proof)).not.toContain("secret.pom");
-      expect(launchedFrom).toEqual([client]);
-      expect(mocks.gateway).not.toHaveBeenCalled();
-    } else if (scenario.endsWith("build-failure")) {
-      expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
-      expect(proof.diagnostics).toContainEqual({
-        stage: "build",
-        kind: "command",
-        details: expect.objectContaining({
-          buildFailure: "dependency-resolution",
-          buildResolutionCause: "android-plugin",
-          buildRepositories: [],
-          exitCode: 1,
-        }),
-      });
-      expect(JSON.stringify(proof)).not.toMatch(/private-|com\.android\.application/u);
       expect(launchedFrom).toEqual([client]);
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (["dirty-client", "wrong-client-head"].includes(scenario)) {
@@ -583,11 +607,7 @@ it.each([
       expect(bootstrap).toMatchObject({ cwd: client, args: expect.arrayContaining(["--version"]) });
       expect(assemble).toMatchObject({
         cwd: client,
-        args: expect.arrayContaining([
-          ":app:assemblePlayDebug",
-          ":wear:assembleDebugAndroidTest",
-          "--stacktrace",
-        ]),
+        args: expect.arrayContaining([":app:assemblePlayDebug", ":wear:assembleDebugAndroidTest"]),
       });
       const gradleHome = bootstrap.env.GRADLE_USER_HOME;
       expect(gradleHome).toMatch(new RegExp(`^${root}/.*[/]gradle$`));

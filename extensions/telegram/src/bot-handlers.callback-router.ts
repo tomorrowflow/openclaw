@@ -3,6 +3,8 @@ import type { Context } from "grammy";
 import { resolveAgentDir, resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { buildCommandsMessagePaginated } from "openclaw/plugin-sdk/command-status";
+import { isUsageCostCommand } from "openclaw/plugin-sdk/command-surface";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { applySessionModelSelection } from "openclaw/plugin-sdk/model-session-runtime";
 import {
@@ -40,12 +42,12 @@ import type {
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
+  resolveTelegramCallbackMessageStamp,
 } from "./bot-handlers.message-context.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import {
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
-  resolveTelegramUpdateReceivedAtSeconds,
 } from "./bot-processing-outcome.js";
 import {
   resolveTelegramForumFlag,
@@ -551,7 +553,7 @@ export function createTelegramCallbackRouter({
             cfg: runtimeCfg,
             agentId: sessionState.agentId,
           });
-          const isDefaultSelection =
+          const matchesAgentDefault =
             selection.provider === resolvedDefault?.provider &&
             selection.model === resolvedDefault?.model;
           const persistedSessionEntry = sessionState.sessionEntry;
@@ -589,8 +591,8 @@ export function createTelegramCallbackRouter({
               request: {
                 provider: selection.provider,
                 model: selection.model,
-                isDefault: isDefaultSelection,
-                runtime: isDefaultSelection ? { kind: "clear" } : { kind: "unchanged" },
+                isDefault: matchesAgentDefault,
+                runtime: matchesAgentDefault ? { kind: "clear" } : { kind: "unchanged" },
               },
               markLiveSwitchPending: true,
             }),
@@ -599,6 +601,7 @@ export function createTelegramCallbackRouter({
             await showModelReply(`❌ ${applied.message}`, []);
             return;
           }
+          const isDefaultSelection = sessionEntry.modelOverrideSource === "default";
           const defaultAuthProfileNotice =
             isDefaultSelection && previousAuthProfileId
               ? sessionStore[sessionState.sessionKey]?.authProfileOverride?.trim() ===
@@ -632,14 +635,26 @@ export function createTelegramCallbackRouter({
       if (callbackDataOnMessage) {
         await clearRoutedCallbackButtons();
       }
+      const stamp = resolveTelegramCallbackMessageStamp({
+        callbackId: callback.id,
+        text: callbackCommandText,
+        update: ctx.update,
+        botUsername: ctx.me?.username,
+      });
       const syntheticMessage = buildSyntheticTextMessage({
         base: withResolvedTelegramForumFlag(callbackMessage, isForum),
         from: callback.from,
         text: callbackCommandText,
-        date: resolveTelegramUpdateReceivedAtSeconds(ctx.update),
+        date: stamp.date,
       });
       const syntheticCtx = buildSyntheticContext(ctx, syntheticMessage);
-      await processMessageWithReplyChain({
+      const released =
+        isTelegramSpooledReplayUpdate(ctx.update) &&
+        isUsageCostCommand(callbackCommandText, ctx.me?.username)
+          ? createDeferred()
+          : undefined;
+      const processing = processMessageWithReplyChain({
+        onTurnDeferred: released?.resolve,
         ctx: syntheticCtx,
         msg: syntheticMessage,
         allMedia: [],
@@ -648,10 +663,11 @@ export function createTelegramCallbackRouter({
           threadSpec,
           ...(nativeCallbackCommand ? { commandSource: "native" as const } : {}),
           forceWasMentioned: true,
-          messageIdOverride: callback.id,
+          messageIdOverride: stamp.messageId,
           channelIngressResolvers: [senderIngress],
         },
       });
+      await (released ? Promise.race([processing, released.promise]) : processing);
     } catch (err) {
       if (err instanceof TelegramRetryableCallbackError) {
         if (isPermanentTelegramCallbackEditError(err.cause)) {

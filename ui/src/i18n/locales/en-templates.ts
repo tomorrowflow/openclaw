@@ -67,6 +67,9 @@ const enTemplates = {
     byCreator: "by {creator}",
     noneIncluded: "None included",
     publisher: "@openclaw",
+    scriptsSection: "Optional scripts",
+    scriptsHint:
+      "Off by default. After adding this agent, review scripts in Settings → Agents → Files.",
     workspaceFiles: "Workspace files",
     personality: "Personality",
     aboutFile: "About {name}",
@@ -90,6 +93,8 @@ const enTemplates = {
     automationDisabled: "Disabled",
     automationEnabled: "Enabled",
     integrations: "Plugins",
+    viewPlugin: "View plugin",
+    pluginSummaryUnavailable: "No description available for this plugin.",
     backToTemplate: "Back to template",
     backToCategory: "Back to {category}",
     description: "Description",

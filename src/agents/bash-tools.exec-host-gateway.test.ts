@@ -269,7 +269,7 @@ describe("processGatewayAllowlist", () => {
     gatewayMock.mockClear();
     approvalRouteFixture.id = "";
     hostPolicyMock.mockReset();
-    mockHostPolicy();
+    mockHostPolicy({ hostAsk: "on-miss" });
     runExecProcessMock.mockReset();
     startupCancellationMocks.spawn.mockReset();
     startupCancellationMocks.prepare.mockReset();
@@ -451,6 +451,7 @@ describe("processGatewayAllowlist", () => {
   }
 
   it("denies shell-expansion plan misses immediately when asking is off and fallback denies", async () => {
+    mockHostPolicy();
     const command = "grep -il needle -r /tmp --include=*.md";
     const authorizationPlan = await requireAuthorizationPlan({
       command,
@@ -1092,6 +1093,7 @@ describe("processGatewayAllowlist", () => {
   );
 
   it("keeps denying allowlist misses when durable trust does not match", async () => {
+    mockHostPolicy();
     mockAllowlist({
       analysisOk: false,
       segments: [{ resolution: null, argv: ["node", "--version"] }],
@@ -1285,7 +1287,7 @@ describe("processGatewayAllowlist", () => {
     try {
       fs.writeFileSync(script, "#!/bin/sh\necho approved\n");
       mockAllowlist({
-        segments: [{ resolution: null, argv: ["sh", "script.sh"] }],
+        segments: [{ raw: command, resolution: null, argv: ["sh", "script.sh"] }],
         segmentSatisfiedBy: [],
       });
       mockExactTrust(command);
@@ -1311,6 +1313,60 @@ describe("processGatewayAllowlist", () => {
       fs.rmSync(workdir, { recursive: true, force: true });
     }
   });
+
+  describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "login-shell script",
+    () => {
+      const command = "/bin/bash -lc ./report.sh";
+      async function withLoginShellScript(run: (workdir: string, script: string) => Promise<void>) {
+        const workdir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-gateway-login-script-"));
+        const script = path.join(workdir, "report.sh");
+        try {
+          fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
+          mockAllowlist({
+            segments: [
+              { raw: command, resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] },
+            ],
+            segmentSatisfiedBy: [],
+          });
+          await run(workdir, script);
+        } finally {
+          fs.rmSync(workdir, { recursive: true, force: true });
+        }
+      }
+
+      it("keeps a saved exact-command rule running without a prompt", () =>
+        withLoginShellScript(async (workdir) => {
+          mockExactTrust(command);
+          const result = await runGatewayAllowlist({ command, workdir });
+          expect(approvalRouteMock).not.toHaveBeenCalled();
+          expect(result.pendingResult).toBeUndefined();
+          expect(result.deniedResult).toBeUndefined();
+        }));
+
+      it("offers a new card once and refuses a script changed while it is open", () =>
+        withLoginShellScript(async (workdir, script) => {
+          durableApprovalMock.mockReturnValue(false);
+          requiresApprovalMock.mockReturnValue(true);
+          mockHostPolicy({ hostAsk: "on-miss" });
+          approvalDecisionMock.mockImplementation(async () => {
+            fs.writeFileSync(script, "#!/bin/sh\necho mutated\n");
+            return "allow-once";
+          });
+          mockCompletedProcess(completedOutcome("approved"), "sess-login-script");
+
+          await runDetached({ command, workdir });
+          expect(pendingResultMock).toHaveBeenCalledWith(
+            expect.objectContaining({ allowedDecisions: ["allow-once", "deny"] }),
+          );
+          await waitForFollowup();
+          expect(requireSentFollowupText()).toContain(
+            "approval script operand changed before execution",
+          );
+          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
+        }));
+    },
+  );
 
   it("denies a detached approved process when restart drain wins admission", async () => {
     const approval = createDeferredCore<ExecApprovalDecision>();

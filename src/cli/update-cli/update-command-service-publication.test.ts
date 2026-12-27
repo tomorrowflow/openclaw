@@ -13,6 +13,7 @@ import {
   mockSystemAccountHome,
 } from "../../daemon/service.test-helpers.js";
 import { nativeExit } from "../../daemon/systemd-exec.test-support.js";
+import * as systemdInventory from "../../daemon/systemd-loaded-unit-inventory.js";
 import * as systemdServiceFiles from "../../daemon/systemd-service-files.js";
 import * as lockPayload from "../../infra/gateway-lock-payload.js";
 import * as gatewayLocks from "../../infra/gateway-lock.js";
@@ -260,8 +261,6 @@ export function prepareBundledPluginRuntime() {
       };
       try {
         await expect(
-          // Give the real worker scheduling headroom on busy hosts. Block the parent past
-          // each persisted deadline so a main-thread timer still cannot satisfy the test.
           withPluginLifecycleLease({ env, waitMs: 0, leaseMs: 3_000 }, async (lease) => {
             const assertRenewedWhileBlocked = () => {
               const expiry = readExpiry();
@@ -537,6 +536,7 @@ it.each([
   { label: "physically disjoint", late: false },
 ])("fences runtime-only publication against a sibling that is $label", ({ late }) =>
   withRuntimePublicationFixture(async ({ home, root, service, publish }) => {
+    vi.spyOn(systemdInventory, "listLoadedSystemdUnits").mockResolvedValue([]);
     const output = "dist-runtime";
     const sibling = path.join(home, "sibling");
     await writeRuntimeRoot(sibling);

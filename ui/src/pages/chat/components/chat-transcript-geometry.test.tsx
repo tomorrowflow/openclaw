@@ -2,8 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { useContext } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
@@ -37,21 +36,20 @@ import {
   isTranscriptRangeCommitted,
   measureTranscriptRow,
   readConnectedTranscriptRows,
+  resolveTranscriptScrollMargin,
 } from "./chat-transcript-geometry.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
-import { TranscriptMedia } from "./chat-transcript-media-lifecycle.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   requireElement,
   resizeObservers,
   threadProps,
   transcriptDomState,
   transcriptRows,
   transcriptSize,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function measureRows(container: HTMLElement, height: number) {
@@ -68,8 +66,7 @@ function railState(viewport: HTMLElement) {
   };
 }
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("reserves only the matching width and appearance, including text scale, width policy and recovery", () => {
   const context = createInitializationContext();
@@ -416,41 +413,6 @@ it("settles retained rows only after their measured size commits", () => {
   expect(isTranscriptRangeCommitted(container, virtualizer)).toBe(false);
 });
 
-it("reveals the initial range only after every cached thumbnail settles", async () => {
-  const first = Promise.withResolvers<void>();
-  const second = Promise.withResolvers<void>();
-  function Thumbnails() {
-    const media = useContext(TranscriptMedia);
-    for (const pending of [first, second]) {
-      const image = document.createElement("img");
-      image.decode = () => pending.promise;
-      media?.prepareThumbnail?.(image);
-    }
-    return <div>Cached row</div>;
-  }
-  const { container, transcript } = await mountTestTranscript("cached-thumbnails", [
-    {
-      kind: "content",
-      key: "images",
-      get content() {
-        return <Thumbnails />;
-      },
-    },
-  ]);
-  try {
-    const inner = requireElement(container, ".chat-thread-inner");
-    expect(inner.style.visibility).toBe("hidden");
-    first.resolve();
-    await Promise.resolve();
-    expect(inner.style.visibility).toBe("hidden");
-    second.reject(new Error("Invalid cached image"));
-    await Promise.resolve();
-    expect(inner.style.visibility).toBe("");
-  } finally {
-    transcript.dispose();
-  }
-});
-
 it("keeps fractional observer sizes as the sole skipped-row sizing input", async () => {
   saveChatSessionScrollPosition("fractional-rows", "agent:main:fractional-rows", {
     scrollTop: 0,
@@ -467,6 +429,33 @@ it("keeps fractional observer sizes as the sole skipped-row sizing input", async
       expect(row.dataset.rowSize).toBe("100.375");
     }
   } finally {
+    transcript.dispose();
+  }
+});
+
+it("reveals measured opening rows after one frame even when compact history is still pending", async () => {
+  const frame = stubAnimationFrames();
+  transcriptDomState.measuredRowHeight = 90;
+  const rows = contentRows(2, "opening:", "Recent message");
+  const deferInitialReveal = vi.fn(() => true);
+  const transcript = createChatTranscript(() => "opening", { deferInitialReveal });
+  transcript.renderSession("agent:main:opening", (session) => {
+    session.layout.configureRows(threadProps("opening", "agent:main:opening", []), "gutter", false);
+  });
+  const mounting = mountTestTranscript("opening", rows, transcript);
+  try {
+    await waitForSolid(() => expect(deferInitialReveal).toHaveBeenCalled());
+    const container = expectDefined(transcript.scrollElement, "opening viewport");
+    const inner = requireElement(container, ".chat-thread-inner");
+    expect(inner.style.visibility).toBe("hidden");
+    expect(transcript.isPositionSettled).toBe(false);
+    frame();
+    await waitForSolid(() => expect(inner.style.visibility).toBe(""));
+    expect(transcript.isPositionSettled).toBe(true);
+    expect(container.scrollTop).toBe(0);
+  } finally {
+    transcript.scrollToEnd();
+    await mounting;
     transcript.dispose();
   }
 });
@@ -762,4 +751,14 @@ it("keeps rendering rows after a hide-transition zero rect", async () => {
   expect(transcriptRows(container).length).toBeGreaterThan(0);
   expect(transcriptSize(container)).toBe(visibleSize);
   transcript.dispose();
+});
+
+it("resolves the scroll margin from the layout owner's copied padding", () => {
+  const viewport = document.createElement("div");
+  viewport.style.paddingTop = "26px";
+  const computed = vi.spyOn(window, "getComputedStyle");
+  // Resize observers run after other writes; computing style here forced a recalc.
+  expect(resolveTranscriptScrollMargin(viewport, 40)).toBe(66);
+  expect(computed).not.toHaveBeenCalled();
+  computed.mockRestore();
 });

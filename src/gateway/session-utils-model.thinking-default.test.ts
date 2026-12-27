@@ -73,7 +73,10 @@ const projectionMustNotRun = async () => {
   throw new Error("projection must not execute");
 };
 
-it.each([["zai", "zai", "glm-5.2", "openclaw/zai-glm-5-3", "off", "max"]] as const)(
+it.each([
+  ["qwen", "qwen-token-plan", "glm-5", "openclaw/qwen-token-plan-qwen-3-8-max", "high", "xhigh"],
+  ["zai", "zai", "glm-5.2", "openclaw/zai-glm-5-3", "off", "max"],
+] as const)(
   "projects the named reasoning default for %s without overriding explicit levels",
   async (id, provider, model, modelProfile, automatic, named) => {
     const plugin = await loadBundledProviderPlugin(id);
@@ -97,7 +100,7 @@ it.each([["zai", "zai", "glm-5.2", "openclaw/zai-glm-5-3", "off", "max"]] as con
       modelId: model,
       wireModelId: model,
       runtime: "openclaw",
-      modelParams: row.params,
+      selectedModel: row,
       policy: owner,
     });
     expect(
@@ -247,6 +250,25 @@ it.each([undefined, "ultra"] as const)(
     expect(profile.thinkingDefault).toBe(thinkingDefault);
   },
 );
+
+it("reads the menu and default from one provider answer per projection", () => {
+  const resolve = vi
+    .fn<PreparedThinkingPolicy["resolve"]>()
+    .mockReturnValueOnce({ levels: [{ id: "low" }, { id: "high" }], defaultLevel: "low" })
+    .mockReturnValue({ levels: [{ id: "high" }], defaultLevel: "high" });
+  const params = {
+    ...mainThinking,
+    provider: "logical",
+    model: "Reasoner",
+    modelCatalog: [policyEntry("logical", resolve)],
+  };
+  const first = thinkingProfile(params);
+  expect(first.thinkingLevels.map(({ id }) => id)).toEqual(["low", "high", "ultra"]);
+  expect(first.thinkingDefault).toBe("low");
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(thinkingProfile(params).thinkingDefault).toBe("high");
+  expect(resolve).toHaveBeenCalledTimes(2);
+});
 
 it("keeps logical defaults separate from donor levels", () => {
   const logicalPolicy: PreparedThinkingPolicy["resolve"] = () => ({

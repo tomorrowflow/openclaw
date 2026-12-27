@@ -181,12 +181,20 @@ it.each<[UnknownRecord, UnknownRecord | undefined]>([
   }
   expect(requesterGetter).not.toHaveBeenCalled();
 });
+const zonedAt = (iso: string, at: string, tz: string): [UnknownRecord, UnknownRecord] => [
+  { kind: "at", at: iso },
+  { at, tz },
+];
 it.each<[UnknownRecord, UnknownRecord]>([
   [CRON_SCHEDULE, { tz: " " }],
   [
     { kind: "at", at: "2026-01-12T18:00:00.000Z" },
     { ...STALE_SCHEDULE, kind: "at" },
   ],
+  zonedAt("2026-11-10T01:00:00.000Z", "2026-11-10T09:00:00", "Asia/Shanghai"),
+  zonedAt("2026-11-01T05:30:00.000Z", "2026-11-01T01:30:00", "America/New_York"),
+  zonedAt("2026-11-10T07:00:00.000Z", "2026-11-10T09:00:00+02:00", "Asia/Shanghai"),
+  zonedAt("2026-11-10T09:00:00.000Z", "2026-11-10T09:00:00", ""),
   [
     { ...EVERY_SCHEDULE, anchorMs: 123 },
     {
@@ -223,16 +231,19 @@ it.each<[UnknownRecord, number, number | undefined]>([
   expect(child(normalizePatch({ schedule }), "schedule").staggerMs).toBe(patched);
 });
 
-it("rejects invalid explicit cron stagger before create or patch defaults", () => {
-  const schedule = { kind: "cron", expr: "0 * * * *", staggerMs: "abc" };
-  expect(() => createMain({ schedule })).toThrow(/staggerMs/);
-  expect(() => normalizePatch({ schedule })).toThrow(/staggerMs/);
+it.each([
+  [{ kind: "cron", expr: "0 * * * *", staggerMs: "abc" }, /staggerMs/],
+  [{ kind: "at", at: "2026-11-10T09:00:00", tz: "Asia/Nowhere" }, /IANA timezone/],
+  [{ kind: "at", at: "2026-03-08T02:30:00", tz: "America/New_York" }, /DST/],
+])("rejects unresolvable schedule %j on create and patch", (schedule, message) => {
+  expect(() => createMain({ schedule })).toThrow(message);
+  expect(() => normalizePatch({ schedule })).toThrow(message);
 });
-
-it("keeps legacy trigger normalization permissive outside authored requests", () => {
-  expect(normalizeCronJobInput({ trigger: false })).not.toHaveProperty("trigger");
-  expect(normalizeCronJobInput({ trigger: { script: "x", once: "invalid" } })?.trigger).toEqual({
-    script: "x",
+it("keeps loading a stored at job as UTC even when it carries a valid tz", () => {
+  const schedule = { kind: "at", at: "2026-11-10T09:00:00", tz: "Asia/Shanghai" };
+  expect(normalizeCronJobInput({ schedule })?.schedule).toEqual({
+    kind: "at",
+    at: "2026-11-10T09:00:00.000Z",
   });
 });
 

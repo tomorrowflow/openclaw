@@ -63,7 +63,10 @@ import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
-import { validateNetworkMode } from "./validate-sandbox-security.js";
+import {
+  validateNetworkMode,
+  validateSandboxBindsBeforeRestart,
+} from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 const HOT_BROWSER_WINDOW_MS = 5 * 60 * 1000;
@@ -193,6 +196,7 @@ async function ensureDockerNetwork(
 type EnsureSandboxBrowserParams = {
   assertCurrent?: () => void;
   guard?: WorkspaceStateGuard;
+  lifetime?: DisposableStack;
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -252,7 +256,13 @@ async function ensureSandboxBrowserContainer(
     assertCurrent: params.assertCurrent,
     prepareCurrent: params.guard?.prepareHost,
   };
-  let existing = BROWSER_BRIDGES.get(params.scopeKey);
+  const bridgeKey = params.lifetime ?? params.scopeKey;
+  for (const [key, cached] of BROWSER_BRIDGES) {
+    if (typeof key !== "string" && key.disposed && cached.scopeKey === params.scopeKey) {
+      await stopCachedBrowserBridge(key, cached, params.assertCurrent);
+    }
+  }
+  let existing = BROWSER_BRIDGES.get(bridgeKey);
   const state = await dockerContainerState(containerName);
   params.assertCurrent?.();
   const browserImage = params.cfg.browser.image;
@@ -305,7 +315,7 @@ async function ensureSandboxBrowserContainer(
 
   const removeExistingContainer = async () => {
     await stopCachedBrowserBridgesForContainer(containerName, params.assertCurrent);
-    existing = BROWSER_BRIDGES.get(params.scopeKey);
+    existing = BROWSER_BRIDGES.get(bridgeKey);
     params.assertCurrent?.();
     await execDocker(["rm", "-f", containerName], {
       allowFailure: true,
@@ -445,7 +455,14 @@ async function ensureSandboxBrowserContainer(
       await execDocker(args, commandGuard);
     });
   }
+  const bindCheck = {
+    ...browserDockerCfg,
+    allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
+  };
   if (!hasContainer || !running) {
+    if (hasContainer) {
+      validateSandboxBindsBeforeRestart(containerName, bindCheck);
+    }
     params.assertCurrent?.();
     await execDocker(["start", containerName], commandGuard);
   }
@@ -511,7 +528,7 @@ async function ensureSandboxBrowserContainer(
     evaluateMatches,
   );
   if (existing && !canReuse) {
-    await stopCachedBrowserBridge(params.scopeKey, existing, params.assertCurrent);
+    await stopCachedBrowserBridge(bridgeKey, existing, params.assertCurrent);
   }
 
   let bridge = canReuse ? (existing?.bridge ?? null) : null;
@@ -521,6 +538,7 @@ async function ensureSandboxBrowserContainer(
         const currentState = await dockerContainerState(containerName);
         params.assertCurrent?.();
         if (currentState.exists && !currentState.running) {
+          validateSandboxBindsBeforeRestart(containerName, bindCheck);
           params.assertCurrent?.();
           await execDocker(["start", containerName], commandGuard);
         }
@@ -598,8 +616,9 @@ async function ensureSandboxBrowserContainer(
         resolveSandboxNoVncToken: consumeNoVncObserverToken,
       });
       params.assertCurrent?.();
-      BROWSER_BRIDGES.set(params.scopeKey, {
+      BROWSER_BRIDGES.set(bridgeKey, {
         bridge,
+        scopeKey: params.scopeKey,
         containerName,
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,
@@ -638,8 +657,8 @@ async function ensureSandboxBrowserContainer(
     if (!canReuse && bridge) {
       try {
         await stopBrowserBridgeServer(bridge.server);
-        if (BROWSER_BRIDGES.get(params.scopeKey)?.bridge === bridge) {
-          BROWSER_BRIDGES.delete(params.scopeKey);
+        if (BROWSER_BRIDGES.get(bridgeKey)?.bridge === bridge) {
+          BROWSER_BRIDGES.delete(bridgeKey);
         }
       } catch (cleanupError) {
         defaultRuntime.error?.(`Sandbox browser bridge cleanup failed: ${String(cleanupError)}`);

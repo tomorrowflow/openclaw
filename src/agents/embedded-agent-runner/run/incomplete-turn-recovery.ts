@@ -13,7 +13,7 @@ import {
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
-import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
@@ -31,7 +31,8 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
-import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
+import { isFailoverProviderRefusal } from "../embedded-cyber-failover.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -40,6 +41,7 @@ import {
   hasAsyncActivity,
   hasAttemptTerminalState,
   isCurrentAttemptReplaySafe,
+  resolveAttemptReplyCustody,
   resolveCurrentAttemptAssistant,
 } from "./attempt-terminal-evidence.js";
 import {
@@ -53,6 +55,7 @@ import {
   type IncompleteTurnAttempt,
 } from "./incomplete-turn-classification.js";
 import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
+import { resolveProviderRefusal } from "./provider-refusal.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalTimeout,
@@ -77,9 +80,9 @@ const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
 const OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because its arguments exceeded the 256,000-byte limit for one tool call, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: split the work into several smaller tool calls (for example, write a large file in parts), or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded.";
 const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION =
   "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
 const LENGTH_LIMIT_FINALIZATION_INSTRUCTION =
@@ -96,35 +99,48 @@ type IncompleteTurnRecoveryParams = {
   attempt: IncompleteTurnAttempt;
 };
 
-export async function needsReplyAfterFailedModelStep(
-  attempt: Parameters<typeof hasAttemptTerminalState>[0] &
-    Parameters<typeof resolveSourceReplyDelivery>[0] &
+export async function resolveReplyAfterFailedModelStep(
+  attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
     Pick<EmbeddedRunAttemptResult, "assistantTexts" | "messagesSnapshot"> & {
       answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
+      lastAssistantMessageStartIndex?: number;
       keptAnswer?: CompletedAssistantAnswer;
     },
   observer: ReplyDeliveryObserver | undefined,
-): Promise<boolean> {
+): Promise<ReturnType<typeof resolveAttemptReplyCustody> | "composed"> {
+  const custody = resolveAttemptReplyCustody(attempt);
+  if (custody !== "owed") {
+    return custody;
+  }
+  const lastMessage = attempt.messagesSnapshot.at(-1);
+  const refusedMessage =
+    lastMessage?.role === "assistant" &&
+    isFailoverProviderRefusal(resolveProviderRefusal(lastMessage))
+      ? lastMessage
+      : undefined;
   if (
-    hasAttemptTerminalState(attempt) ||
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
-      assistantTexts: attempt.assistantTexts
-        .slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0)
-        .filter((text) => text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT),
-      messagesSnapshot: attempt.messagesSnapshot.map((message) =>
-        message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
-          ? {
-              ...message,
-              content: message.content.filter(
-                (block) => block.type !== "text" || block.text !== REPETITIVE_OUTPUT_STOPPED_TEXT,
-              ),
-            }
-          : message,
-      ),
+      assistantTexts: refusedMessage
+        ? []
+        : attempt.assistantTexts
+            .slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0)
+            .filter((text) => text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT),
+      messagesSnapshot: attempt.messagesSnapshot
+        .map((message) =>
+          message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
+            ? {
+                ...message,
+                content: message.content.filter(
+                  (block) => block.type !== "text" || block.text !== REPETITIVE_OUTPUT_STOPPED_TEXT,
+                ),
+              }
+            : message,
+        )
+        .slice(0, refusedMessage ? -1 : undefined),
     })
   ) {
-    return false;
+    return "composed";
   }
   const delivery = await observeReplyDelivery(
     observer,
@@ -133,8 +149,9 @@ export async function needsReplyAfterFailedModelStep(
       log.warn(
         `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
       ),
+    refusedMessage ? attempt.lastAssistantMessageStartIndex : undefined,
   );
-  return resolveSourceReplyDelivery(attempt, delivery) === "missing";
+  return resolveAttemptReplyCustody(attempt, delivery);
 }
 
 export function shouldRetrySilentErrorAssistantTurn(params: {
@@ -268,7 +285,6 @@ function resolveReasoningOnlyRetryInstruction(params: IncompleteTurnRecoveryPara
 }
 
 type SettledToolCall = { id: string | null; name: string | null };
-type SettledToolResult = { toolCallId?: unknown; toolName?: unknown; isError?: unknown };
 
 function readSettledToolCalls(
   message: EmbeddedRunAttemptResult["currentAttemptAssistant"] | null | undefined,
@@ -346,6 +362,19 @@ export function canContinueSettledTranscript(
 }
 
 /** Proves settlement and intentional termination for the exact current-turn tool-call batch. */
+/**
+ * A recorded structured_output is the collector's answer: its run ends without closing text,
+ * beside any sibling call. Attempt-wide because harnesses differ in call IDs and message grouping.
+ */
+export function hasRecordedCollectorResult(
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"],
+): boolean {
+  return toolMetas.some(
+    (entry) =>
+      entry.toolName === "structured_output" && entry.terminate === true && entry.isError !== true,
+  );
+}
+
 export function resolveSettledToolBatchEvidence(
   attempt: IncompleteTurnAttempt,
   options?: { midTurn?: boolean },
@@ -371,11 +400,10 @@ export function resolveSettledToolBatchEvidence(
   const requestedToolCalls = readSettledToolCalls(assistant);
   const settledToolResults = new Map(
     (assistantIndex >= 0 ? snapshot.slice(assistantIndex + 1) : []).flatMap((message) => {
-      const { toolCallId, toolName, isError } = message as SettledToolResult;
       return message.role === "toolResult" &&
-        typeof toolCallId === "string" &&
-        typeof toolName === "string"
-        ? [[toolCallId, { toolName, isError: isError === true }] as const]
+        typeof message.toolCallId === "string" &&
+        typeof message.toolName === "string"
+        ? [[message.toolCallId, message] as const]
         : [];
     }),
   );
@@ -418,15 +446,16 @@ export function resolveSettledToolBatchEvidence(
   const intentionalTermination =
     allToolsProvenSettled &&
     assistant?.stopReason === "toolUse" &&
-    failedToolNames.size === 0 &&
-    !hasUnsettledToolError &&
     !hasAsyncActivity(attempt.toolMetas) &&
-    requestedToolCalls.every(({ id, name }) => {
-      const metadata = attempt.toolMetas.findLast(
-        (entry) => entry.toolCallId === id && entry.toolName === name,
-      );
-      return metadata?.terminate === true && metadata.isError !== true;
-    });
+    (hasRecordedCollectorResult(attempt.toolMetas) ||
+      (failedToolNames.size === 0 &&
+        !hasUnsettledToolError &&
+        requestedToolCalls.every(({ id, name }) => {
+          const metadata = attempt.toolMetas.findLast(
+            (entry) => entry.toolCallId === id && entry.toolName === name,
+          );
+          return metadata?.terminate === true && metadata.isError !== true;
+        })));
   return {
     assistant,
     allToolCallsRecorded,
@@ -436,6 +465,14 @@ export function resolveSettledToolBatchEvidence(
     hasStaleToolError,
     hasUnsettledToolError,
     intentionalTermination,
+    terminatedAtPendingYield:
+      intentionalTermination &&
+      requestedToolCalls.some(
+        ({ id, name }) =>
+          id !== null &&
+          name === "sessions_yield" &&
+          isResumingAlreadyPendingSessionsYieldResult(name, settledToolResults.get(id)),
+      ),
   };
 }
 
@@ -512,7 +549,7 @@ export function resolveSettledToolTerminalContinuation(
     (attempt.lastToolError?.executionStarted === false &&
       assistantState.assistant?.stopReason !== "toolUse") ||
     hasAsyncActivity(attempt.toolMetas) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasOwedSessionSpawn(attempt.acceptedSessionSpawns) ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||

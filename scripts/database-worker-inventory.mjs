@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { format } from "oxfmt";
 import * as ts from "typescript/ast";
 import { normalizeChangedPath } from "./lib/changed-path-facts.mjs";
@@ -14,7 +15,7 @@ import {
 import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 
 const defaultRoot = path.resolve(import.meta.dirname, "..");
-const outputPath = "docs/reference/database-schemas/worker-access-inventory.md";
+const outputPath = "contributing/reference/database-schemas/worker-access-inventory.md";
 const primitives = new Map([
   ["executeSqliteQuerySync", "Q"],
   ["executeSqliteQueryTakeFirstSync", "F"],
@@ -453,6 +454,23 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/templates/script-review.kernel.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readTemplateScriptsInDatabase", "saveTemplateScriptsInDatabase"],
+        evidence:
+          "Only templateScripts.read and templateScripts.save in the agent execution worker call these queries. The script review adapter imports the receipt type only.",
+      },
+      {
+        tier: "T3",
+        operations: ["deleteTemplateScriptsInDatabase"],
+        evidence:
+          "Only commitSessionAgentPurgeInDatabase calls this cleanup in the same transaction as deleteAgentToolUsageInDatabase, under the agent worker or native maintenance owner.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/tool-usage.kernel.ts",
     [
       {
@@ -710,7 +728,13 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readRawDeltaInTransaction"],
         evidence:
-          "The database wrapper is called by session-history-read-operation.worker.ts and the execution-worker rawDelta operation. The projection wrapper is called only by history-query within the transcript worker reader lifetime. The unused native facade has only internal reexports; SDK delta readers use the async reader owner.",
+          "The database wrapper is called by session-history-read-operation.worker.ts and the execution-worker rawDelta operation. The projection wrapper is called by readTranscriptDisplayDeltaFromProjection in this module within the transcript worker reader lifetime. The unused native facade has only internal reexports; SDK delta readers use the async reader owner.",
+      },
+      {
+        tier: "T3",
+        operations: ["readTranscriptDisplayDeltaFromProjection"],
+        evidence:
+          "Projection callers are the readonly history reader and transcript-read-kernel selection reader. The latter is constructed only by the former, whose sole production constructor is gateway/session-history-worker-reader.ts inside session-transcript.worker.ts.",
       },
     ],
   ],
@@ -760,7 +784,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readTranscriptDisplayDeltaFromProjection"],
         evidence:
-          "Projection callers are the readonly history reader and transcript-read-kernel selection reader. The latter is constructed only by the former, whose sole production constructor is gateway/session-history-worker-reader.ts inside session-transcript.worker.ts.",
+          "Historical snapshots before the raw-delta owner move keep this helper in history-query. Both snapshots use the current analyzer: preserve its worker-only classification here as well as at the current path. Its readonly history reader and transcript-read-kernel callers run inside the session-transcript worker reader lifetime.",
       },
     ],
   ],
@@ -824,6 +848,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
@@ -883,6 +918,12 @@ const reviewedOperations = new Map([
   [
     "src/config/sessions/session-transcript-report-read.ts",
     [
+      {
+        tier: "W",
+        operations: ["readIndexedTranscriptReport"],
+        evidence:
+          "Three worker paths reach this lookup: the prepare command in session-accessor.sqlite-transcript-reports.worker.ts, readSessionTranscriptReportInWorker in session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts.",
+      },
       {
         tier: "W",
         operations: ["readTranscriptReportEvent"],
@@ -1204,6 +1245,17 @@ const reviewedOperations = new Map([
         operations: ["persistAgentSchemaMetadata"],
         evidence:
           "Only openclaw-agent-db-schema-helpers.ts and openclaw-agent-db-schema.ts call this schema admission/migration writer.",
+      },
+    ],
+  ],
+  [
+    "src/state/openclaw-agent-session-window-repair.ts",
+    [
+      {
+        tier: "T2",
+        operations: ["hasSessionWindowOrphans", "repairSessionWindowOrphans"],
+        evidence:
+          "Version migration and Doctor repair only: openclaw-agent-db-schema.ts ensureAgentSchema calls both only when a pending migration crosses the session_windows validation version; doctor-migration-backup.ts probes before its pre-migration backup; state-migrations.session-window-repair.ts and state-migrations.media-persistence.ts repair under Doctor maintenance.",
       },
     ],
   ],
@@ -1913,6 +1965,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/gateway/session-group-membership.read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readSessionGroupMembership"],
+        evidence:
+          "Runtime callers are session-group-catalog.kernel.ts in the shared-state worker and openclaw-state-read-handlers.ts in the read worker; other callers are tests.",
+      },
+    ],
+  ],
+  [
     "src/gateway/session-group-catalog.kernel.ts",
     [
       {
@@ -2489,9 +2552,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["loadMemorySourceFileState", "refreshMemorySessionSourceState"],
+        operations: [
+          "loadMemorySourceFileState",
+          "refreshMemorySourceState",
+          "restoreMemoryFileProvenance",
+        ],
         evidence:
-          "manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata are the only runtime callers. Source synchronization and inspection await MemoryIndexDatabase.readSourceState; the kernel remains directly callable only by isolated tests.",
+          "manager-publication.worker.ts and the reviewed PostgreSQL publication worker own source.refresh and source.restoreFileProvenance; manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata own reads. Source synchronization and inspection await MemoryIndexDatabase operations; the kernels remain directly callable only by isolated tests.",
       },
     ],
   ],
@@ -2528,17 +2595,6 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "Native replacement is Doctor import only: src/commands/doctor-plugin-model-catalog.ts:103 -> plugin-model-catalog.ts:495,517 -> :162. The other caller is plugin-model-catalog.worker.ts:94; readPluginModelCatalogEntries remains T1.",
-      },
-    ],
-  ],
-  [
-    "src/agents/sandbox/registry-lock.kernel.ts",
-    [
-      {
-        tier: "W",
-        operations: ["acquireSandboxRegistryLockInDatabase"],
-        evidence:
-          "Only registry-write.worker.ts invokes the lock kernel through sandboxRegistryOperations, loaded by openclaw-state-worker-registry.ts in openclaw-state.worker.ts. The host registry submits sandboxRegistry.acquireLock.",
       },
     ],
   ],
@@ -3617,11 +3673,9 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
-          "trimGuardedTrajectoryWindow",
-          "trajectoryWindowBytes",
         ],
         evidence:
-          "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
+          "PostgreSQL sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. SQLite capture and retention use session logs. SQL fixtures seed legacy events in runtime-store.test-support.ts.",
       },
       {
         tier: "T3",
@@ -3667,7 +3721,6 @@ const workerModules = new Set([
   "src/config/sessions/session-cold-storage-payload-read.ts",
   "src/boards/sqlite-board-store.kernel.ts",
   "src/infra/session-cost-usage-cache.kernel.ts",
-  "src/trajectory/runtime-retention.sqlite.ts",
   "src/config/sessions/session-reaction-store.read.ts",
   "src/config/sessions/session-sharing-store.native.ts",
   "src/config/sessions/session-participation-queue.kernel.ts",
@@ -3847,6 +3900,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts",
 ]);
 const cliModules = new Map([
+  [
+    "extensions/knowledge/recovery-api.ts",
+    "Only scripts/knowledge-recover-device.ts reads and rebinds an accepted plan under exclusive offline Gateway ownership. Normal publication stays on the Knowledge worker.",
+  ],
   [
     "src/trajectory/runtime-archive-read.ts",
     "Only the owner-local export-trajectories command reads these bounded native SQLite snapshots; Gateway registration and acknowledgment use the agent execution worker.",
@@ -4119,7 +4176,8 @@ function findCalls(source) {
   return calls;
 }
 
-export function loadInventorySources(root = defaultRoot, ref = "", staged = false) {
+/** @param {{ captured?: ReadonlyMap<string, string> }} options */
+export function loadInventorySources(root = defaultRoot, ref = "", staged = false, options = {}) {
   const roots = ["src", "extensions", "packages", "scripts"];
   const snapshot = ref !== "" || staged;
   const result = spawnSync(
@@ -4153,7 +4211,7 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
         !testSuites.has(file),
     );
   return snapshot
-    ? loadRatchetSources(root, sourceFiles, ref)
+    ? loadRatchetSources(root, sourceFiles, ref, options.captured)
     : new Map(sourceFiles.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
 }
 
@@ -4396,8 +4454,25 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     const rows = request
       ? inventory(request.root, request.ref, request.staged, new Map(request.sources), {
           observer: request.trace
-            ? (phase, facts) =>
-                console.error("[inventory-phase] " + JSON.stringify({ phase, facts }))
+            ? (phase, facts) => {
+                // These samples describe the scanner, not its native compiler subprocess.
+                const memory = process.memoryUsage();
+                console.error(
+                  "[inventory-phase] " +
+                    JSON.stringify({
+                      phase,
+                      facts: {
+                        ...facts,
+                        scannerPid: process.pid,
+                        scannerRssBytes: memory.rss,
+                        scannerHeapUsedBytes: memory.heapUsed,
+                        scannerHeapTotalBytes: memory.heapTotal,
+                        scannerExternalBytes: memory.external,
+                        scannerHeapLimitBytes: getHeapStatistics().heap_size_limit,
+                      },
+                    }),
+                );
+              }
             : undefined,
         })
       : inventory();

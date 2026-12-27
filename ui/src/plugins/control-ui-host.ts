@@ -287,6 +287,13 @@ export function createControlUiPluginHost(
       openPage(target, options) {
         const location = pageLocation(target, options);
         const context = current();
+        if (owner.activation && options?.replace) {
+          const page = owner.contributions.pages.get(target.id);
+          if (page) {
+            owner.activation.landing = { ...location, signal: page.signal };
+          }
+          return;
+        }
         if (options?.replace) {
           context.replace(location.route, location);
         } else {
@@ -408,6 +415,7 @@ export function createControlUiPluginHost(
           runtime.selectReplacement(
             surface,
             id === null ? null : `${owner.descriptor.pluginId}/${id}`,
+            owner.abort.signal,
           );
         }
       },

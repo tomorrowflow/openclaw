@@ -27,6 +27,7 @@ it("closes cached sandbox browser bridges so the Gateway process can exit", asyn
         baseUrl: `http://127.0.0.1:${port}`,
         state: { resolved: {} as never },
       },
+      scopeKey: "agent:main:sandboxed",
       containerName: "openclaw-sbx-browser-close",
     });
     const params = createGatewayCloseTestDepsFactory({

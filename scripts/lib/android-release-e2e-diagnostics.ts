@@ -122,34 +122,16 @@ export function androidReleaseCommandFacts(
         [
           [
             "dns",
-            /UnknownHostException|unknown host|could not resolve host:|name or service not known|temporary failure in name resolution/iu,
+            /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
           ],
           ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
           [
             "timeout",
-            /SocketTimeoutException|ConnectTimeoutException|connect(?:ion)? timed out|read timed out|downloading from https?:\/\/\S+ failed: timeout\b/iu,
+            /SocketTimeoutException|connect(?:ion)? timed out|read timed out|downloading from https?:\/\/\S+ failed: timeout\b/iu,
           ],
-          ["unreachable", /NoRouteToHostException|network is unreachable|no route to host/iu],
           ["connection-refused", /connection refused/iu],
-          ["connection", /ConnectException|connection reset|NoHttpResponseException/iu],
-          ["http-status", /HttpErrorStatusCodeException/iu],
           ["variant", /no matching variant|no matching toolchains/iu],
           ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
-          // Gradle can list repository names but no URLs when plugin marker lookup fails.
-          [
-            "android-plugin",
-            /could not resolve plugin artifact ['"]com\.android\.(?:application|library|test):/iu,
-          ],
-          [
-            "kotlin-plugin",
-            /could not resolve plugin artifact ['"]org\.jetbrains\.kotlin\.plugin\.(?:compose|serialization):/iu,
-          ],
-          [
-            "ktlint-plugin",
-            /could not resolve plugin artifact ['"]org\.jlleitschuh\.gradle\.ktlint:/iu,
-          ],
-          ["plugin-marker", /could not resolve plugin artifact/iu],
-          ["classpath", /could not resolve all [^\r\n]*for configuration ':?classpath'/iu],
         ] as const
       ).find(([, pattern]) => pattern.test(output))?.[0] ?? undefined,
     buildRepositories: (
@@ -243,6 +225,59 @@ export function androidReleasePhoneReaderFacts(capture: unknown) {
     };
   };
   return { head: edge("HEAD SENTINEL"), tail: edge("TRAILING SENTINEL") };
+}
+
+// Only the failure handler calls this. Never copy the private capture or its marker maps.
+export function androidReleaseWearRelaunchFacts({
+  stage,
+  role,
+  captureName,
+  applicationId,
+  capture,
+}: {
+  stage: string;
+  role: string;
+  captureName: string;
+  applicationId: string;
+  capture: unknown;
+}) {
+  if (
+    stage !== "wear-relaunch" ||
+    role !== "wear" ||
+    captureName !== "wear-relaunch" ||
+    !isRecord(capture) ||
+    capture.phase !== "wear-relaunch"
+  ) {
+    return undefined;
+  }
+  const facts: Record<string, boolean | number> = {};
+  if (
+    typeof capture.activePackage === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/u.test(capture.activePackage)
+  ) {
+    facts.foregroundMatch = capture.activePackage === applicationId;
+  }
+  if (typeof capture.stateObserved === "boolean") {
+    facts.stateObserved = capture.stateObserved;
+  }
+  // The stable test only collects state and both exact counts when it observes a ViewModel.
+  if (capture.stateObserved === true) {
+    for (const key of ["connected", "loading", "selectedSession"]) {
+      if (typeof capture[key] === "boolean") {
+        facts[key] = capture[key];
+      }
+    }
+    for (const [key, markers] of [
+      ["wearSecondModelCount", capture.exactAssistantMarkers],
+      ["wearSecondVisibleCount", capture.visibleExactMarkers],
+    ] as const) {
+      const count = isRecord(markers) ? markers.WEAR_SECOND : undefined;
+      if (typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= 100) {
+        facts[key] = count;
+      }
+    }
+  }
+  return Object.keys(facts).length ? facts : undefined;
 }
 
 export function androidReleaseNativeFacts(text: string) {

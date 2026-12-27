@@ -11,42 +11,22 @@ import {
   isIrohBuildCurrent,
 } from "../infra/iroh-native-build.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { applyPathPrepend } from "../infra/path-prepend.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
   resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
+import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
-import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { runsOnBun } from "./preflight.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
-  | { ok: true; releaseRoot: string; buildId?: string; version: string }
+  | { ok: true; releaseRoot: string; version: string }
   | { ok: false; reason: string; stderrTail: string };
-
-export type PrepareOptions = {
-  staging: string;
-  node: string;
-  timeoutMs: number;
-  onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
-};
-
-export function preparationBudget(deadline: number) {
-  return () => {
-    const ms = deadline - Date.now();
-    if (ms <= 0) {
-      throw new Error("Update preparation exceeded its deadline.");
-    }
-    return ms;
-  };
-}
-
-export function preparationFailure(reason: string, error: unknown): PrepareResult {
-  return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
-}
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
@@ -90,28 +70,39 @@ async function selectIrohArtifact(
   }
   return {};
 }
-export async function prepareGit(
-  params: PrepareOptions & {
-    checkout: string;
-    runningRoot: string;
-    sha: string;
-    replayedRoot?: string;
-  },
-): Promise<PrepareResult> {
+export async function prepareGit(params: {
+  checkout: string;
+  runningRoot: string;
+  sha: string;
+  staging: string;
+  replayedRoot?: string;
+  node: string;
+  nodeEngine?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
+}): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
-  const remaining = preparationBudget(Date.now() + params.timeoutMs);
-  const env = {
-    ...resolveGitUpdateCommandEnv(process.env),
+  const deadline = Date.now() + params.timeoutMs;
+  let env: NodeJS.ProcessEnv = {
+    ...resolveGitUpdateCommandEnv(params.env),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
-  const steps: UpdateStepResult[] = [];
-  let reason = "worktree-failed";
+  applyPathPrepend(env, [path.dirname(params.node)]);
+  let reason = "preflight-node-runtime-incompatible";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
+  const remaining = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      reason = "timeout";
+      throw new Error("Update preparation exceeded its deadline.");
+    }
+    return ms;
+  };
   const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
     runCommandWithTimeout(argv, {
       ...options,
@@ -131,9 +122,8 @@ export async function prepareGit(
     runCommand,
     timeoutMs: remaining(),
     env,
-    stepIndex: steps.length,
+    stepIndex: 0,
     totalSteps: 1,
-    results: steps,
     progress: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");
@@ -146,10 +136,27 @@ export async function prepareGit(
     },
   });
   try {
+    // Bun can shadow the Node that pnpm needs when its own directory leads PATH.
+    if (runsOnBun(params.node)) {
+      const runtime = await prepareGitCandidateNodeRuntime(
+        params.replayedRoot ?? params.checkout,
+        env,
+        "package-tooling",
+        params.nodeEngine ?? null,
+        () => Math.min(5_000, remaining()),
+      );
+      remaining();
+      if (runtime.step) {
+        const { stdoutTail, stderrTail } = runtime.step;
+        throw new Error([stdoutTail, stderrTail].filter(Boolean).join("\n"));
+      }
+      env = runtime.env;
+    }
+    reason = "worktree-failed";
     if (!params.replayedRoot) {
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
-    const runPnpm = async (name: string, commandEnv: NodeJS.ProcessEnv, args: string[] = []) => {
+    const runPnpm = async (name: string, commandEnv: NodeJS.ProcessEnv, ...args: string[]) => {
       reason = `${name}-failed`;
       await params.onStep?.(name, "in_progress");
       const result = await runCommand(["pnpm", name, ...args], {
@@ -207,10 +214,12 @@ export async function prepareGit(
         );
       }
     }
-    await runPnpm("install", pnpmEnv, [
+    await runPnpm(
+      "install",
+      pnpmEnv,
       "--frozen-lockfile",
       ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-    ]);
+    );
     await runPnpm("build", pnpmEnv);
     if (iroh) {
       reason = IROH_BUILD_STEP + "-failed";
@@ -245,10 +254,9 @@ export async function prepareGit(
     if (!version) {
       throw new Error("Prepared release has no package version.");
     }
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot, version };
   } catch (error) {
-    return preparationFailure(reason, error);
+    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {
     try {
       await restoreWorkspace?.();

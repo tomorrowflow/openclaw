@@ -17,6 +17,7 @@ export type PackageManifest = PluginPackageManifest & {
 
 export const PLUGIN_INSTALL_ERROR_CODE = {
   CONFIG_MUTATION_BLOCKED: "config_mutation_blocked",
+  INVALID_INSTALL_TARGET: "invalid_install_target",
   INVALID_NPM_SPEC: "invalid_npm_spec",
   INVALID_MIN_HOST_VERSION: "invalid_min_host_version",
   UNKNOWN_HOST_VERSION: "unknown_host_version",
@@ -104,10 +105,10 @@ export type PackageInstallCommonParams = InstallSafetyOverrides &
   };
 
 export type InternalPackageInstallCommonParams = PackageInstallCommonParams & {
-  sourceInputPath?: string;
   onEffectiveMode?: (mode: "install" | "update") => void;
   prepareOnly?: boolean;
   repairDependencies?: Record<string, string>;
+  sourceArchivePath?: string;
 };
 
 export function isUnavailableNpmTarget(result: { ok: false; code?: string }): boolean {

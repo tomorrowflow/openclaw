@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { BrowserBridgeKey, CachedBrowserBridge } from "./browser-bridges.js";
 import { computeSandboxBrowserConfigHash } from "./config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import {
@@ -142,7 +143,7 @@ vi.mock("../../plugin-sdk/browser-profiles.js", createProfilesMock);
 export function createSandboxBrowserTestHarness() {
   // Keep loaded modules and temporary directories per suite. Shared mock modules
   // are reset by the hooks installed for that suite.
-  let BROWSER_BRIDGES: Map<string, unknown>;
+  let BROWSER_BRIDGES: Map<BrowserBridgeKey, CachedBrowserBridge>;
   let ensureSandboxBrowser: typeof import("./browser.js").ensureSandboxBrowser;
   let prepareSandboxMountPlan: typeof import("./mount-plan.js").prepareSandboxMountPlan;
   let capturedDockerCreateEnvEntries: string[] | undefined;

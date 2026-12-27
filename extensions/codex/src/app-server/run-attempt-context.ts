@@ -222,6 +222,11 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionAgentId,
     tools: toolBridge.availableSpecs,
+    nativeFileTools: runtime.nativeToolSurfaceEnabled
+      ? hookContext.readOnly
+        ? ["read"]
+        : ["read", "apply_patch"]
+      : [],
     ringZeroActive:
       isHostScopedAgentToolActive("openclaw") &&
       isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),

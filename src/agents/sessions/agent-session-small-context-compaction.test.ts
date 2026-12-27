@@ -1,5 +1,7 @@
-import type { Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { convertResponsesMessages } from "../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../packages/ai/src/transports/provider-replay-context.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
@@ -252,46 +254,85 @@ describe("AgentSession small-context compaction", () => {
     );
   });
 
-  it("fits the summary request to a recovery window smaller than the catalog window", async () => {
-    const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024 };
-    const servingWindow = 8_000;
-    const settingsManager = smallSettings();
-    const sessionManager = SessionManager.inMemory();
-    for (let turn = 0; turn < 10; turn += 1) {
-      sessionManager.appendMessage(
-        makeUserMessage(`Request ${turn}. ${"detail ".repeat(1_000)}`, turn + 1),
-      );
-      sessionManager.appendMessage(createAssistant(model, `Answer ${turn}.`));
-    }
-    sessionManager.appendMessage(makeUserMessage("Latest request.", 11));
-    const { session } = await createTestSession({ model, settingsManager, sessionManager });
-    const requestChars: number[] = [];
-    streamMocks.streamSimple.mockImplementation(
-      (activeModel: Model, context: { messages: unknown[] }) => {
-        requestChars.push(JSON.stringify(context.messages).length);
-        return createAssistantResultStream(
-          createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
-        );
+  const servingContextLimit = {
+    id: testModel.id,
+    api: testModel.api,
+    baseUrl: testModel.baseUrl,
+    tokens: 8_000,
+  };
+  it.each([
+    { source: "recovery request", requestWindow: 8_000, limits: {}, servingWindow: 8_000 },
+    {
+      source: "fallback model",
+      requestWindow: 128_000,
+      limits: { contextWindow: 8_000 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "model token cap",
+      requestWindow: 128_000,
+      limits: { contextTokens: 8_000 },
+      servingWindow: 8_000,
+    },
+    {
+      source: "active endpoint",
+      requestWindow: 128_000,
+      limits: { servingContextLimit },
+      servingWindow: 8_000,
+    },
+    {
+      source: "unrelated endpoint",
+      requestWindow: 128_000,
+      limits: {
+        servingContextLimit: { ...servingContextLimit, baseUrl: "https://other.example.test" },
       },
-    );
+      servingWindow: 128_000,
+    },
+  ])(
+    "fits checkpoint history to the active window with a limit from the $source",
+    async ({ requestWindow, limits, servingWindow }) => {
+      const model = { ...testModel, contextWindow: 128_000, maxTokens: 1_024, ...limits };
+      const settingsManager = smallSettings();
+      const sessionManager = SessionManager.inMemory();
+      for (let turn = 0; turn < 10; turn += 1) {
+        sessionManager.appendMessage(
+          makeUserMessage(`Request ${turn}. ${"detail ".repeat(1_000)}`, turn + 1),
+        );
+        sessionManager.appendMessage(createAssistant(model, `Answer ${turn}.`));
+      }
+      sessionManager.appendMessage(makeUserMessage("Latest request.", 11));
+      const { session } = await createTestSession({ model, settingsManager, sessionManager });
+      const requestChars: number[] = [];
+      streamMocks.streamSimple.mockImplementation(
+        (activeModel: Model, context: { messages: unknown[] }) => {
+          requestChars.push(JSON.stringify(context.messages).length);
+          return createAssistantResultStream(
+            createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+          );
+        },
+      );
 
-    await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
-      requestBudget: createCompactionRequestBudget({
-        contextWindow: servingWindow,
-        reserveTokens: 1_024,
-        systemPrompt: session.agent.state.systemPrompt,
-        tools: session.agent.state.tools,
-      }),
-    });
+      await session[agentSessionAutomaticCompaction](undefined, "unresolved", {
+        requestBudget: createCompactionRequestBudget({
+          contextWindow: requestWindow,
+          reserveTokens: 1_024,
+          systemPrompt: session.agent.state.systemPrompt,
+          tools: session.agent.state.tools,
+        }),
+      });
 
-    expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
-      1,
-    );
-    expect(requestChars.length).toBeGreaterThan(0);
-    for (const chars of requestChars) {
-      expect(chars / 4).toBeLessThan(servingWindow);
-    }
-  });
+      expect(
+        sessionManager.getBranch().filter((entry) => entry.type === "compaction"),
+      ).toHaveLength(1);
+      expect(requestChars.length).toBeGreaterThan(0);
+      for (const chars of requestChars) {
+        expect(chars / 4).toBeLessThan(servingWindow);
+        if (servingWindow === 128_000) {
+          expect(chars / 4).toBeGreaterThan(8_000);
+        }
+      }
+    },
+  );
 
   it.each([
     { route: "same route", override: {}, scales: true },
@@ -378,6 +419,65 @@ describe("AgentSession small-context compaction", () => {
     expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
       1,
     );
+  });
+
+  it("drops the oldest sent reasoning when a summary request is refused", async () => {
+    const model = { ...testModel, reasoning: true, contextWindow: 64_000, maxTokens: 1_024 };
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendMessageAsync(makeUserMessage("Count every shelf.", 1));
+    for (let turn = 0; turn < 8; turn += 1) {
+      const source = turn < 2 ? { ...model, baseUrl: "https://earlier.example.test" } : model;
+      const thinking = {
+        type: "thinking" as const,
+        thinking: "",
+        thinkingSignature: JSON.stringify({
+          type: "reasoning",
+          id: `rs_${turn}`,
+          summary: [],
+          encrypted_content: `sealed-${turn}`,
+        }),
+        openclawReasoningReplay: buildOpenAIResponsesReasoningReplayMetadata(source),
+      };
+      const reply = createAssistant(
+        model,
+        [thinking, { type: "toolCall", id: `call-${turn}`, name: "read", arguments: {} }],
+        "toolUse",
+      );
+      Object.assign(reply.usage, { reasoningTokens: 6_000 });
+      await sessionManager.appendMessageAsync(reply);
+      await sessionManager.appendMessageAsync(
+        makeTextToolResult(`call-${turn}`, "read", "box ".repeat(2_000), false, turn + 2),
+      );
+    }
+    await sessionManager.appendMessageAsync(makeUserMessage("Now finish.", 20));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    const sent: string[][] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: Context, options?: SimpleStreamOptions) => {
+        const input = convertResponsesMessages(activeModel, context, new Set(), {
+          replayResponsesItemIds: false,
+        });
+        void options?.onPayload?.({ input }, activeModel);
+        sent.push(JSON.stringify(input).match(/sealed-\d/g) ?? []);
+        return createAssistantResultStream(
+          sent.length === 1
+            ? {
+                ...createAssistant(activeModel, [], "error"),
+                errorMessage: "Your input exceeds the context window of this model.",
+              }
+            : createAssistant(activeModel, checkpointText()),
+        );
+      },
+    );
+
+    await session.compact();
+
+    const eligible = ["sealed-2", "sealed-3", "sealed-4", "sealed-5", "sealed-6", "sealed-7"];
+    expect(sent).toEqual([eligible, eligible.slice(1)]);
   });
 
   it("fits a manual checkpoint's quotes to the model window", async () => {

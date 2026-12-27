@@ -7,6 +7,7 @@ import {
   resolveDefaultModelForAgent,
 } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createSessionVisibilityChecker } from "openclaw/plugin-sdk/session-visibility";
 import { Value } from "typebox/value";
@@ -16,7 +17,7 @@ import plugin from "../index.js";
 import { NODE_TARGET } from "./node-ticket.test-support.js";
 import { facts } from "./sessions-board.test-support.js";
 import { WorkboardStore } from "./store.js";
-import { toolsByName } from "./test/interaction-fixtures.js";
+import { createSandboxRuntime, toolsByName } from "./test/interaction-fixtures.js";
 import { referenceGateway, startEmptySessionsBoardService } from "./test/sessions-board.js";
 import {
   createWorkboardSqliteTestHarness,
@@ -24,7 +25,6 @@ import {
 } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 import { readPayload } from "./tools.test-support.js";
-import { guardWorkboardToolsForWorkspaceAccess } from "./workspace-access.js";
 
 function toolSet(store: WorkboardStore, agentId = "main") {
   return toolsByName(createWorkboardTools({ store, context: { agentId } }));
@@ -46,34 +46,38 @@ async function runTool(
   return readPayload(await executeTool(tools, name, params));
 }
 
-function registeredSessionsFactory(
+function registeredToolFactory(
   name: string,
   gateway?: Partial<OpenClawPluginApi["runtime"]["gateway"]>,
 ) {
   const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
   const api = createTestPluginApi();
+  const sandbox = createSandboxRuntime();
+  sandbox.resolveWorkspaceAuthority.mockImplementation(() => {
+    throw new Error("Synchronous session reads are unavailable on PostgreSQL");
+  });
   plugin.register(
     createTestPluginApi({
-      ...(gateway
-        ? { runtime: { ...api.runtime, gateway: { ...api.runtime.gateway, ...gateway } } }
-        : {}),
+      runtime: { ...api.runtime, sandbox, gateway: { ...api.runtime.gateway, ...gateway } },
       runtimeSource: fileURLToPath(new URL("../index.ts", import.meta.url)),
       registerTool,
     }),
   );
   return expectDefined(
     registerTool.mock.calls.find(([, registration]) => registration?.names?.includes(name)),
-    "Sessions board factory",
+    "Workboard tool factory",
   );
 }
 
-function workspaceTools(
-  store: WorkboardStore,
-  context: NonNullable<Parameters<typeof guardWorkboardToolsForWorkspaceAccess>[1]>,
-) {
-  return toolsByName(
-    guardWorkboardToolsForWorkspaceAccess(createWorkboardTools({ store, context }), context),
-  );
+function workspaceTools(store: WorkboardStore, context: OpenClawPluginToolContext) {
+  using openStore = vi.spyOn(WorkboardStore, "openSqlite");
+  openStore.mockReturnValue(store);
+  const [factory] = registeredToolFactory("workboard_create");
+  const tools = typeof factory === "function" && factory(context);
+  if (!Array.isArray(tools)) {
+    throw new Error("Expected Workboard card tools.");
+  }
+  return toolsByName(tools);
 }
 
 describe("workboard tools", () => {
@@ -83,7 +87,7 @@ describe("workboard tools", () => {
     const board = await store.upsertBoard({ id: "sessions", kind: "sessions" });
     using openStore = vi.spyOn(WorkboardStore, "openSqlite");
     openStore.mockReturnValue(store);
-    const [factory, options] = registeredSessionsFactory("workboard_sessions_board_update");
+    const [factory, options] = registeredToolFactory("workboard_sessions_board_update");
     expect(options?.optional).not.toBe(true);
     const context = {
       assertInvocationCurrent() {
@@ -132,7 +136,7 @@ describe("workboard tools", () => {
     try {
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
-      const [factory] = registeredSessionsFactory("workboard_sessions_board_read");
+      const [factory] = registeredToolFactory("workboard_sessions_board_read");
       if (typeof factory === "function" || !("create" in factory)) {
         throw new Error("Expected the registered version-2 Sessions board factory.");
       }
@@ -298,7 +302,7 @@ describe("workboard tools", () => {
       await store.upsertBoard({ id: "sessions", kind: "sessions" });
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
-      const [factory] = registeredSessionsFactory("workboard_sessions_board_read");
+      const [factory] = registeredToolFactory("workboard_sessions_board_read");
       if (typeof factory === "function" || !("create" in factory)) {
         throw new Error("Expected the registered version-2 Sessions board factory.");
       }
@@ -381,7 +385,7 @@ describe("workboard tools", () => {
           : { resolveAsync: async (request) => grant(request, asyncGrant) },
       );
       try {
-        const [factory] = registeredSessionsFactory("workboard_sessions_board_read");
+        const [factory] = registeredToolFactory("workboard_sessions_board_read");
         if (typeof factory === "function" || !("create" in factory)) {
           throw new Error("Expected the registered version-2 Sessions board factory.");
         }
@@ -483,7 +487,7 @@ describe("workboard tools", () => {
         },
       );
       try {
-        const [factory] = registeredSessionsFactory("workboard_sessions_board_read", gateway);
+        const [factory] = registeredToolFactory("workboard_sessions_board_read", gateway);
         if (typeof factory === "function" || !("create" in factory)) {
           throw new Error("Expected the registered version-2 Sessions board factory.");
         }
@@ -534,7 +538,7 @@ describe("workboard tools", () => {
     await startEmptySessionsBoardService(store, gateway);
     using openStore = vi.spyOn(WorkboardStore, "openSqlite");
     openStore.mockReturnValue(store);
-    const [factory] = registeredSessionsFactory("workboard_sessions_board_read", gateway);
+    const [factory] = registeredToolFactory("workboard_sessions_board_read", gateway);
     if (typeof factory === "function" || !("create" in factory)) {
       throw new Error("Expected the registered version-2 Sessions board factory.");
     }
@@ -643,7 +647,7 @@ describe("workboard tools", () => {
           agentId: "main",
           sessionKey: own.key,
         };
-        const [factory] = registeredSessionsFactory("workboard_sessions_board_read", gateway);
+        const [factory] = registeredToolFactory("workboard_sessions_board_read", gateway);
         if (typeof factory === "function" || !("create" in factory)) {
           throw new Error("Expected the registered version-2 Sessions board factory.");
         }
@@ -794,6 +798,9 @@ describe("workboard tools", () => {
         workspaceDir: "/workspace",
         fsPolicy: { workspaceOnly },
         sandboxed,
+        sandboxWorkspaceWritable: sandboxed,
+        sessionKey: "agent:main:subagent:workboard",
+        config: {},
       });
       if (confined) {
         await expect(
@@ -812,25 +819,20 @@ describe("workboard tools", () => {
       ).resolves.toBeDefined();
       expect((await store.list())[0]?.metadata?.automation?.workspaceAccess).toMatchObject(
         confined
-          ? { unrestricted: false, roots: ["/workspace"], writable: !sandboxed }
+          ? { unrestricted: false, roots: ["/workspace"], writable: true }
           : { unrestricted: true },
       );
     },
   );
 
-  it("preserves read-only sandbox authority while allowing manual card movement", async () => {
+  it("keeps missing sandbox write access read-only while allowing manual card movement", async () => {
     const store = createWorkboardSqliteTestStore();
-    const context: NonNullable<Parameters<typeof guardWorkboardToolsForWorkspaceAccess>[1]> = {
+    const context: OpenClawPluginToolContext = {
       agentId: "main",
       sessionKey: "agent:main:subagent:readonly",
       workspaceDir: "/workspace",
       sandboxed: true,
-      config: {
-        agents: {
-          defaults: { sandbox: { mode: "all", workspaceAccess: "ro" } },
-          entries: { main: { workspace: "/workspace" } },
-        },
-      },
+      config: {},
     };
     const tools = workspaceTools(store, context);
 

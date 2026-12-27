@@ -1,42 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
 } from "./execution-context.js";
 import type { CronStoredJob } from "./types.js";
 
-const profile = vi.hoisted(() => ({ current: true }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => {
-    const assertCurrent = () => {
-      if (!profile.current) {
-        throw new Error(`profile ${profileId} was removed`);
-      }
-    };
-    assertCurrent();
-    return {
-      assertCurrent,
-      readCurrentFacts: () => {
-        assertCurrent();
-        return {
-          profileId,
-          emails: [],
-          assignedRole: null,
-          githubLogin: null,
-          openclawIdAccountIds: [],
-        };
-      },
-    };
-  },
-}));
 const intentTools = vi.hoisted(() => () => [
   {
     name: "intent",
@@ -62,33 +39,36 @@ vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 const { createAgentHarnessHostCapabilities } = await import("../agents/harness/host-capability.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
+const { PARENT_KEY, RUN_KEY, scheduledTestJob, seedScheduledSessions, prepareScheduledTestRun } =
+  await import("./execution-context-run.test-support.js");
 const { resolveScheduledSenderBit } = await import("./execution-context-registry.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
 
-const PARENT_KEY = "agent:main:dashboard:parent";
-const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const PROFILE = { type: "human", source: "profile", id: "profile-requester" } as const;
+const PROFILE = { type: "human", source: "profile", id: GATEWAY_OWNER_PROFILE_ID } as const;
 const OWNER_ONLY: ReadonlySet<string> = new Set(GATEWAY_OWNER_ONLY_CORE_TOOLS);
 const TOOLS_ALLOW = ["*"];
-const CFG: OpenClawConfig = {};
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: {
+          sessions: { others: "view" },
+          agents: ["main"],
+          scopes: ["operator.sessions.read", "operator.sessions.write", "operator.cron"],
+        },
+      },
+    },
+  },
+};
+let memberProfileId: string;
+let releaseProfiles: (() => void) | undefined;
 
 function job(overrides: Partial<CronStoredJob>): CronStoredJob {
-  return {
-    id: "job-1",
-    agentId: "main",
+  return scheduledTestJob({
     name: "Owner authority",
-    enabled: true,
-    createdAtMs: 0,
-    updatedAtMs: 0,
-    schedule: { kind: "every", everyMs: 60_000 },
-    sessionTarget: "isolated",
-    wakeMode: "now",
     payload: { kind: "agentTurn", message: "work" },
-    delivery: { mode: "none" },
-    state: {},
     ...overrides,
-  } as CronStoredJob;
+  });
 }
 
 const linked = { sourceConversation: { sessionKey: PARENT_KEY, sessionId: "parent-session" } };
@@ -103,79 +83,56 @@ const accountPolicy = {
 const PRINCIPALS = [
   {
     name: "operator job (trusted policy)",
-    job: job({ scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
+    job: () => job({ scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
   },
   {
     name: "unbound parent (key only)",
-    job: job({ ...accountPolicy, owner: { agentId: "main", sessionKey: PARENT_KEY } }),
+    job: () => job({ ...accountPolicy, owner: { agentId: "main", sessionKey: PARENT_KEY } }),
     senderIsOwner: undefined,
   },
   {
     name: "parent with an owner profile requester",
-    job: job({ ...linked, createdActor: PROFILE }),
+    job: () => job({ ...linked, createdActor: PROFILE }),
     senderIsOwner: undefined,
   },
   {
     name: "parent with a non-owner profile requester",
-    job: job({ ...linked, createdActor: PROFILE }),
+    job: () => job({ ...linked, createdActor: { ...PROFILE, id: memberProfileId } }),
     senderIsOwner: false,
-    profileCurrent: false,
   },
   {
     name: "parent with no recorded requester",
-    job: job({ ...linked, ...accountPolicy }),
+    job: () => job({ ...linked, ...accountPolicy }),
     senderIsOwner: false,
   },
   {
     name: "v2026.10.6 operator-linked parent (trusted policy, no requester)",
-    job: job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
+    job: () =>
+      job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
   },
 ] as const;
 
 useWidgetHarness();
 
-beforeEach(() => {
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
+  ensureGatewayOwnerProfile(null);
+  memberProfileId = ensureProfileForEmail("scheduled-member@example.test").id;
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
 });
 afterEach(() => {
-  profile.current = true;
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
-function seedParent() {
-  replaceSessionEntrySync(
-    { sessionKey: PARENT_KEY },
-    { sessionId: "parent-session", lifecycleRevision: "rev-1", updatedAt: Date.now() },
-  );
-  replaceSessionEntrySync(
-    { sessionKey: RUN_KEY },
-    { sessionId: "run-session", updatedAt: Date.now() },
-  );
-}
-
 async function admitRun(stored: CronStoredJob) {
-  const occurrence = await admitScheduledOccurrence({
+  const { occurrence, scheduledExecution, admission } = await prepareScheduledTestRun({
     cfg: CFG,
     job: stored,
-    agentId: "main",
-    trigger: "cron",
-  });
-  const scheduledExecution = await occurrence.mint({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
-    runSessionKey: RUN_KEY,
-    toolsAllow: TOOLS_ALLOW,
-  });
-  const admission = prepareCronRunAdmission({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
     sessionKey: RUN_KEY,
-    jobId: stored.id,
-    deliveryAttemptFence: null,
-    scheduledExecution,
+    toolsAllow: TOOLS_ALLOW,
   });
   const admitted = await admission.preparedRunAdmission.admit("embedded");
   const result = scheduledExecution.result;
@@ -286,9 +243,8 @@ describe("scheduled owner authority", () => {
   it.each(PRINCIPALS)(
     "$name gets the same owner-only tools on embedded, Codex and CLI runs",
     async (principal) => {
-      seedParent();
-      profile.current = "profileCurrent" in principal ? principal.profileCurrent : true;
-      const run = await admitRun(principal.job);
+      seedScheduledSessions();
+      const run = await admitRun(principal.job());
       expect(run.senderIsOwner).toBe(principal.senderIsOwner);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
       const codex = await codexOwnerOnly(run);
@@ -306,7 +262,7 @@ describe("scheduled owner authority", () => {
   );
 
   it("offers the intent stand-in only to an explicit owner identity", async () => {
-    seedParent();
+    seedScheduledSessions();
     const run = await admitRun(job({ ...linked, createdActor: PROFILE }));
     const explicitOwner = await callableOwnerOnly(
       await embeddedTools({ ...run, senderIsOwner: true }),

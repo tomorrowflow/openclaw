@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { runWithSessionSourceScope } from "../config/sessions/session-source-authority.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   isPrivateNodeInvokeCommand,
+  NODE_UPDATE_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
@@ -22,6 +26,7 @@ import {
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
+import { openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
 import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodePairingLeaseResolution } from "./node-registry-pairing.js";
@@ -48,6 +53,7 @@ import {
   type NodeWorkerBundleStatusObservation,
   type NodeWorkerSupervisorNodeProof,
 } from "./node-runner-inventory-runtime.js";
+import type { NodeSession } from "./node-session.types.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 
 export type {
@@ -57,6 +63,21 @@ export type {
 
 type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: string };
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
+type NodeWorkerPrivateInvoke = {
+  node: NodeWorkerSupervisorNodeProof;
+  command: NodeWorkerPrivateCommand;
+  params?: unknown;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  authorizeDispatch?: () => Promise<boolean>;
+  isDispatchAuthorized: () => boolean;
+  isCompletionAuthorized?: () => boolean;
+  onDispatchReady?: (invokeId: string) => void;
+  onProgress?: (chunk: string) => void;
+  idleTimeoutMs?: number;
+};
+export type NodeWorkerDuplexChannel = Awaited<ReturnType<typeof openOwnedGatewayNodeDuplex>>;
 
 export type NodeWorkerSupervisorTransport = {
   getCurrentNode(
@@ -72,24 +93,20 @@ export type NodeWorkerSupervisorTransport = {
     node: NodeWorkerSupervisorNodeProof,
     observation: NodeWorkerBundleStatusObservation | undefined,
   ): boolean;
+  bindEnvironmentOwnership?(isEnvironmentOwnedNode: (nodeId: string) => boolean): void;
   isCurrent(
     node: NodeWorkerSupervisorNodeProof,
     requireLaunchEligibility?: boolean,
     requiredCommands?: readonly string[],
     requireCapturedExecPolicy?: boolean,
   ): boolean;
-  invoke(params: {
-    node: NodeWorkerSupervisorNodeProof;
-    command: NodeWorkerPrivateCommand;
-    params?: unknown;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    idempotencyKey?: string;
-    authorizeDispatch?: () => Promise<boolean>;
-    isDispatchAuthorized: () => boolean;
-    isCompletionAuthorized?: () => boolean;
-    onDispatchReady?: (invokeId: string) => void;
-  }): Promise<NodeInvokeResult>;
+  invoke(params: NodeWorkerPrivateInvoke): Promise<NodeInvokeResult>;
+  openDuplex?(
+    params: Pick<
+      NodeWorkerPrivateInvoke,
+      "node" | "command" | "params" | "isDispatchAuthorized" | "isCompletionAuthorized"
+    > & { signal: AbortSignal; maxMessageBytes: number },
+  ): Promise<NodeWorkerDuplexChannel>;
 };
 
 type NodeRegistryPrivateContext = {
@@ -115,6 +132,8 @@ type NodeRegistryPrivateState = {
   catalogRevision: number;
   runnerInventoryByConn: Map<string, NodeRunnerInventoryRecord>;
   bundleStatusByConn: Map<string, NodeWorkerBundleStatusObservation>;
+  updateStatusByNode: Map<string, NodeUpdateStatus>;
+  isEnvironmentOwnedNode?: (nodeId: string) => boolean;
   runnerState: NodeRunnerStatePublisher;
   generationBoundInvokes: WeakMap<
     PendingInvoke,
@@ -411,6 +430,7 @@ export function registerNodeRegistryPrivateRuntime(
     catalogRevision: 0,
     runnerInventoryByConn,
     bundleStatusByConn: new Map(),
+    updateStatusByNode: new Map(),
     runnerState,
     generationBoundInvokes: new WeakMap(),
     workerSupervisorTransport: {
@@ -450,6 +470,9 @@ export function registerNodeRegistryPrivateRuntime(
         const node = context.getNode(nodeId);
         const observation = node ? state.bundleStatusByConn.get(node.connId) : undefined;
         return observation ? structuredClone(observation) : undefined;
+      },
+      bindEnvironmentOwnership: (isEnvironmentOwnedNode) => {
+        state.isEnvironmentOwnedNode = isEnvironmentOwnedNode;
       },
       acceptBundleStatus: (node, observation) => {
         if (
@@ -514,6 +537,7 @@ export function registerNodeRegistryPrivateRuntime(
                 params.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
               preparedWorkspace: params.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
               capturedExecPolicy: params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+              sandboxExec: params.command === NODE_WORKER_SANDBOX_EXEC_COMMAND,
               workspaceQuiescence:
                 params.command === NODE_WORKER_WORKSPACE_EXEC_COMMAND &&
                 isRecord(params.params) &&
@@ -559,11 +583,44 @@ export function registerNodeRegistryPrivateRuntime(
             ...(params.authorizeDispatch ? { authorizeDispatch: params.authorizeDispatch } : {}),
             isDispatchAuthorized: isProofCurrent,
             ...(params.onDispatchReady ? { onDispatchReady: params.onDispatchReady } : {}),
+            ...(params.onProgress ? { onProgress: params.onProgress } : {}),
+            ...(params.idleTimeoutMs ? { idleTimeoutMs: params.idleTimeoutMs } : {}),
           },
           true,
           isCompletionCurrent,
         );
       },
+      openDuplex: async ({ signal, maxMessageBytes, ...params }) =>
+        await openOwnedGatewayNodeDuplex({
+          params: { nodeId: params.node.nodeId, command: params.command, maxMessageBytes },
+          signal,
+          assertCurrent: () => {
+            if (!params.isDispatchAuthorized()) {
+              throw new Error("Node worker duplex authority closed. Open a new channel.");
+            }
+          },
+          sendInvokeInput: (invokeId, frame) => context.invokeStreams.sendInput(invokeId, frame),
+          invokeNode: async (_request, stream, invokeSignal) => {
+            const result = await state.workerSupervisorTransport.invoke({
+              ...params,
+              timeoutMs: 0,
+              ...(invokeSignal ? { signal: invokeSignal } : {}),
+              ...(stream
+                ? {
+                    onProgress: stream.onProgress,
+                    onDispatchReady: stream.onDispatchReady,
+                    idleTimeoutMs: stream.idleTimeoutMs,
+                  }
+                : {}),
+            });
+            if (!result.ok) {
+              throw new Error(
+                `node command failed (${result.error?.code ?? "UNAVAILABLE"}): ${result.error?.message ?? "no detail"}`,
+              );
+            }
+            return result;
+          },
+        }),
     },
   };
   NODE_REGISTRY_PRIVATE_STATES.set(nodeRegistry, state);
@@ -620,6 +677,87 @@ export function reconcileNodeRunnerAvailability(nodeRegistry: object, nodeId: st
 
 export function invokePublicNodeRegistry(nodeRegistry: object, params: NodeInvokeParams) {
   return invokeNodeRegistryCore(requireNodeRegistryPrivateState(nodeRegistry), params, false);
+}
+
+/** The node must offer updates itself, and `gateway.nodes.commands.deny` must not block them. */
+export function canRequestNodeUpdate(
+  nodeRegistry: object,
+  node: Pick<NodeSession, "nodeId" | "sessionCommandsCeiling">,
+): boolean {
+  return (
+    node.sessionCommandsCeiling?.includes(NODE_UPDATE_COMMAND) === true &&
+    requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(
+      node.nodeId,
+      NODE_UPDATE_COMMAND,
+    )
+  );
+}
+
+/** The caller owns authority and support checks; every other route refuses this command. */
+export function invokeNodeUpdate(
+  nodeRegistry: object,
+  params: Pick<NodeInvokeParams, "nodeId" | "expectedConnId" | "params" | "timeoutMs">,
+) {
+  return invokeNodeRegistryCore(
+    requireNodeRegistryPrivateState(nodeRegistry),
+    { ...params, command: NODE_UPDATE_COMMAND },
+    true,
+  );
+}
+
+export function readNodeUpdateStatus(
+  nodeRegistry: object,
+  nodeId: string,
+): NodeUpdateStatus | undefined {
+  return NODE_REGISTRY_PRIVATE_STATES.get(nodeRegistry)?.updateStatusByNode.get(nodeId);
+}
+
+export function setNodeUpdateStatus(
+  nodeRegistry: object,
+  nodeId: string,
+  status: NodeUpdateStatus | undefined,
+): void {
+  const state = NODE_REGISTRY_PRIVATE_STATES.get(nodeRegistry);
+  if (!state) {
+    return;
+  }
+  if (status) {
+    state.updateStatusByNode.set(nodeId, status);
+  } else {
+    state.updateStatusByNode.delete(nodeId);
+  }
+  state.catalogRevision++;
+}
+
+/**
+ * A node process with an unfinished request reports it again after connecting. A restart is
+ * judged by version here because an older launcher cannot tell the new process its result.
+ */
+export function settleNodeUpdateOnConnect(
+  nodeRegistry: object,
+  nodeId: string,
+  version: string | undefined,
+): void {
+  const status = readNodeUpdateStatus(nodeRegistry, nodeId);
+  if (!status) {
+    return;
+  }
+  const { requestId, phase, targetVersion } = status;
+  const reached = (compareOpenClawVersions(version, targetVersion) ?? -1) >= 0;
+  if (phase === "restarting") {
+    setNodeUpdateStatus(nodeRegistry, nodeId, {
+      requestId,
+      targetVersion,
+      ...(reached
+        ? { phase: "done" as const }
+        : {
+            phase: "failed" as const,
+            reason: `The node reconnected on ${version ?? "an unknown version"} instead of ${targetVersion ?? "the new version"}.`,
+          }),
+    });
+  } else if (phase === "failed" ? reached : phase !== "done" || version !== targetVersion) {
+    setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
+  }
 }
 
 export function invokeLifecycleNodeRegistry(
@@ -720,6 +858,7 @@ export function collectNodeCatalogRuntimeState(
       getNode: state.context.getNode,
       runnerInventoryByConn: state.runnerInventoryByConn,
       bundleStatusByConn: state.bundleStatusByConn,
+      isEnvironmentOwnedNode: state.isEnvironmentOwnedNode,
     },
   });
 }

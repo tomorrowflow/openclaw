@@ -24,18 +24,10 @@ it.each([10, 20, 100])(
       fixture.playback.enqueueExactSpeechMessage("next answer");
       fixture.callbacks.onAudio(pcmTone(audioMs, 32));
       fixture.callbacks.onMark?.("heard", () => fixture.acknowledgeMark("heard"));
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Playing,
-        4_000,
-      );
+      await fixture.waitForPlaying(4_000);
       await vi.waitFor(() => expect(fixture.acknowledgeMark).toHaveBeenCalledWith("heard"));
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"]]);
-      await fixture.voiceSdk.entersState(
-        fixture.player,
-        fixture.voiceSdk.AudioPlayerStatus.Idle,
-        4_000,
-      );
+      await fixture.waitForIdle(4_000);
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"], ["next answer"]]);
       expect(fixture.playback.isOutputAudioActive()).toBe(false);
       expect(fixture.onTerminalError).not.toHaveBeenCalled();
@@ -103,10 +95,7 @@ it("plays continuous audio arriving during the player's starvation retirement", 
     return stopped;
   });
   fixture.callbacks.onAudio(pcmTone(120));
-  await Promise.all([
-    fixture.voiceSdk.entersState(fixture.player, fixture.voiceSdk.AudioPlayerStatus.Playing, 4_000),
-    retired.promise,
-  ]);
+  await Promise.all([fixture.waitForPlaying(4_000), retired.promise]);
   expect(fixture.playback.isOutputAudioActive()).toBe(false);
   expect(resumed).toBe(true);
   expect(fixture.onTerminalError).not.toHaveBeenCalled();
@@ -217,10 +206,7 @@ it.each(["queued", "backlogged"] as const)(
     }
     const consumed: Array<{ opusMs: number; pcmMs: number | undefined }> = [];
     const recordProgress = () => {
-      const state = fixture.player.state;
-      if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-        throw new Error("expected continuous speech playback");
-      }
+      const state = fixture.requireActiveState("expected continuous speech playback");
       consumed.push({
         opusMs: state.resource.playbackDuration,
         pcmMs: lane.callbacks.getPlaybackState?.()[0]?.audioEndMs,
@@ -284,11 +270,7 @@ it("bounds queued continuous silence without dropping accepted pauses or success
   fixture.callbacks.onMark?.("first", () => record("first"));
   fixture.callbacks.onAudio(Buffer.alloc(2_400 * 48));
   fixture.callbacks.onMark?.("pause", () => {
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected accepted pause");
-    }
-    pauses.push(state.resource.playbackDuration);
+    pauses.push(fixture.requireActiveState("expected accepted pause").resource.playbackDuration);
   });
   for (let frame = 0; frame < 100; frame += 1) {
     fixture.callbacks.onAudio(Buffer.alloc(20 * 48));
@@ -314,10 +296,7 @@ it("keeps PCM marks truthful across repeated partial-frame underflows", async ()
   const fixture = createRealtimePlaybackFixture();
   try {
     fixture.callbacks.onAudio(Buffer.alloc(24_480), { itemId: "resumed" });
-    const state = fixture.player.state;
-    if (state.status === fixture.voiceSdk.AudioPlayerStatus.Idle) {
-      throw new Error("expected response resource");
-    }
+    const state = fixture.requireActiveState("expected response resource");
     const consumed: Array<{ opusMs: number; pcmMs: number | undefined }> = [];
     const recordProgress = () => {
       consumed.push({
@@ -333,11 +312,7 @@ it("keeps PCM marks truthful across repeated partial-frame underflows", async ()
         fixture.callbacks.onResponseDone?.({ status: "completed" });
       });
     });
-    await fixture.voiceSdk.entersState(
-      fixture.player,
-      fixture.voiceSdk.AudioPlayerStatus.Idle,
-      4_000,
-    );
+    await fixture.waitForIdle(4_000);
     expect(fixture.onTerminalError).not.toHaveBeenCalled();
     expect(consumed).toEqual([
       { opusMs: 520, pcmMs: 510 },

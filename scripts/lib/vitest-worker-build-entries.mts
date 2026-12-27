@@ -24,6 +24,7 @@ import {
   codeModeDescriptionRetentionEntrypoint,
   codeModeRetentionEntrypoint,
 } from "../../src/agents/code-mode-retention-entrypoint.test-support.ts";
+import { acpxGeminiFallbackEntrypoints } from "../../src/agents/command/acpx-gemini-fallback-runtime.test-support.ts";
 import { cliCompactionBackendEntrypoints } from "../../src/agents/command/cli-compaction-runtime.test-support.ts";
 import { agentProcessTestEntrypoints } from "../../src/agents/process-runtime.test-support.ts";
 import { sdkStateOwnerFixtureEntrypoint } from "../../src/agents/sandbox/sdk-state-owner-runtime.test-support.ts";
@@ -305,6 +306,7 @@ export const vitestWorkerBuildEntries = {
     "src/plugins/test-helpers/installed-plugin-index.ts",
   "legacy-config-binding-repair.runtime":
     "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
+  "subagent-registry.runtime": "src/agents/subagents/registry/subagent-registry.runtime.ts",
   ...createRuntimeProcessBuildEntries([
     ...runtimeProcessBuildEntrypoints,
     benchSessionHistoryEntrypoint,
@@ -367,6 +369,7 @@ export const vitestWorkerBuildEntries = {
     codeModeRetentionEntrypoint,
     codeModeDescriptionRetentionEntrypoint,
     ...cliCompactionBackendEntrypoints,
+    ...Object.values(acpxGeminiFallbackEntrypoints),
     managedWorktreeGcEntrypoint,
     ...publishedSdkBridgeEntrypoints,
     mcpProviderCatalogEntrypoint,
@@ -424,7 +427,6 @@ export const vitestWorkerBuildEntries = {
   "infra/package-update-release-switch.process.test-support":
     "src/infra/package-update-release-switch.process.test-support.ts",
   "plugins/provider-hook-runtime": "src/plugins/provider-hook-runtime.ts",
-  "subagent-registry.runtime": "src/agents/subagents/registry/subagent-registry.runtime.ts",
   "extensions/anthropic/index": "extensions/anthropic/index.ts",
   "extensions/msteams/index": "extensions/msteams/index.ts",
   "extensions/msteams/config-doctor-api": "extensions/msteams/config-doctor-api.ts",

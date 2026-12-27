@@ -72,6 +72,7 @@ const WAN_CAPABILITIES: VideoGenerationProviderCapabilities = {
     ...WAN_COMMON,
     enabled: true,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     supportsSize: false,
     supportsAspectRatio: false,
   },
@@ -92,7 +93,12 @@ const HAILUO_COMMON: VideoGenerationModeCapabilities = {
 };
 const HAILUO_CAPABILITIES: VideoGenerationProviderCapabilities = {
   generate: HAILUO_COMMON,
-  imageToVideo: { ...HAILUO_COMMON, enabled: true, maxInputImages: 1 },
+  imageToVideo: {
+    ...HAILUO_COMMON,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+  },
   videoToVideo: { enabled: false },
 };
 const MODEL_CATALOG: Readonly<Record<string, VideoGenerationCatalogModelEntry>> = {
@@ -251,7 +257,12 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
     catalogByModel: MODEL_CATALOG,
     capabilities: {
       generate: { maxVideos: 1 },
-      imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 1 },
+      imageToVideo: {
+        enabled: true,
+        maxVideos: 1,
+        maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
+      },
       videoToVideo: { enabled: false },
     },
     resolveModelCapabilities: ({ model }) => MODEL_CATALOG[model]?.capabilities,
@@ -299,6 +310,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       if (!taskId) {
         throw new Error("Novita video generation response missing task_id");
       }
+      deadline.label = `Novita video generation task ${taskId}`;
       const pollUrl = new URL(`${baseUrl}/v3/async/task-result`);
       pollUrl.searchParams.set("task_id", taskId);
       const completed = await pollProviderOperationJson<Record<string, unknown>>({

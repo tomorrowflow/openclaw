@@ -1,5 +1,8 @@
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunsForRequesterSession,
+  listSubagentRequesterSessionKeys,
+} from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -37,13 +40,18 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
-export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+export type PreparedRestartSession = {
+  ready: Deferred;
+  requested: boolean;
+  predecessors?: ReadonlySet<PreparedRestartSession>;
+};
 
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
+  queuedInputDiscoveryComplete: boolean;
   outOfScope: Set<string>;
   sessions: Map<string, PreparedRestartSession>;
 };
@@ -52,20 +60,36 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
   context: Pick<GatewayRequestContext, "restartResumeWindows">;
 };
 
+function hasPendingRequesterChild(sessionKey: string): boolean {
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    if (
+      child.requesterSettleWake ||
+      (child.lateExecCompletion?.pendingMessage !== undefined &&
+        !child.lateExecCompletion.settled) ||
+      child.delivery?.status === "pending" ||
+      child.delivery?.status === "in_progress"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function discoverRestartSessionStores(
   params: RestartResumeParams,
   env?: NodeJS.ProcessEnv,
+  physicalAgentId?: string,
 ): Promise<RestartStoreTarget[]> {
   const { context, signal } = params;
   signal.throwIfAborted();
   const cfg = context.getRuntimeConfig();
+  const configured = listConfiguredSessionStoreAgentIds(cfg);
+  const agentIds =
+    physicalAgentId && !cfg.session?.store
+      ? configured.filter((id) => id === physicalAgentId)
+      : configured;
   const inventory = prepareSessionStoreTargetInventoryRead(
-    prepareSessionStoreTargetInventory(
-      cfg,
-      listConfiguredSessionStoreAgentIds(cfg),
-      env,
-      "configured",
-    ),
+    prepareSessionStoreTargetInventory(cfg, agentIds, env, "configured"),
   );
   return inventory.withRead(
     async (snapshot) =>
@@ -88,9 +112,11 @@ async function prepareRestartStore(
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
   let orphaned: PreparedRestartStore["orphaned"] = [];
+  let queuedInputDiscoveryComplete = false;
   try {
     orphaned = await listOrphanedSessionPendingInputTargets(target);
     signal.throwIfAborted();
+    queuedInputDiscoveryComplete = true;
   } catch (error) {
     signal.throwIfAborted();
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
@@ -105,6 +131,10 @@ async function prepareRestartStore(
           ...target,
           restartRecovery: {
             signal,
+            sessionKeys: [
+              ...orphanedKeys,
+              ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
+            ],
             select: ({ sessionKey, entry }) => {
               if (orphanedKeys.has(sessionKey)) {
                 if (isRestartResumeEntryOutOfScope(entry)) {
@@ -113,23 +143,12 @@ async function prepareRestartStore(
                   outOfScope.delete(sessionKey);
                 }
               }
-              if (
+              return Boolean(
                 entry.resumeAfterRestart ||
                 entry.mainRestartRecovery ||
-                (entry.lifecycleRunId && entry.status === undefined)
-              ) {
-                return true;
-              }
-              for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-                if (
-                  child.requesterSettleWake ||
-                  child.delivery?.status === "pending" ||
-                  child.delivery?.status === "in_progress"
-                ) {
-                  return true;
-                }
-              }
-              return false;
+                (entry.lifecycleRunId && entry.status === undefined) ||
+                hasPendingRequesterChild(sessionKey),
+              );
             },
           },
         });
@@ -160,10 +179,11 @@ async function prepareRestartStore(
     target,
     ...selected,
     orphaned,
+    queuedInputDiscoveryComplete,
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        { ready: createDeferredCore(), requested: createDeferredCore() },
+        { ready: createDeferredCore(), requested: false },
       ]),
     ),
     windows:

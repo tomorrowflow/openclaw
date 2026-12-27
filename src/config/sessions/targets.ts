@@ -8,10 +8,15 @@ import {
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
 import {
+  isValidAgentId,
+  normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
-import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
+import {
+  includesOpenClawAgentDatabasePath,
+  isSameOpenClawAgentDatabasePath,
+} from "../../state/openclaw-agent-db.paths.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
   tryResolveLegacyCompatibilityAgentId,
@@ -225,34 +230,33 @@ function resolveAllAgentSessionStoreTargets(
           sessionsDir,
           path.join(sessionsDir, "sessions.json"),
         );
-        if (discovered && params.excludeTarget?.(discovered)) {
+        if (
+          !discovered ||
+          (params.agentIds && !params.agentIds.has(discovered.agentId)) ||
+          params.excludeTarget?.(discovered)
+        ) {
           return [];
         }
-        const validatedStorePath = recoveryCandidates
+        const valid = recoveryCandidates
           ? isValidatedRecoveryCandidateSessionsDir({ realAgentsRoot, sessionsDir })
-            ? path.join(sessionsDir, "sessions.json")
-            : undefined
           : resolveValidatedDiscoveredStorePathSync({
               sessionsDir,
               agentsRoot: agentsDir,
               realAgentsRoot,
             });
-        const target = validatedStorePath
-          ? toDiscoveredSessionStoreTarget(sessionsDir, validatedStorePath)
-          : undefined;
-        if (!target) {
+        if (!valid) {
           return [];
         }
         if (!recoveryCandidates) {
           nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
-          const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
+          const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
           const nativeOwner = nativeOwners.get(database.path);
-          if (nativeOwner && nativeOwner !== target.agentId) {
-            params.onLegacyOnlyTarget?.(target);
+          if (nativeOwner && nativeOwner !== discovered.agentId) {
+            params.onLegacyOnlyTarget?.(discovered);
             return [];
           }
         }
-        return [target];
+        return [discovered];
       });
     } catch (err) {
       if (shouldSkipDiscoveryError(err)) {
@@ -261,10 +265,8 @@ function resolveAllAgentSessionStoreTargets(
       throw err;
     }
   });
-  const candidates = [...validatedConfiguredTargets, ...discoveredTargets];
-  const agentIds = params.agentIds;
   return dedupeSessionStoreTargetsBySqliteTarget(
-    agentIds ? candidates.filter((target) => agentIds.has(target.agentId)) : candidates,
+    [...validatedConfiguredTargets, ...discoveredTargets],
     {
       defaultAgentId: resolveSessionStoreCompatibilityAgentId(cfg),
       env,
@@ -426,13 +428,56 @@ function resolveConfiguredAgentDatabaseOwners(
     }
   }
   for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {
-    const pathname = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
+    const pathname = nativeAgentDatabasePath(cfg, agentId, env);
     nativeAgentDatabaseOwners.set(
       pathname,
       nativeAgentDatabaseOwners.has(pathname) ? undefined : agentId,
     );
   }
   return nativeAgentDatabaseOwners;
+}
+
+export function selectConfiguredAgentDatabaseOwner(
+  targets: readonly { agentId: string; path: string }[],
+  pathname: string,
+  registeredAgentId: string | undefined,
+): string | undefined {
+  const owners = new Set(
+    targets
+      .filter((target) => includesOpenClawAgentDatabasePath([target.path], pathname))
+      .map((target) => target.agentId),
+  );
+  if (owners.size > 0) {
+    return owners.size === 1 ? [...owners][0] : undefined;
+  }
+  return registeredAgentId &&
+    isValidAgentId(registeredAgentId) &&
+    normalizeAgentId(registeredAgentId) === registeredAgentId &&
+    !targets.some((target) => target.agentId === registeredAgentId)
+    ? registeredAgentId
+    : undefined;
+}
+
+function nativeAgentDatabasePath(cfg: OpenClawConfig, agentId: string, env: NodeJS.ProcessEnv) {
+  return path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
+}
+
+export function assertAgentDatabaseConfiguration(
+  cfg: OpenClawConfig,
+  agentId: string,
+  paths: readonly string[],
+  env: NodeJS.ProcessEnv,
+): void {
+  if (listGatewayOwnedAgentIds(cfg).includes(agentId)) {
+    const nativePath = nativeAgentDatabasePath(cfg, agentId, env);
+    if (paths.every((pathname) => pathname === nativePath)) {
+      return;
+    }
+  }
+  const targets = resolveConfiguredAgentDatabaseTargets(cfg, { env, agentId });
+  if (paths.some((pathname) => !isConfiguredAgentDatabaseTarget(targets, agentId, pathname))) {
+    throw new Error(`Agent ${agentId} database configuration changed during startup inspection`);
+  }
 }
 
 export function resolveConfiguredAgentDatabaseTargets(
@@ -475,7 +520,7 @@ export function resolveConfiguredAgentDatabaseTargets(
       (requested === undefined || agentId === requested) &&
       (!params.nativeAgentIds || params.nativeAgentIds.has(agentId))
     ) {
-      add(agentId, path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite"));
+      add(agentId, nativeAgentDatabasePath(cfg, agentId, env));
     }
   }
   return [...targets.values()];
@@ -486,13 +531,17 @@ export function isConfiguredAgentDatabaseTarget(
   agentId: string | undefined,
   pathname: string,
 ): boolean {
-  return targets.some(
-    (target) =>
-      (agentId === undefined || target.agentId === undefined || target.agentId === agentId) &&
-      (target.path === pathname ||
-        (fsSync.statSync(target.path, { throwIfNoEntry: false }) &&
-          fsSync.statSync(pathname, { throwIfNoEntry: false }) &&
-          isSameOpenClawAgentDatabasePath(target.path, pathname))),
+  const matchesAgent = (target: { agentId?: string }) =>
+    agentId === undefined || target.agentId === undefined || target.agentId === agentId;
+  return (
+    targets.some((target) => matchesAgent(target) && target.path === pathname) ||
+    targets.some(
+      (target) =>
+        matchesAgent(target) &&
+        fsSync.statSync(target.path, { throwIfNoEntry: false }) &&
+        fsSync.statSync(pathname, { throwIfNoEntry: false }) &&
+        isSameOpenClawAgentDatabasePath(target.path, pathname),
+    )
   );
 }
 
