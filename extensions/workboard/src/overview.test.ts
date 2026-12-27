@@ -321,17 +321,24 @@ describe("projectWorkboardOverview", () => {
 
   it("puts a PR the merge step leaves to the operator in front of the operator until it is merged or closed", () => {
     const accept = { round: 0, verdict: "accept" as const };
-    const waits = (reason: "operator_merge" | "conflict", state: WorkboardPullRequestState) => ({
+    const waits = (
+      reason: "operator_merge" | "conflict" | "checks_billing",
+      state: WorkboardPullRequestState,
+    ) => ({
       status: "done" as const,
       worktree: published(NOW - DAY, accept, {
         state,
         checkedAt: NOW - HOUR,
-        autoMergeWait: { reason, since: NOW - 2 * HOUR },
+        autoMergeWait:
+          reason === "checks_billing"
+            ? { reason, since: NOW - 2 * HOUR, headCommit: "b", answer: "expired" as const }
+            : { reason, since: NOW - 2 * HOUR },
       }),
     });
     const result = overview([
       card("delegate-accept", waits("operator_merge", "open")),
       card("conflict", waits("conflict", "open")),
+      card("billing", waits("checks_billing", "open")),
       card("merged-on-github", waits("operator_merge", "merged")),
     ]);
 
@@ -345,6 +352,12 @@ describe("projectWorkboardOverview", () => {
       expect.objectContaining({
         cardId: "conflict",
         reason: "conflict",
+        waitingSince: NOW - 2 * HOUR,
+        pullRequestUrl: PR,
+      }),
+      expect.objectContaining({
+        cardId: "billing",
+        reason: "checks_billing",
         waitingSince: NOW - 2 * HOUR,
         pullRequestUrl: PR,
       }),

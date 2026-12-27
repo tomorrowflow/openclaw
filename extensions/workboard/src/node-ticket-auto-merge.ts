@@ -10,10 +10,11 @@ import type {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  CHECK_ROLLUP_FIELDS,
+  type CommitChecks,
+  commitChecks,
   type FailedCheck,
-  isFailedConclusion,
-  onlyBillingRefused,
-  readFailedChecks,
+  hiddenCheckRun,
 } from "./github-checks.js";
 import { matchHeldPaths } from "./held-paths.js";
 import {
@@ -41,6 +42,13 @@ const MAX_NAMED_CHECKS = 5;
 const CHECKS_STUCK_MS = 6 * 60 * 60_000;
 // The longest a plugin approval waits for the operator.
 const MERGE_APPROVAL_TIMEOUT_MS = 600_000;
+// Workflow run conclusions the merge step re-runs.
+const FAILED_CONCLUSIONS: ReadonlySet<unknown> = new Set([
+  "failure",
+  "timed_out",
+  "cancelled",
+  "startup_failure",
+]);
 
 type AutoMergeCandidate = {
   card: WorkboardCard;
@@ -183,14 +191,9 @@ type PullRead = {
   state?: string;
   mergeable?: string;
   headCommit?: string;
-  checks?: string;
+  checks?: CommitChecks;
   changedFiles?: number;
 };
-
-function rollupState(commit: unknown): string | undefined {
-  const rollup = isRecord(commit) ? commit.statusCheckRollup : undefined;
-  return isRecord(rollup) && typeof rollup.state === "string" ? rollup.state : undefined;
-}
 
 function pullRead(value: unknown): PullRead {
   if (!isRecord(value)) {
@@ -199,7 +202,7 @@ function pullRead(value: unknown): PullRead {
   const nodes =
     isRecord(value.commits) && Array.isArray(value.commits.nodes) ? value.commits.nodes : [];
   const last = nodes.at(-1);
-  const checks = isRecord(last) ? rollupState(last.commit) : undefined;
+  const checks = isRecord(last) ? commitChecks(last.commit) : undefined;
   return {
     ...(typeof value.id === "string" ? { id: value.id } : {}),
     ...(value.isDraft === true ? { isDraft: true } : {}),
@@ -211,39 +214,41 @@ function pullRead(value: unknown): PullRead {
   };
 }
 
-/** The base branch head's combined checks and each candidate PR's state, in one GraphQL read. */
+/**
+ * The base branch head's checks and each candidate PR's state, in one GraphQL
+ * read. A check run hidden from the token reads as a real red.
+ */
 async function readQueue(
   github: WorkboardGitHubAccess,
   token: string,
   repo: string,
   numbers: readonly number[],
-): Promise<{ baseHead?: string; baseChecks?: string; pulls: PullRead[] }> {
+): Promise<{ baseChecks?: CommitChecks; pulls: PullRead[] }> {
   const [owner, name] = repo.split("/");
   const pulls = numbers
     .map(
       (number, index) =>
-        `p${index}: pullRequest(number: ${number}) { id isDraft state mergeable headRefOid changedFiles commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }`,
+        `p${index}: pullRequest(number: ${number}) { id isDraft state mergeable headRefOid changedFiles commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } } }`,
     )
     .join("\n");
   const reply = await githubApi(github, token, "POST", "/graphql", {
     query: `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    defaultBranchRef { target { ... on Commit { oid statusCheckRollup { state } } } }
+    defaultBranchRef { target { ... on Commit { ${CHECK_ROLLUP_FIELDS} } } }
     ${pulls}
   }
 }`,
     variables: { owner, name },
   });
   const errors = isRecord(reply) && Array.isArray(reply.errors) ? reply.errors : [];
-  if (errors.length > 0) {
-    throw new Error(`GitHub GraphQL: ${JSON.stringify(errors[0]).slice(0, 300)}`);
+  const failure = errors.find((error) => !hiddenCheckRun(error));
+  if (failure) {
+    throw new Error(`GitHub GraphQL: ${JSON.stringify(failure).slice(0, 300)}`);
   }
   const repository = isRecord(reply) && isRecord(reply.data) ? reply.data.repository : undefined;
   const branch = isRecord(repository) ? repository.defaultBranchRef : undefined;
-  const target = isRecord(branch) ? branch.target : undefined;
-  const baseChecks = rollupState(target);
+  const baseChecks = commitChecks(isRecord(branch) ? branch.target : undefined);
   return {
-    ...(isRecord(target) && typeof target.oid === "string" ? { baseHead: target.oid } : {}),
     ...(baseChecks ? { baseChecks } : {}),
     pulls: numbers.map((_, index) =>
       pullRead(isRecord(repository) ? repository[`p${index}`] : undefined),
@@ -343,7 +348,7 @@ async function readWorkflowRuns(
           {
             id: run.id,
             completed: run.status === "completed",
-            failed: isFailedConclusion(run.conclusion),
+            failed: FAILED_CONCLUSIONS.has(run.conclusion),
           },
         ]
       : [],
@@ -389,7 +394,7 @@ function waitNotice(wait: NoticedWait): string {
     case "checks_rerun":
       return "this PR's checks failed, so Workboard re-ran the failed jobs once. It merges if they pass.";
     case "checks_billing":
-      return "GitHub refused to run the checks because the account's Actions budget is spent, so the red is not a real failure. Workboard asked the operator to approve this merge without CI and merges it on approval; denied or unanswered, it stays open for the operator.";
+      return "GitHub refused to run checks because the account's Actions budget is spent, so the red is not a real failure. Workboard asks the operator to approve this merge without CI, again after a Gateway restart until answered, and merges it on approval; denied or unanswered, it stays open for the operator.";
     case "checks_stuck":
       return "this PR's checks have not finished 6 hours after Workboard first saw them unfinished, and the merge waits for them. A queued, paused, or approval-waiting workflow does not finish on its own; check the PR's runs on GitHub.";
     default:
@@ -422,10 +427,10 @@ function waitNotice(wait: NoticedWait): string {
  * sync's reopen instead of holding the queue, with a notice once that reopen
  * was spent. A red GitHub only reports because it refused to start the jobs
  * for billing is no failure: on the base branch it does not halt the queue,
- * and a PR whose failed checks are all such jobs, or any PR while the base
- * branch is such a red, is held for the operator's approval, asked once per
- * head. The merge is recorded with the merge facts the regression watch
- * reads. A failure warns, and the next pass retries.
+ * and a PR whose failed checks are all such jobs, or the oldest PR while the
+ * base branch is such a red, is held for the operator's approval until
+ * answered once per head. The merge is recorded with the merge facts the
+ * regression watch reads. A failure warns, and the next pass retries.
  */
 export async function runAutoMergeQueue(params: {
   store: Pick<WorkboardStore, "recordMerge" | "setAutoMergeWait" | "get" | "addComment">;
@@ -560,49 +565,61 @@ export async function runAutoMergeQueue(params: {
       candidate.headCommit,
     );
   };
-  const billingHeld = (candidate: AutoMergeCandidate) =>
-    candidate.wait?.reason === "checks_billing" &&
-    candidate.wait.headCommit === candidate.headCommit;
-  /** Holds the PR for the operator's approval, asked once per head; the answer is awaited off the pass. */
-  const holdForApproval = async (candidate: AutoMergeCandidate, detail: string) => {
-    if (billingHeld(candidate)) {
-      return;
-    }
-    await wait(candidate, { reason: "checks_billing", headCommit: candidate.headCommit }, detail);
-    const { approveMerge } = params;
-    if (approveMerge) {
-      void settleMergeApproval({ ...params, approveMerge, candidate }).catch((error: unknown) =>
-        params.warn(
-          `workboard merge approval failed for ${candidate.card.id}: ${formatErrorMessage(error)}`,
-        ),
+  /**
+   * Holds the PR for the operator's approval, with one notice per head, and
+   * asks while the hold has no answer and no question of this process is
+   * open, so a question a Gateway restart lost is asked again. True while
+   * the question is open.
+   */
+  const holdForApproval = async (candidate: AutoMergeCandidate, refused: RefusedChecks) => {
+    const current = candidate.wait;
+    const held =
+      current?.reason === "checks_billing" && current.headCommit === candidate.headCommit;
+    if (!held) {
+      await wait(
+        candidate,
+        { reason: "checks_billing", headCommit: candidate.headCommit },
+        refused.pull
+          ? "Every failed check is a job GitHub did not start."
+          : "This PR's checks passed; the base branch's checks were refused.",
       );
+    } else if (current.answer) {
+      return false;
     }
+    const { approveMerge } = params;
+    const key = `${candidate.card.id}:${candidate.headCommit}`;
+    if (approveMerge && !openQuestions.has(key)) {
+      openQuestions.add(key);
+      void settleMergeApproval({ ...params, approveMerge, candidate, refused })
+        .catch((error: unknown) =>
+          params.warn(
+            `workboard merge approval failed for ${candidate.card.id}: ${formatErrorMessage(error)}`,
+          ),
+        )
+        .finally(() => openQuestions.delete(key));
+    }
+    return true;
   };
   for (const [repo, { token, queue }] of byRepo) {
     const head = queue.slice(0, MAX_CANDIDATES_PER_REPO);
     try {
-      const { baseHead, baseChecks, pulls } = await readQueue(
+      const { baseChecks, pulls } = await readQueue(
         params.github,
         token,
         repo,
         head.map((candidate) => candidate.number),
       );
+      if (baseChecks?.kind === "failed") {
+        // The oldest candidate carries the halt notice; the others wait behind it.
+        const [first] = head;
+        if (first) {
+          await wait(first, { reason: "base_red" });
+        }
+        continue;
+      }
       // A base branch red only from jobs GitHub refused for billing does not halt the queue,
       // but nothing merges without the operator's approval while the budget is spent.
-      let budgetSpent = false;
-      if (baseChecks === "FAILURE" || baseChecks === "ERROR") {
-        budgetSpent =
-          baseHead !== undefined &&
-          onlyBillingRefused(await readFailedChecks(params.github, token, repo, baseHead));
-        if (!budgetSpent) {
-          // The oldest candidate carries the halt notice; the others wait behind it.
-          const [first] = head;
-          if (first) {
-            await wait(first, { reason: "base_red" });
-          }
-          continue;
-        }
-      } else if (baseChecks !== "SUCCESS") {
+      if (baseChecks?.kind !== "success" && baseChecks?.kind !== "refused") {
         continue;
       }
       for (const [index, candidate] of head.entries()) {
@@ -629,21 +646,13 @@ export async function runAutoMergeQueue(params: {
           await markReadyForReview(params.github, token, pull.id);
           break;
         }
-        let billingRed = false;
-        if (pull.checks === "FAILURE" || pull.checks === "ERROR") {
-          if (candidate.wait?.reason === "checks_failed") {
-            continue;
+        if (pull.checks?.kind === "failed") {
+          if (candidate.wait?.reason !== "checks_failed") {
+            await (candidate.mergeAccepted
+              ? checksFailed(candidate, token, repo, pull.checks.checks)
+              : wait(candidate, { reason: "checks_failed" }));
           }
-          if (!billingHeld(candidate)) {
-            const failed = await readFailedChecks(params.github, token, repo, candidate.headCommit);
-            if (!onlyBillingRefused(failed)) {
-              await (candidate.mergeAccepted
-                ? checksFailed(candidate, token, repo, failed)
-                : wait(candidate, { reason: "checks_failed" }));
-              continue;
-            }
-          }
-          billingRed = true;
+          continue;
         }
         if (pull.checks === undefined) {
           await wait(candidate, { reason: "checks_missing" });
@@ -679,20 +688,22 @@ export async function runAutoMergeQueue(params: {
             continue;
           }
         }
-        if (!billingRed && pull.checks !== "SUCCESS") {
+        if (pull.checks.kind === "pending") {
           await checksPending(candidate);
           break;
         }
         if (pull.mergeable !== "MERGEABLE") {
           break;
         }
-        if (billingRed || budgetSpent) {
-          await holdForApproval(
-            candidate,
-            billingRed
-              ? "Every failed check is a job GitHub did not start."
-              : "This PR's checks passed; the base branch's checks were refused.",
-          );
+        const refused = {
+          pull: pull.checks.kind === "refused",
+          base: baseChecks.kind === "refused",
+        };
+        if (refused.pull || refused.base) {
+          // While the base branch is refused, one PR at a time asks the operator.
+          if ((await holdForApproval(candidate, refused)) && refused.base) {
+            break;
+          }
           continue;
         }
         const merged = await githubApi(
@@ -755,25 +766,33 @@ export function gatewayMergeApproval(gateway: WorkboardNodeTicketRuntime): Merge
   };
 }
 
+/** Whose checks GitHub refused for billing: the PR's own, the base branch head's, or both. */
+type RefusedChecks = { pull: boolean; base: boolean };
+
+/** The merge approvals this process is waiting on, by card and head. */
+const openQuestions = new Set<string>();
+
 /**
- * The operator's answer to a merge held while GitHub refused its checks for
- * billing: an approval merges it through {@link mergeHeldPullRequest}; a
- * denial, no answer, or a refused merge leaves it open with a comment.
+ * The operator's answer to a merge held while GitHub refused checks for
+ * billing: an approval merges it through {@link mergeHeldPullRequest}, and a
+ * refused merge leaves it held with a comment, to be asked again. A denial or
+ * no answer is recorded on the hold, so its head is not asked again.
  */
 async function settleMergeApproval(params: {
-  store: Pick<WorkboardStore, "get" | "recordMerge" | "addComment">;
+  store: Pick<WorkboardStore, "get" | "recordMerge" | "addComment" | "setAutoMergeWait">;
   github: WorkboardGitHubAccess;
   approveMerge: MergeApproval;
   candidate: AutoMergeCandidate;
+  refused: RefusedChecks;
   now: () => number;
 }): Promise<void> {
-  const { candidate } = params;
+  const { candidate, refused } = params;
   const title = candidate.card.title.replace(/\s+/gu, " ").trim();
+  const whose = refused.pull ? "the PR's checks" : "the base branch's checks";
   const decision = await params.approveMerge({
     title: `Merge ${candidate.repo}#${candidate.number} without CI?`.slice(0, 80),
-    description: `${title.slice(0, 200)}: GitHub refused to run the checks because the Actions budget is spent. Approve to merge ${candidate.url} at ${candidate.headCommit.slice(0, 7)} without CI; deny to leave it open.`,
+    description: `${title.slice(0, 200)}: GitHub refused to run ${whose} because the Actions budget is spent. Approve to merge ${candidate.url} at ${candidate.headCommit.slice(0, 7)} without CI; deny to leave it open.`,
   });
-  let outcome: string;
   if (decision === "approved") {
     const result = await mergeHeldPullRequest({
       store: params.store,
@@ -782,17 +801,60 @@ async function settleMergeApproval(params: {
       headCommit: candidate.headCommit,
       now: params.now,
     });
-    if (result.merged) {
-      return;
+    if (!result.merged) {
+      await params.store.addComment(candidate.card.id, {
+        body: `**Auto-merge waits:** the operator approved the merge without CI, but it was not merged: ${result.reason}`,
+      });
     }
-    outcome = `the operator approved the merge without CI, but it was not merged: ${result.reason}`;
-  } else {
-    outcome =
-      decision === "denied"
-        ? "the operator denied the merge without CI. It stays open for the operator."
-        : "the operator did not answer the merge approval in time. It stays open for the operator: merge it on GitHub, or re-run its checks once the Actions budget allows.";
+    return;
   }
-  await params.store.addComment(candidate.card.id, { body: `**Auto-merge waits:** ${outcome}` });
+  const card = await params.store.get(candidate.card.id);
+  const handoff = card ? nodeTicketTarget(card)?.worktree?.handoff : undefined;
+  const current = handoff?.phase === "published" ? handoff.pullRequest?.autoMergeWait : undefined;
+  if (current?.reason !== "checks_billing" || current.headCommit !== candidate.headCommit) {
+    return;
+  }
+  const release = refused.base
+    ? "or wait until the base branch's checks run again once the Actions budget allows; re-running this PR's checks does not release it."
+    : "or re-run its checks once the Actions budget allows.";
+  await params.store.setAutoMergeWait(candidate.card.id, {
+    pullRequestUrl: candidate.url,
+    at: params.now(),
+    wait: { reason: "checks_billing", headCommit: candidate.headCommit, answer: decision },
+    notice: `**Auto-merge waits:** ${
+      decision === "denied"
+        ? "the operator denied the merge without CI."
+        : "the operator did not answer the merge approval in time."
+    } It stays open for the operator: merge it on GitHub, ${release}`,
+  });
+}
+
+/**
+ * Why a billing hold may not merge now, read again the way the queue reads
+ * it: the PR's checks and the base branch's must each have passed or be red
+ * only from jobs GitHub refused for billing, with nothing still running.
+ */
+function billingMergeRefusal(
+  base: CommitChecks | undefined,
+  pull: CommitChecks | undefined,
+): string | undefined {
+  for (const [whose, checks] of [
+    ["the PR's", pull],
+    ["the base branch's", base],
+  ] as const) {
+    switch (checks?.kind) {
+      case "success":
+      case "refused":
+        continue;
+      case "failed":
+        return `${whose} checks failed for real since the hold${checks.checks.length ? ` (${namedChecks(checks.checks)})` : ""}.`;
+      case "pending":
+        return `${whose} checks are running again since the hold; Workboard reads them again once they finish.`;
+      default:
+        return `GitHub reports no checks for ${whose} head.`;
+    }
+  }
+  return undefined;
 }
 
 /** The outcome of the operator's approval of a held PR; a refusal leaves the hold in place. */
@@ -806,8 +868,8 @@ export type HeldMergeResult =
  * auto-merge merges: the merge names the head the hold was read at, so a push
  * since makes GitHub refuse it. The card is read again here, at the point of
  * effect: it must still hold this PR open at that head, and a billing hold's
- * failed checks must all still be refused ones. The merge is recorded as the
- * operator's, like one on GitHub.
+ * checks are read again like the queue reads them. The merge is recorded as
+ * the operator's, like one on GitHub.
  */
 export async function mergeHeldPullRequest(params: {
   store: Pick<WorkboardStore, "get" | "recordMerge">;
@@ -855,13 +917,10 @@ export async function mergeHeldPullRequest(params: {
       };
     }
     if (wait.reason === "checks_billing") {
-      const failed = await readFailedChecks(params.github, token, repo, params.headCommit);
-      const real = failed.find((check) => !check.billingRefused);
-      if (real) {
-        return {
-          merged: false,
-          reason: `a check failed for real since the hold (${namedChecks([real])}). The PR stays open for the operator.`,
-        };
+      const { baseChecks, pulls } = await readQueue(params.github, token, repo, [Number(match[2])]);
+      const refusal = billingMergeRefusal(baseChecks, pulls[0]?.checks);
+      if (refusal) {
+        return { merged: false, reason: `${refusal} The PR stays open for the operator.` };
       }
     }
     const merged = await githubApi(

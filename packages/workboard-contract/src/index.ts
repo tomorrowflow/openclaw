@@ -481,7 +481,12 @@ export type WorkboardAutoMergeWaitCause =
         "held_path" | "checks_billing" | "checks_rerun" | "checks_pending" | "checks_stuck"
       >;
     }
-  | { reason: "checks_billing"; headCommit: string }
+  | {
+      reason: "checks_billing";
+      headCommit: string;
+      /** The operator's answer that left it held; absent while Workboard still asks. */
+      answer?: "denied" | "expired";
+    }
   | { reason: "checks_rerun"; headCommit: string }
   | { reason: "checks_pending"; headCommit: string }
   | { reason: "checks_stuck"; headCommit: string }
@@ -1046,6 +1051,7 @@ export type WorkboardOverviewWaitReason =
   | "blocked"
   | "held_path"
   | "operator_merge"
+  | "checks_billing"
   | "conflict";
 
 export type WorkboardOverviewWaiting = WorkboardOverviewCard & {

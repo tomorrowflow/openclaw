@@ -181,7 +181,6 @@ describe("merge regression watch", () => {
       message: "fix parser (#7)",
       checks: "FAILURE",
       parentChecks: "SUCCESS",
-      checkOutcomes: ["FAILURE"],
     });
     ticket.github.queue.failedChecks.set(MERGE, [{ id: 31, name: "check", billing: true }]);
     await ticket.syncPass();

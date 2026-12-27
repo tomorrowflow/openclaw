@@ -1,7 +1,7 @@
 import type { WorkboardCard, WorkboardMergeRegression } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { onlyBillingRefused, readFailedChecks } from "./github-checks.js";
+import { billingRefused, hiddenCheckRun } from "./github-checks.js";
 import {
   GITHUB_PULL_URL_PATTERN,
   githubApi,
@@ -99,7 +99,7 @@ const BASE_HISTORY_QUERY = `query($owner: String!, $name: String!, $since: GitTi
                 state
                 contexts(first: ${CHECKS_PER_COMMIT}) {
                   nodes {
-                    ... on CheckRun { conclusion }
+                    ... on CheckRun { conclusion annotations(first: 1) { nodes { message } } steps(first: 1) { totalCount } }
                     ... on StatusContext { state }
                   }
                 }
@@ -121,7 +121,8 @@ function rollupState(value: unknown): string | undefined {
 /**
  * A commit's own combined check state. GitHub's rollup also reads `FAILURE`
  * when a job was cancelled, which says nothing about the commit, so a red
- * rollup counts only when one of its checks failed. A rollup listed without
+ * rollup counts only when one of its checks failed, and a job GitHub refused
+ * to start for billing is no failure either. A rollup listed without
  * its checks, or with more than one page of them, stands as GitHub reports it.
  * GitHub lists a check run the token may not read as null.
  */
@@ -139,22 +140,14 @@ function ownChecks(rollup: unknown): Pick<BaseBranchCommit, "checks" | "checksUn
   if (
     contexts.some(
       (context) =>
-        isRecord(context) && FAILED_CHECK_OUTCOMES.has(context.conclusion ?? context.state),
+        isRecord(context) &&
+        FAILED_CHECK_OUTCOMES.has(context.conclusion ?? context.state) &&
+        !billingRefused(context),
     )
   ) {
     return { checks: state };
   }
   return contexts.includes(null) ? { checksUnread: true } : {};
-}
-
-/** A check run hidden from the token: GitHub answers the rest of the query and lists it as null. */
-function hiddenCheckRun(error: unknown): boolean {
-  return (
-    isRecord(error) &&
-    error.type === "FORBIDDEN" &&
-    Array.isArray(error.path) &&
-    error.path.includes("contexts")
-  );
 }
 
 /**
@@ -355,16 +348,9 @@ export async function watchMergeRegressions(params: {
       params.warn(`workboard regression watch failed for ${repo}: ${formatErrorMessage(error)}`);
       continue;
     }
-    // A merge commit red only from jobs GitHub refused for billing ran no checks to fail.
-    // A token that may not read check runs cannot tell, and the red stands.
-    const billingRed = async (commit: string) =>
-      await readFailedChecks(params.github, token, repo, commit).then(
-        onlyBillingRefused,
-        () => false,
-      );
     for (const merge of merges) {
       const found = mergeRegression(merge, commits);
-      if (!found || (found.kind === "red_main" && (await billingRed(merge.mergeCommit)))) {
+      if (!found) {
         continue;
       }
       const { card } = merge;

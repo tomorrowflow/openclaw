@@ -1,41 +1,60 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { githubApi, type WorkboardGitHubAccess } from "./node-ticket-publish.js";
+
+/** A check that failed for real, named in notices. */
+export type FailedCheck = { name: string; url?: string };
 
 /**
- * A failed check run. `billingRefused` is a job GitHub never started because
- * the account's Actions budget is spent or its payment failed: the run fails
- * with no steps and one annotation saying so, which says nothing about the code.
+ * A commit's combined checks, judged from each check in GitHub's status
+ * rollup. `refused` is red only from Actions jobs GitHub never started because
+ * the account's Actions budget is spent or its payment failed, which says
+ * nothing about the code. Any other red, or a red whose checks GitHub did not
+ * list whole, is `failed`; a check still running beside refused jobs is
+ * `pending`.
  */
-export type FailedCheck = { name: string; url?: string; billingRefused: boolean };
+export type CommitChecks =
+  | { kind: "success" }
+  | { kind: "pending" }
+  | { kind: "refused" }
+  | { kind: "failed"; checks: FailedCheck[] };
 
-const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "cancelled", "startup_failure"]);
+// A rollup with more checks than this reads as a real red.
+const CONTEXTS_PER_COMMIT = 100;
+const PASSED_CONCLUSIONS: ReadonlySet<unknown> = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 // GitHub's annotation on a job it refused to start, as of 2026-12.
 const BILLING_REFUSAL = /recent account payments have failed|spending limit needs to be increased/i;
 
-export function isFailedConclusion(conclusion: unknown): boolean {
-  return typeof conclusion === "string" && FAILED_CONCLUSIONS.has(conclusion);
+/** The rollup selection {@link commitChecks} reads, inside a GraphQL `Commit`. */
+export const CHECK_ROLLUP_FIELDS = `statusCheckRollup {
+  state
+  contexts(first: ${CONTEXTS_PER_COMMIT}) {
+    totalCount
+    nodes {
+      ... on CheckRun { name status conclusion detailsUrl annotations(first: 1) { nodes { message } } steps(first: 1) { totalCount } }
+      ... on StatusContext { context state targetUrl }
+    }
+  }
+}`;
+
+/** A check run hidden from the token: GitHub answers the rest of the query and lists it as null. */
+export function hiddenCheckRun(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    error.type === "FORBIDDEN" &&
+    Array.isArray(error.path) &&
+    error.path.includes("contexts")
+  );
 }
 
-async function billingRefused(
-  github: WorkboardGitHubAccess,
-  token: string,
-  repo: string,
-  run: Record<string, unknown>,
-): Promise<boolean> {
-  const output = isRecord(run.output) ? run.output : {};
-  if (
-    typeof run.id !== "number" ||
-    typeof output.annotations_count !== "number" ||
-    output.annotations_count < 1
-  ) {
+/**
+ * A finished check run GitHub refused to start for billing: the job ran no
+ * step, and its annotation says why. The text alone is not enough, since a
+ * job's own output can print it.
+ */
+export function billingRefused(context: unknown): boolean {
+  if (!isRecord(context) || !isRecord(context.steps) || context.steps.totalCount !== 0) {
     return false;
   }
-  const annotations = await githubApi(
-    github,
-    token,
-    "GET",
-    `/repos/${repo}/check-runs/${run.id}/annotations`,
-  );
+  const annotations = isRecord(context.annotations) ? context.annotations.nodes : undefined;
   return (
     Array.isArray(annotations) &&
     annotations.some(
@@ -47,40 +66,60 @@ async function billingRefused(
   );
 }
 
-/**
- * The commit's failed check runs, newest run per check. A run's annotations
- * are read only while every failed run before it was billing-refused, so a
- * real failure costs no further reads.
- */
-export async function readFailedChecks(
-  github: WorkboardGitHubAccess,
-  token: string,
-  repo: string,
-  commit: string,
-): Promise<FailedCheck[]> {
-  const reply = await githubApi(
-    github,
-    token,
-    "GET",
-    `/repos/${repo}/commits/${commit}/check-runs?filter=latest&per_page=100`,
-  );
-  const runs = isRecord(reply) && Array.isArray(reply.check_runs) ? reply.check_runs : [];
-  const failed: FailedCheck[] = [];
-  for (const run of runs) {
-    if (!isRecord(run) || typeof run.name !== "string" || !isFailedConclusion(run.conclusion)) {
-      continue;
-    }
-    const allRefused = failed.every((check) => check.billingRefused);
-    failed.push({
-      name: run.name,
-      ...(typeof run.html_url === "string" ? { url: run.html_url } : {}),
-      billingRefused: allRefused && (await billingRefused(github, token, repo, run)),
-    });
+function contextVerdict(context: unknown): "passed" | "pending" | "refused" | "failed" {
+  if (!isRecord(context)) {
+    return "failed";
   }
-  return failed;
+  if (typeof context.state === "string") {
+    return context.state === "SUCCESS"
+      ? "passed"
+      : context.state === "PENDING" || context.state === "EXPECTED"
+        ? "pending"
+        : "failed";
+  }
+  if (context.status !== "COMPLETED") {
+    return "pending";
+  }
+  if (PASSED_CONCLUSIONS.has(context.conclusion)) {
+    return "passed";
+  }
+  return billingRefused(context) ? "refused" : "failed";
 }
 
-/** Every failed check is one GitHub refused to start for billing: no real red. */
-export function onlyBillingRefused(checks: readonly FailedCheck[]): boolean {
-  return checks.length > 0 && checks.every((check) => check.billingRefused);
+function failedCheck(context: unknown): FailedCheck[] {
+  if (!isRecord(context)) {
+    return [];
+  }
+  const name = context.name ?? context.context;
+  const url = context.detailsUrl ?? context.targetUrl;
+  return typeof name === "string"
+    ? [{ name, ...(typeof url === "string" && url ? { url } : {}) }]
+    : [];
+}
+
+/** A GraphQL `Commit`'s checks, read through {@link CHECK_ROLLUP_FIELDS}; undefined when it has none. */
+export function commitChecks(commit: unknown): CommitChecks | undefined {
+  const rollup = isRecord(commit) ? commit.statusCheckRollup : undefined;
+  const state = isRecord(rollup) ? rollup.state : undefined;
+  if (typeof state !== "string") {
+    return undefined;
+  }
+  if (state === "SUCCESS") {
+    return { kind: "success" };
+  }
+  if (state !== "FAILURE" && state !== "ERROR") {
+    return { kind: "pending" };
+  }
+  const contexts = isRecord(rollup) && isRecord(rollup.contexts) ? rollup.contexts : {};
+  const nodes = Array.isArray(contexts.nodes) ? contexts.nodes : [];
+  const verdicts = nodes.map(contextVerdict);
+  const failed = nodes.filter((_, index) => verdicts[index] === "failed");
+  if (
+    failed.length > 0 ||
+    contexts.totalCount !== nodes.length ||
+    !verdicts.some((verdict) => verdict === "refused" || verdict === "pending")
+  ) {
+    return { kind: "failed", checks: failed.flatMap(failedCheck) };
+  }
+  return verdicts.includes("pending") ? { kind: "pending" } : { kind: "refused" };
 }
