@@ -122,14 +122,14 @@ async function installBundleFromSourceDir(
   }
 
   const targetResult = await resolvePreparedDirectoryInstallTarget({
-    sourceDir: params.sourceDir,
+    sourceDir: dryRun ? undefined : params.sourceDir,
     runtime,
     pluginId,
     extensionsDir: params.extensionsDir,
     requestedMode: mode,
   });
   if (!targetResult.ok) {
-    return { ok: false, error: targetResult.error };
+    return targetResult;
   }
   params.onEffectiveMode?.(targetResult.target.effectiveMode);
 
@@ -159,7 +159,7 @@ async function installBundleFromSourceDir(
   const installed = await installPluginDirectoryIntoExtensions(
     copyPluginInstallTransactionRequest(params, {
       sourceDir: params.sourceDir,
-      sourceInputPath: params.sourceInputPath,
+      sourceArchivePath: params.sourceArchivePath,
       pluginId,
       manifestName: manifestRes.manifest.name,
       version: manifestRes.manifest.version,
@@ -247,7 +247,7 @@ async function installPluginFromPackageDir(
     mode,
     resolveEffectiveMode: async (pluginId) => {
       const result = await resolvePreparedDirectoryInstallTarget({
-        sourceDir: params.packageDir,
+        sourceDir: dryRun ? undefined : params.packageDir,
         runtime,
         pluginId,
         extensionsDir: params.extensionsDir,
@@ -277,7 +277,7 @@ async function installPluginFromPackageDir(
   return await installPluginDirectoryIntoExtensions(
     copyPluginInstallTransactionRequest(params, {
       sourceDir: params.packageDir,
-      sourceInputPath: params.sourceInputPath,
+      sourceArchivePath: params.sourceArchivePath,
       pluginId: plugin.pluginId,
       manifestName: plugin.manifestName,
       version: plugin.version,
@@ -374,7 +374,7 @@ async function processPluginArchive<
       await installPluginFromSourceDir(
         copyPluginInstallTransactionRequest(params, {
           sourceDir,
-          sourceInputPath: archivePath,
+          sourceArchivePath: archivePath,
           onInstallPolicyWarning: params.onInstallPolicyWarning,
           extensionsDir: params.extensionsDir,
           timeoutMs,

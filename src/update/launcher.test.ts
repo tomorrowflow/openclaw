@@ -490,6 +490,64 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
   });
 
+  it.skipIf(process.platform === "win32")("stops its Gateway on SIGQUIT", async () => {
+    const { launcher } = await fixture("");
+    const run = start(launcher);
+    await output(run.child, "READY", run.stdout);
+    run.child.kill("SIGQUIT");
+    expect(await run.exited).toEqual([23, null]);
+    expect(run.stdout()).toContain("STOP");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "restarts through the service's Node link after its old target is removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(node);
+      await fs.symlink(process.execPath, node);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reloads a rewritten launcher in the same process and keeps the trial's downtime",
+    async () => {
+      const { prefix, launcher } = await fixture(
+        "console.log('ARGV ' + JSON.stringify(process.argv.slice(2))); setTimeout(ready, 200);",
+        `
+        import fs from 'node:fs';
+        console.log('OLD');
+        process.stdin.once('data', () => {
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
+          process.exit(1); // 1 s crash backoff before the reload: counted only if the exit age survives execve.
+        });
+      `,
+      );
+      const run = start(launcher);
+      await output(run.child, "OLD", run.stdout);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await output(run.child, '"phase":"committed"', run.stdout);
+      expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      expect(run.stdout()).toContain('ARGV ["gateway","run"]');
+      const { outcome } = await readTrial(prefix);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(1450);
+      expect(outcome?.downtimeMs).toBeLessThan(60_000);
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "lets a stopping Gateway finish cleanup within the service stop deadline",
     async () => {
@@ -714,6 +772,29 @@ describe("resident update launcher", () => {
       });
     },
   );
+
+  it("ignores commented selectors in another profile's dotenv", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+    await writeTrial(trial, prefix);
+    const rescue = path.join(state, "rescue");
+    await fs.mkdir(rescue);
+    await fs.writeFile(
+      path.join(rescue, ".env"),
+      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_HOME=~\nLOG_LEVEL=info # OPENCLAW_CONFIG_PATH=/primary/openclaw.json\nNODE_ENV=production# OPENCLAW_HOME=/primary\n",
+    );
+    const run = start(launcher, undefined, undefined, {
+      HOME: state,
+      OPENCLAW_HOME: "",
+      OPENCLAW_PROFILE: "",
+      OPENCLAW_STATE_DIR: rescue,
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    run.child.kill();
+    await run.exited;
+    expect(await readTrial(prefix)).toEqual(trial);
+  });
 
   it("only lets the owning profile commit a pending trial with $include", async () => {
     const { state, prefix, launcher } = await fixture("ready();");

@@ -44,27 +44,21 @@ export async function retireStandaloneGitWrapper(params: {
 
   for (const wrapperPath of wrapperPaths) {
     let stat;
+    let contents: string;
     try {
       stat = await fs.lstat(wrapperPath, { bigint: true });
+      if (
+        !stat.isFile() ||
+        stat.size > 4096n ||
+        (platform !== "win32" && (stat.mode & 0o111n) === 0n)
+      ) {
+        continue;
+      }
+      contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
       if (isMissingPathError(error)) {
         continue;
       }
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
-    let contents: string;
-    try {
-      contents = await fs.readFile(wrapperPath, "utf8");
-    } catch (error) {
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);

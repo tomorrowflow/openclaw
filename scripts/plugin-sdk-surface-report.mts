@@ -195,14 +195,14 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
       // Fork +1: observeToolCallHumanInputWaits pauses Codex per-call watchdogs during plugin approvals.
       // Fork +1: provider usage-limit check with reset time (#267).
-      3981,
+      3987,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
       // Fork +1: observeToolCallHumanInputWaits pauses Codex per-call watchdogs during plugin approvals.
       // Fork +1: provider usage-limit check with reset time (#267).
-      2292,
+      2296,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

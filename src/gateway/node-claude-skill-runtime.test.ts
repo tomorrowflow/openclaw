@@ -3,13 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import * as execApprovalRequests from "../agents/bash-tools.exec-approval-request.js";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { executeNodeClaudeRun } from "../agents/cli-runner/execute-node-claude.js";
 import { resolveCliMcpToolOwnership } from "../agents/cli-runner/prepare-mcp.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createSkillLibraryTool } from "../agents/tools/skill-library-tool.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -420,7 +421,29 @@ let input = ''; process.stdin.on('data', b => input += b); process.stdin.on('end
       const result = await f.execute(
         `Read ${selected.filePath}; run ${selected.baseDir}/scripts/check.sh`,
       );
-      expect(result.result.exitCode, result.result.stderr).toBe(0);
+      const { reason, durationMs, timedOut, noOutputTimedOut } = result.result;
+      const requests = f.requests.length;
+      expect(
+        result.result.exitCode,
+        JSON.stringify({
+          reason:
+            reason === "no-output-timeout" ||
+            reason === "overall-timeout" ||
+            reason === "manual-cancel"
+              ? reason
+              : undefined,
+          durationMs:
+            Number.isSafeInteger(durationMs) && durationMs >= 0 && durationMs <= 60_000
+              ? durationMs
+              : undefined,
+          timedOut: typeof timedOut === "boolean" ? timedOut : undefined,
+          noOutputTimedOut: typeof noOutputTimedOut === "boolean" ? noOutputTimedOut : undefined,
+          requests:
+            Number.isSafeInteger(requests) && requests >= 0 && requests <= 1_000
+              ? requests
+              : undefined,
+        }),
+      ).toBe(0);
       const actual = JSON.parse(f.output()) as Record<
         "skillPath" | "prompt" | "input" | "instruction" | "readRoot" | "hash" | "executed",
         string
@@ -512,7 +535,7 @@ it.each(["run-close", "claim-loss", "disconnect", "completion", "assignment-chan
   "rejects publication after awaited file work when %s wins",
   async (failure) => {
     const f = await fixture(authorScript, { authoring: true });
-    const publishing = createDeferredCore();
+    const publishing = createTestCheckpoint();
     const resume = createDeferredCore();
     const rename = fs.rename.bind(fs);
     const blocked = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
@@ -526,11 +549,7 @@ it.each(["run-close", "claim-loss", "disconnect", "completion", "assignment-chan
     try {
       running = f.execute();
       void running.catch(() => {});
-      await awaitGateBeforeSettlement(
-        publishing.promise,
-        running,
-        "Node turn ended before the publication boundary",
-      );
+      await publishing.waitBefore(running, "Node turn ended before the publication boundary");
       await {
         "run-close": () => f.admission.close(),
         "claim-loss": () => f.placements.releaseTurn(f.claim),

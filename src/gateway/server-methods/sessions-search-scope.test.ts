@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -39,8 +40,10 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { retainSessionListForegroundWork } from "../session-projection-work.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import * as rowLookup from "../session-row-projection-materialize.js";
 import * as sessionLists from "../session-utils-list.js";
 import {
   identifiedClient,
@@ -50,7 +53,6 @@ import {
   sessionReadHandlers,
   disposeSessionReadContexts,
 } from "./sessions-read-cache.test-support.js";
-import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -133,19 +135,6 @@ async function seed(
   }
   return sessionKey;
 }
-
-test("rejects an agentId that only selects a configured agent after rewriting", () => {
-  const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
-
-  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "work 中文" })).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_REQUEST", message: 'Unknown agent id "work 中文"' },
-  });
-  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "WORK" })).toMatchObject({
-    ok: true,
-    agentId: "work",
-  });
-});
 
 test("rejects rewritten agent selectors without changing search scope defaults", async () => {
   await withSearchState(async () => {
@@ -271,14 +260,11 @@ test.each(["needle", "会"])(
       const cfg: OpenClawConfig = {
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
-        gateway: {
-          roles: {
-            default: "reader",
-            definitions: {
-              reader: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("reader", {
+          sessions: { others: "none" },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const visible = ["recall-first", "recall-second"];
@@ -337,6 +323,7 @@ test.each(["needle", "会"])(
             { calls: 0, rows: 0 },
           );
       const before = exactWork();
+      const lookups = vi.spyOn(rowLookup, "lookupSessionRow");
       const parseKey = vi.spyOn(sessionKeyRouting, "parseAgentSessionKey");
       const responses = await Promise.all(
         clients.map((client) =>
@@ -360,6 +347,7 @@ test.each(["needle", "会"])(
       const after = exactWork();
       expect(after.rows - before.rows).toBe(hits + clients.length);
       expect(after.calls - before.calls).toBe(batches + clients.length);
+      expect(lookups.mock.calls.length).toBeLessThanOrEqual(clients.length);
       const parses = parseKey.mock.calls.filter(([key]) => key && candidateKeys.has(key));
       expect(parses.length).toBeLessThanOrEqual(candidateKeys.size);
     });
@@ -375,14 +363,11 @@ test("recall intersects tool visibility and sharing over mixed physical owners",
         defaults: { sandbox: { sessionToolsVisibility: "spawned" } },
       },
       tools: { sessions: { visibility: "all" }, agentToAgent: { enabled: true } },
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { sessions: { others: "invited" }, agents: "*", scopes: ["operator.read"] },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        sessions: { others: "invited" },
+        agents: "*",
+        scopes: ["operator.read"],
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const requester = "agent:main:requester";
@@ -1038,14 +1023,11 @@ test.each(["view", "invited"] as const)(
       const context = requestContext({
         agents: { entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
-        gateway: {
-          roles: {
-            default: "viewer",
-            definitions: {
-              viewer: { sessions: { others }, agents: "*", scopes: ["operator.read"] },
-            },
-          },
-        },
+        gateway: gatewayWithRole("viewer", {
+          sessions: { others },
+          agents: "*",
+          scopes: ["operator.read"],
+        }),
       });
       setRuntimeConfigSnapshot(context.getRuntimeConfig());
       const client = identifiedClient(viewer);
@@ -1101,6 +1083,27 @@ test.each(["view", "invited"] as const)(
   },
 );
 
+test("recall reads once when another chat opens before each worker dispatch", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-queue@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const visible = await seed("main", "queued-visible", owner, "needle");
+    const read = transcriptSearch.searchSessionTranscripts;
+    let calls = 0;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      await seed("main", `queued-other-${++calls}`, owner);
+      return read(...args);
+    });
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+    });
+    expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
+    expect(calls).toBe(1);
+  });
+});
+
 test("recall tolerates unrelated chats completing turns during its worker read", async () => {
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("recall-busy@example.test").id;
@@ -1142,6 +1145,29 @@ test("recall tolerates unrelated chats completing turns during its worker read",
     expect(result.ok, result.error?.message).toBe(true);
     expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
     expect(calls).toBe(1);
+  });
+});
+
+test("recall keeps an authorized hit through a model catalog refresh without rereading", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-catalog@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const visible = await seed("main", "catalog-visible", owner, "needle");
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementation(async (...args) => {
+      const result = await read(...args);
+      notifyPreparedModelRuntimePublication({ phase: "published" });
+      return result;
+    });
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
+    expect(reads).toHaveBeenCalledOnce();
   });
 });
 

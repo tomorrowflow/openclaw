@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { expectedNpmCommand } from "../test-utils/npm-command.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
@@ -91,13 +91,16 @@ describe("installPackageDir", () => {
     return { fixtureRoot, sourceDir, targetDir };
   }
 
-  it.each(["nested", "alias", "outbound link", "archive"])(
+  it.each(["alias", "outbound link", "aliased parent", "archive"])(
     "preserves install input: %s",
     async (kind) => {
       const { fixtureRoot, sourceDir, targetDir } = await createFixture("overlap");
       const inner = path.join(targetDir, "input");
       const alias = path.join(fixtureRoot, "alias");
-      if (kind === "outbound link") {
+      if (kind === "outbound link" || kind === "aliased parent") {
+        if (kind === "aliased parent") {
+          await fs.symlink(targetDir, alias, "junction");
+        }
         await fs.symlink(sourceDir, inner, "junction");
       } else if (kind === "archive") {
         await fs.writeFile(inner, "archive");
@@ -107,7 +110,8 @@ describe("installPackageDir", () => {
           await fs.symlink(inner, alias, "junction");
         }
       }
-      const input = kind === "alias" ? alias : inner;
+      const input =
+        kind === "alias" ? alias : kind === "aliased parent" ? path.join(alias, "input") : inner;
       const result = await installPackageDir({
         ...updateOptions(kind === "archive" ? sourceDir : input, targetDir),
         sourceInputPath: kind === "archive" ? inner : undefined,
@@ -121,6 +125,31 @@ describe("installPackageDir", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "protects an outward archive link when given an extracted source",
+    async () => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("archive-link");
+      const external = path.join(fixtureRoot, "outside.tgz");
+      const sourceArchivePath = path.join(targetDir, "local.tgz");
+      await fs.writeFile(external, "archive");
+      await fs.symlink(external, sourceArchivePath, "file");
+      const result = await installPackageDir({
+        ...updateOptions(sourceDir, targetDir),
+        sourceArchivePath,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining(
+          `source ${sourceArchivePath} is inside the install directory`,
+        ),
+      });
+      await expectText(targetDir, "old");
+      expect((await fs.lstat(sourceArchivePath)).isSymbolicLink()).toBe(true);
+      expect(await fs.readlink(sourceArchivePath)).toBe(external);
+      expect(await fs.readFile(external, "utf8")).toBe("archive");
+    },
+  );
+
   it("preserves install input before creating a nested staging base", async () => {
     const { sourceDir, fixtureRoot } = await createSourceFixture();
     const alias = path.join(fixtureRoot, "alias");
@@ -128,7 +157,10 @@ describe("installPackageDir", () => {
     const result = await installPackageDir(
       updateOptions(sourceDir, path.join(alias, "new", "demo")),
     );
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("staging") });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("where the install is staged"),
+    });
     expect(await fs.readdir(sourceDir)).toEqual([]);
   });
 
@@ -275,6 +307,81 @@ describe("installPackageDir", () => {
       }
     },
   );
+
+  it("keeps a source directory that lives inside the update target", async () => {
+    const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
+    const nestedSource = path.join(targetDir, "next");
+    await fs.cp(sourceDir, nestedSource, { recursive: true });
+
+    expect(await installPackageDir(updateOptions(nestedSource, targetDir))).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${nestedSource} is inside the install directory ${targetDir}`,
+    });
+    await expectText(targetDir, "old");
+    await expectText(nestedSource, "new");
+    await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
+  });
+
+  it("keeps a source archive that lives inside the update target", async () => {
+    const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
+    const archivePath = path.join(targetDir, "release.tgz");
+    await fs.writeFile(archivePath, "archive");
+
+    const result = await installPackageDir({
+      ...updateOptions(sourceDir, targetDir),
+      sourceArchivePath: archivePath,
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${archivePath} is inside the install directory ${targetDir}`,
+    });
+    await expectText(targetDir, "old");
+    await expectText(targetDir, "archive", "release.tgz");
+    await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
+  });
+
+  it("refuses a source that contains the staging directory before creating it", async () => {
+    const { sourceDir } = await createSourceFixture();
+    const targetDir = path.join(sourceDir, "state", "extensions", "demo");
+
+    expect(await installPackageDir(updateOptions(sourceDir, targetDir))).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${sourceDir} contains ${path.dirname(targetDir)}, where the install is staged. Copy the package to a separate directory outside the install tree and retry with that source path.`,
+    });
+    await expectMissingPath(path.join(sourceDir, "state"));
+  });
+
+  it("reinstalls from the target directory itself", async () => {
+    const { targetDir } = await createFixture("case");
+
+    expect(await installPackageDir(updateOptions(targetDir, targetDir))).toEqual({ ok: true });
+    await expectText(targetDir, "old");
+  });
+
+  it("allows a dependency-only publish into node_modules inside the source", async () => {
+    const { fixtureRoot } = await createSourceFixture();
+    const packageDir = path.join(fixtureRoot, "plugins", "demo");
+    await fs.mkdir(packageDir, { recursive: true });
+    await writeManifest(packageDir);
+    vi.mocked(runCommandWithTimeout).mockImplementation(async (_argv, optionsOrTimeout) => {
+      const cwd = typeof optionsOrTimeout === "number" ? undefined : optionsOrTimeout.cwd;
+      if (cwd === undefined) {
+        throw new Error("expected package install cwd");
+      }
+      await fs.mkdir(path.join(cwd, "node_modules", "zod"), { recursive: true });
+      return npmSuccess;
+    });
+
+    const result = await installPackageDir({
+      ...updateOptions(packageDir, path.join(packageDir, "node_modules")),
+      mode: "install",
+      hasDeps: true,
+      publishDependenciesOnly: true,
+    });
+    expect(result).toEqual({ ok: true });
+    await expect(fs.stat(path.join(packageDir, "node_modules", "zod"))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(packageDir, "package.json"))).resolves.toBeDefined();
+  });
 
   it("checks update authority before displacing the existing install", async () => {
     const { sourceDir, targetDir } = await createFixture("case");
@@ -740,7 +847,7 @@ describe("installPackageDir", () => {
         await expectText(originalBackup, "old");
       });
     } finally {
-      closeOpenClawStateDatabaseForTest();
+      await closeOpenClawStateDatabaseByPathAsync(leaseOptions.path);
     }
   });
 });

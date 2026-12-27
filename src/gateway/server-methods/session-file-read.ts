@@ -12,6 +12,7 @@ import { resolveAbsolutePathForRead, root as fsSafeRoot } from "../../infra/fs-s
 import { isPathInside } from "../../infra/path-guards.js";
 import type { SessionFileSandboxWorkspace } from "../session-file-workspace.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
+import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { literalHomeRelativePath, type WorkspaceRoot } from "./workspace-fs.js";
 
@@ -85,7 +86,12 @@ export async function prepareSessionFileReadPath(
     assertCurrent: () => void;
     assertReadCurrent: () => void;
   },
-): Promise<{ path: string | null | undefined; readRoot?: string; assertCurrent?: () => void }> {
+): Promise<{
+  path: string | null | undefined;
+  readRoot?: string;
+  readFileConflict?: ReadFileConflict;
+  assertCurrent?: () => void;
+}> {
   const sandbox = params.sandboxWorkspace;
   const absolute =
     params.filePath && params.root
@@ -109,6 +115,7 @@ export async function prepareSessionFileReadPath(
   let runtimeWorkspaceDir: string | undefined = sandbox?.runtimeWorkspaceDir;
   let backingRoot = sandbox?.hostRoot;
   let readRoot: string | undefined;
+  let readFileConflict: ReadFileConflict | undefined;
   if (sandbox && params.worktreeId && params.root && !params.historical) {
     const { readLocalWorkspacePath } =
       await import("../worker-environments/local-workspace-read.js");
@@ -122,11 +129,12 @@ export async function prepareSessionFileReadPath(
     }
     assertWorkspaceCurrent = backing.assertCurrent;
     readRoot = backing.root;
+    readFileConflict = backing.readFileConflict;
     runtimeWorkspaceDir = backingRoot = readRoot;
     assertCurrent();
   }
   if (!mapped || !sandbox || !absolute) {
-    return { path: params.filePath, readRoot, assertCurrent };
+    return { path: params.filePath, readRoot, readFileConflict, assertCurrent };
   }
   // Without live backing proof (no registered container, as after every deploy,
   // or a nested mount such as /workspace/shared or the skills mount, which the
@@ -159,7 +167,12 @@ export async function prepareSessionFileReadPath(
       assertCurrent,
     });
     assertBackingCurrent();
-    return { path: mapped.hostPath, readRoot, assertCurrent: assertBackingCurrent };
+    return {
+      path: mapped.hostPath,
+      readRoot,
+      readFileConflict,
+      assertCurrent: assertBackingCurrent,
+    };
   } catch {
     params.assertReadCurrent();
     // Without a session mount table (guest sessions), an unavailable or shadowed
@@ -168,14 +181,14 @@ export async function prepareSessionFileReadPath(
   }
 }
 
-export async function resolveSessionFileReadTarget(
+type SessionFileReadCandidate =
+  | { root: string; path: string; absolutePath: string; outside: false }
+  | { absolutePath: string; outside: true };
+
+export async function resolveSessionFileReadCandidate(
   boundary: SessionFileReadBoundary,
   filePath: string,
-): Promise<
-  | { root: string | WorkspaceRoot; path: string; absolutePath: string; outside: boolean }
-  | "outside_session_boundary"
-  | undefined
-> {
+): Promise<SessionFileReadCandidate | "outside_session_boundary" | undefined> {
   if (!boundary.root) {
     return undefined;
   }
@@ -192,6 +205,18 @@ export async function resolveSessionFileReadTarget(
   if (!(await boundary.authorizeHostRead?.())) {
     return "outside_session_boundary";
   }
+  return { absolutePath, outside: true };
+}
+
+export async function openSessionFileReadCandidate(
+  candidate: SessionFileReadCandidate,
+): Promise<
+  { root: string | WorkspaceRoot; path: string; absolutePath: string; outside: boolean } | undefined
+> {
+  if (!candidate.outside) {
+    return candidate;
+  }
+  const { absolutePath } = candidate;
   try {
     const { canonicalPath } = await resolveAbsolutePathForRead(absolutePath, {
       symlinks: "follow",
@@ -206,4 +231,14 @@ export async function resolveSessionFileReadTarget(
   } catch {
     return undefined;
   }
+}
+
+export async function resolveSessionFileReadTarget(
+  boundary: SessionFileReadBoundary,
+  filePath: string,
+) {
+  const candidate = await resolveSessionFileReadCandidate(boundary, filePath);
+  return candidate && candidate !== "outside_session_boundary"
+    ? await openSessionFileReadCandidate(candidate)
+    : candidate;
 }

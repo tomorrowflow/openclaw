@@ -347,12 +347,16 @@ describe("Codex auth product proof", () => {
     { timeout: 180_000 },
     async ({ signal }) => {
       instance = await createAuthGateway();
-      const sessionKey = "agent:main:cron:qa-codex-auth-product-proof";
+      const sessionKey = "hook:qa-codex-auth";
       const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
       await instance.state.writeConfig({
         ...config,
-        // Keep the transcript without changing the isolated hook execution path.
-        hooks: { ...config.hooks, defaultSessionKey: sessionKey },
+        hooks: {
+          ...config.hooks,
+          allowRequestSessionKey: true,
+          defaultSessionKey: sessionKey,
+          allowedSessionKeyPrefixes: [sessionKey],
+        },
       });
 
       const requestLog = instance.state.path("codex-auth-app-server.jsonl");
@@ -370,6 +374,8 @@ describe("Codex auth product proof", () => {
         {
           message: `Reply with ${PRODUCT_OUTPUT}.`,
           name: "Codex auth product proof",
+          sessionMode: "persistent",
+          sessionKey,
           deliver: false,
         },
         { Authorization: `Bearer ${instance.hookToken}` },
@@ -386,7 +392,8 @@ describe("Codex auth product proof", () => {
 
       await waitForRequest(appServerLog, requestLog, "turn/start", signal);
       expectRequestOrder(appServerLog.read(), "thread/start", "turn/start");
-      expect((await waitForAssistantHistory(instance, PRODUCT_OUTPUT)).sessionKey).toBe(sessionKey);
+      const reply = await waitForAssistantHistory(instance, PRODUCT_OUTPUT);
+      expect(reply.sessionKey).toBe(`agent:main:${sessionKey}`);
 
       const usageRequestLog = instance.state.path("codex-auth-usage-app-server.jsonl");
       const usageLog = createJsonlRequestTailer<AppServerLogEntry>(usageRequestLog);
@@ -561,15 +568,13 @@ describe("Codex auth product proof", () => {
       expect(JSON.stringify(failedHistory)).not.toContain(MISSING_PROFILE_ID);
       expect(JSON.stringify(failedHistory)).not.toContain("Codex app-server auth profile");
 
-      const failureMethods = failureAppServerLog
-        .read()
-        .flatMap((entry) => (typeof entry.method === "string" ? [entry.method] : []));
-      const operationalMethods = failureMethods.filter(
-        (method) => method !== "initialize" && method !== "initialized",
-      );
-      expect(
-        operationalMethods.filter((method) => method !== "model/list" && method !== "account/read"),
-      ).toEqual([]);
+      for (const { method, params } of failureAppServerLog.read()) {
+        if (method === "config/read") {
+          expect(params).toEqual({ includeLayers: false, cwd: "." });
+        } else if (typeof method === "string") {
+          expect(["initialize", "initialized", "model/list", "account/read"]).toContain(method);
+        }
+      }
     },
   );
 });

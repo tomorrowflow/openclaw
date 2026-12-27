@@ -1,81 +1,56 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createOpenClawOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { nodePairingHandlers } from "../gateway/server-methods/nodes.pairing.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { listNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
-import type { CronStoredJob } from "./types.js";
-
-const profile = vi.hoisted(() => ({ current: true }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => {
-    const assertCurrent = () => {
-      if (!profile.current) {
-        throw new Error(`profile ${profileId} was removed`);
-      }
-    };
-    assertCurrent();
-    return {
-      assertCurrent,
-      readCurrentFacts: () => {
-        assertCurrent();
-        return {
-          profileId,
-          emails: [],
-          assignedRole: null,
-          githubLogin: null,
-          openclawIdAccountIds: [],
-        };
-      },
-    };
-  },
-}));
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { createAdmittedGatewayToolCallerIdentity, withGatewayToolCallerIdentity } =
   await import("../agents/tools/gateway-caller-context.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
+const { PARENT_KEY, RUN_KEY, scheduledTestJob, seedScheduledSessions, prepareScheduledTestRun } =
+  await import("./execution-context-run.test-support.js");
 
-const PARENT_KEY = "agent:main:dashboard:parent";
-const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const CFG: OpenClawConfig = {};
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: { agents: "*", sessions: { others: "view" }, scopes: ["operator.cron"] },
+        admin: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
+      },
+    },
+  },
+};
+let profileId: string;
+let releaseProfiles: (() => void) | undefined;
 
-const stored = {
-  id: "job-1",
-  agentId: "main",
+const stored = scheduledTestJob({
   name: "Approve pairing",
-  enabled: true,
-  createdAtMs: 0,
-  updatedAtMs: 0,
-  schedule: { kind: "every", everyMs: 60_000 },
-  sessionTarget: "isolated",
-  wakeMode: "now",
   payload: { kind: "agentTurn", message: "approve" },
-  delivery: { mode: "none" },
   state: {},
   sourceConversation: { sessionKey: PARENT_KEY, sessionId: "parent-session" },
   createdActor: { type: "human", source: "profile", id: "profile-requester" },
-} as CronStoredJob;
+});
 
-beforeEach(() => {
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
-  replaceSessionEntrySync(
-    { sessionKey: PARENT_KEY },
-    { sessionId: "parent-session", lifecycleRevision: "rev-1", updatedAt: Date.now() },
-  );
-  replaceSessionEntrySync(
-    { sessionKey: RUN_KEY },
-    { sessionId: "run-session", updatedAt: Date.now() },
-  );
+  profileId = ensureProfileForEmail("pairing-requester@example.test").id;
+  setUserProfileRole(profileId, "admin");
+  stored.createdActor = { type: "human", source: "profile", id: profileId };
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
+  seedScheduledSessions();
 });
 afterEach(() => {
-  profile.current = true;
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
 async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuringList: boolean) {
@@ -103,7 +78,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
         dispatched.push("node.pair.list");
         await nodePairingHandlers["node.pair.list"]!(options);
         if (revokeDuringList) {
-          profile.current = false;
+          setUserProfileRole(profileId, "member");
         }
       },
     ],
@@ -118,27 +93,12 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
     ],
   ]);
   Object.assign(context, { nodeRegistry: { get: () => undefined }, broadcast: () => {} });
-  const occurrence = await admitScheduledOccurrence({
+  const { occurrence, admission } = await prepareScheduledTestRun({
     cfg: CFG,
     job: stored,
-    agentId: "main",
-    trigger: "cron",
-  });
-  const admission = prepareCronRunAdmission({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
     sessionKey: RUN_KEY,
-    jobId: stored.id,
-    deliveryAttemptFence: null,
+    toolsAllow: ["*"],
     resolveGatewayContext: () => context,
-    scheduledExecution: await occurrence.mint({
-      cfg: CFG,
-      agentId: "main",
-      runId: "run-1",
-      runSessionKey: RUN_KEY,
-      toolsAllow: ["*"],
-    }),
   });
   try {
     const admitted = await admission.preparedRunAdmission.admit("embedded");
@@ -153,13 +113,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
             trigger: "cron",
             jobId: stored.id,
             operationalRunInstance: admitted.operationalRunInstance,
-            toolConstructionPlan: {
-              includeBaseCodingTools: false,
-              includeShellTools: false,
-              includeChannelTools: false,
-              includeOpenClawTools: true,
-              includePluginTools: false,
-            },
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
           })
         : (
             await resolveGatewayScopedTools({

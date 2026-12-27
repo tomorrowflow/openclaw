@@ -25,6 +25,27 @@ const context = { messages: [userMessage("hello")] };
 
 const cases = [
   {
+    id: "gemini-2.5-flash",
+    reasoning: "medium",
+    maxOutputTokens: 397,
+    thinkingConfig: { includeThoughts: true, thinkingBudget: 333 },
+    interactions: { thinking_level: "medium", thinking_summaries: "auto" },
+  },
+  {
+    id: "gemini-3.8-flash",
+    reasoning: "off",
+    maxOutputTokens: 64,
+    thinkingConfig: { thinkingLevel: "LOW" },
+    interactions: { thinking_level: "low", thinking_summaries: "none" },
+  },
+  {
+    id: "gemini-3.6-flash",
+    reasoning: "off",
+    maxOutputTokens: 64,
+    thinkingConfig: { thinkingLevel: "MINIMAL" },
+    interactions: { thinking_level: "minimal", thinking_summaries: "none" },
+  },
+  {
     id: "gemini-3.8-flash",
     reasoning: "adaptive",
     maxOutputTokens: 64,

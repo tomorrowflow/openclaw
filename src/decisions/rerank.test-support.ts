@@ -3,7 +3,6 @@ import { resolveAgentDir } from "../agents/agent-scope.js";
 import {
   activateDecisionRegistry,
   resetDecisionTestRuntime,
-  warmRegisteredDecisionProvider,
 } from "../agents/decision-inference.test-support.js";
 import { acquireAgentRunPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -110,11 +109,6 @@ export async function withRerank(
               cache: false,
             });
             try {
-              await import("../agents/decision-inference.js");
-              await warmRegisteredDecisionProvider(registry, "rerank", {
-                id: "bge-reranker-v2-m3",
-                baseUrl: config.models.providers.rerank.baseUrl,
-              });
               await using run = await acquireAgentRunPreparedModelRuntime(
                 {
                   config,

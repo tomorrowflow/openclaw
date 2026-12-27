@@ -22,7 +22,7 @@ import {
   closeGatewayTestWebSocket,
 } from "../../test/helpers/gateway-websocket.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import {
   type DeviceIdentity,
@@ -64,7 +64,7 @@ export async function connectGatewayClient(params: {
   commands?: string[];
   permissions?: Record<string, boolean>;
   instanceId?: string;
-  deviceIdentity?: DeviceIdentity | null;
+  deviceIdentity?: DeviceIdentity;
   onEvent?: (evt: { event?: string; payload?: unknown }) => void;
   onHelloOk?: (hello: HelloOk) => void;
   onClose?: GatewayClientOptions["onClose"];
@@ -84,26 +84,24 @@ export async function connectGatewayClient(params: {
   const platform = params.platform ?? process.platform;
   const identityRoot = process.env.OPENCLAW_STATE_DIR ?? process.env.HOME ?? os.tmpdir();
   const deviceIdentity =
-    params.deviceIdentity === null
-      ? null
-      : (params.deviceIdentity ??
-        loadOrCreateDeviceIdentity({
-          path: (() => {
-            const safe = normalizeLowercaseStringOrEmpty(
-              `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
-                /[^a-zA-Z0-9._-]+/g,
-                "_",
-              ),
-            );
-            return path.join(
-              identityRoot,
-              "test-device-identities",
-              safe,
-              "client",
-              "credentials.sqlite",
-            );
-          })(),
-        }));
+    params.deviceIdentity ??
+    loadOrCreateDeviceIdentity({
+      path: (() => {
+        const safe = normalizeLowercaseStringOrEmpty(
+          `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
+            /[^a-zA-Z0-9._-]+/g,
+            "_",
+          ),
+        );
+        return path.join(
+          identityRoot,
+          "test-device-identities",
+          safe,
+          "client",
+          "credentials.sqlite",
+        );
+      })(),
+    });
   return await acquireGatewayTestClient(
     {
       url: params.url,
@@ -320,7 +318,6 @@ export async function startGatewayWithClient(
     secure?: boolean;
     tlsFingerprint?: string;
     clientName?: GatewayClientName;
-    deviceIdentity?: DeviceIdentity | null;
     modelCatalog?: ModelCatalogTarget;
     mode?: GatewayClientMode;
     origin?: string;
@@ -331,7 +328,7 @@ export async function startGatewayWithClient(
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
     connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
-    dangerouslyAllowSessionsAsUser?: GatewayServerOptions["dangerouslyAllowSessionsAsUser"];
+    dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
     tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
@@ -347,7 +344,6 @@ export async function startGatewayWithClient(
     await writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
     const secureClaim = params.secure
@@ -364,7 +360,7 @@ export async function startGatewayWithClient(
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
         sidecarStartup: params.sidecarStartup,
-        dangerouslyAllowSessionsAsUser: params.dangerouslyAllowSessionsAsUser,
+        dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
         hotReloadRecovery: params.hotReloadRecovery,
         channelAutostartSuppression: params.channelAutostartSuppression,
         tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,
@@ -380,7 +376,6 @@ export async function startGatewayWithClient(
       edgeAuthHeaders: params.edgeAuthHeaders,
       tlsFingerprint: params.tlsFingerprint,
       clientName: params.clientName,
-      deviceIdentity: params.deviceIdentity,
       modelCatalog: params.modelCatalog,
       mode: params.mode,
       origin: params.origin,

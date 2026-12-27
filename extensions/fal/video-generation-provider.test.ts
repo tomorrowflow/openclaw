@@ -88,7 +88,7 @@ describe("fal video generation provider", () => {
         return;
       }
       await generation;
-      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}/image-to-video`);
       expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
     },
   );
@@ -105,6 +105,7 @@ describe("fal video generation provider", () => {
       provider.catalogByModel?.[model]?.capabilities ?? provider.capabilities;
     expect(catalogCapabilities("fal-ai/wan/v2.2-a14b/image-to-video").imageToVideo).toMatchObject({
       maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
     });
     const reference = catalogCapabilities(referenceModel);
     for (const mode of ["imageToVideo", "videoToVideo"] as const) {
@@ -113,12 +114,89 @@ describe("fal video generation provider", () => {
         maxInputAudios: 3,
         maxInputImagesByModel: { [referenceModel]: 9 },
         maxInputAudiosByModel: { [referenceModel]: 3 },
+        supportedImageRoles: ["reference_image"],
       });
     }
     expect(reference.videoToVideo).toMatchObject({
       maxInputVideos: 3,
       maxInputVideosByModel: { [referenceModel]: 3 },
     });
+  });
+
+  it("keeps MiniMax Live untagged images distinct from explicit frame roles", async () => {
+    await expect(
+      generateRuntimeVideo(
+        {
+          cfg: {},
+          modelOverride: "fal/fal-ai/minimax/video-01-live",
+          prompt: "Animate this",
+          inputImages: [{ url: "https://example.com/frame.png", role: "first_frame" }],
+        },
+        runtimeWithProvider(buildFalVideoGenerationProvider()),
+      ),
+    ).rejects.toThrow(/does not support image role first_frame/u);
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "bytedance/seedance-2.0/fast/text-to-video",
+    "bytedance/seedance-2.0/text-to-video",
+    "fal-ai/kling-video/v2.1/master/text-to-video",
+    "fal-ai/wan/v2.2-a14b/text-to-video",
+  ])("lists only prompt generation and rejects both image forms on %s", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["generate"]);
+    for (const role of [undefined, "first_frame"] as const) {
+      const inputImages = [{ url: "https://example.com/frame.png", role }];
+      await expect(
+        generateRuntimeVideo(
+          { cfg: {}, modelOverride: `fal/${model}`, prompt: "Animate this", inputImages },
+          runtimeWithProvider(provider),
+        ),
+      ).rejects.toThrow(/does not support image-to-video generation/u);
+      await expectRejected({ model, inputImages }, "does not support reference images");
+    }
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "bytedance/seedance-2.0/fast/image-to-video",
+    "bytedance/seedance-2.0/image-to-video",
+    "fal-ai/wan/v2.2-a14b/image-to-video",
+  ])("requires a starting image for %s and skips it for prompt-only fallback", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["imageToVideo"]);
+    await expectRejected({ model }, "requires a starting image");
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+    const fallback = model.replace("/image-to-video", "/text-to-video");
+    const video = { primary: `fal/${model}`, fallbacks: [`fal/${fallback}`] };
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: { agents: { defaults: { mediaModels: { video } } } },
+        prompt: "Animate this",
+        autoProviderFallback: false,
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${fallback}`);
+    expect(getSubmitBody()).toEqual({ prompt: "Animate this" });
+  });
+
+  it("preserves explicit first-frame forwarding for an unlisted endpoint", async () => {
+    const provider = buildFalVideoGenerationProvider();
+    const image = "https://example.com/frame.png";
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: {},
+        modelOverride: "fal/fal-ai/unlisted/text-to-video",
+        prompt: "Animate this",
+        inputImages: [{ url: image, role: "first_frame" }],
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(getSubmitBody()).toMatchObject({ image_url: image });
   });
 
   it("rejects HeyGen reference images before direct provider submission", async () => {
@@ -187,6 +265,35 @@ describe("fal video generation provider", () => {
         generate_audio: true,
       },
     })),
+    ...(
+      [
+        ["2.0/mini", "1080P", "720p", "15"],
+        ["2.0/us", "4K", "4k", "15"],
+        ["2.5", "4K", "4k", "30"],
+        ["2.5/flash", "1080P", "720p", "30"],
+        ["2.5/us", "4K", "4k", "30"],
+        ["2.6", "480P", "720p", "30"],
+        ["2.6/flash", "1080P", "1080p", "30"],
+      ] as const
+    ).flatMap(([version, resolution, sentResolution, sentDuration]) =>
+      ["text-to-video", "image-to-video"].map((mode) => {
+        const image = mode === "image-to-video";
+        const fixedFraming = image && !version.startsWith("2.0");
+        return {
+          model: `bytedance/seedance-${version}/${mode}`,
+          image,
+          ignored: fixedFraming ? ["size", "aspectRatio"] : ["size"],
+          resolution,
+          durationSeconds: 30,
+          controls: {
+            ...(fixedFraming ? {} : { aspect_ratio: "16:9" }),
+            resolution: sentResolution,
+            duration: sentDuration,
+            generate_audio: true,
+          },
+        };
+      }),
+    ),
   ])(
     "maps supported controls and reports ignored overrides for $model",
     async ({ model, ignored, controls, image, resolution = "480P", durationSeconds = 8 }) => {
@@ -317,7 +424,10 @@ describe("fal video generation provider", () => {
     mockQueueResult(payload);
     fetchGuardMock.mockResolvedValueOnce(releasedVideo());
 
-    const result = await generateVideo({ model: "fal-ai/wan/v2.2-a14b/image-to-video" });
+    const result = await generateVideo({
+      model: "fal-ai/wan/v2.2-a14b/image-to-video",
+      inputImages: references("image", 1),
+    });
 
     expect(result.videos[0]?.url).toBe(rawVideoUrl);
     expect(result.metadata).toEqual({
@@ -374,14 +484,29 @@ describe("fal video generation provider", () => {
     await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
   });
 
-  it.each([{}, { status: "ALMOST_DONE" }])("rejects status %j immediately", async (response) => {
+  it.each([
+    [{}, "fal video generation response malformed"],
+    [{ status: "ALMOST_DONE" }, "fal video generation response malformed"],
+    [{ status: "COMPLETED", error: "The image link has expired." }, "The image link has expired."],
+  ])("rejects status %j immediately", async (response, message) => {
     mockFalProviderRuntime();
     fetchGuardMock
       .mockResolvedValueOnce(releasedJson(queueSubmission))
       .mockResolvedValueOnce(releasedJson(response));
 
-    await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
+    await expect(generateVideo()).rejects.toThrow(message);
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the submitted request when a status check times out", async () => {
+    mockFalProviderRuntime();
+    fetchGuardMock
+      .mockResolvedValueOnce(releasedJson(queueSubmission))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+
+    await expect(generateVideo()).rejects.toThrow(
+      "fal video generation request req-123: request timed out (last status: unknown)",
+    );
   });
 
   it("caps oversized fal queue operation deadlines", async () => {
@@ -397,7 +522,7 @@ describe("fal video generation provider", () => {
 
     await expectRejected(
       { timeoutMs: Number.MAX_SAFE_INTEGER },
-      "fal video generation did not finish in time (last status: IN_PROGRESS)",
+      "fal video generation request req-123 did not finish in time (last status: IN_PROGRESS)",
     );
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
@@ -456,11 +581,15 @@ describe("fal video generation provider", () => {
     },
   );
 
-  it("submits Seedance 2 reference-to-video requests with image, video, and audio URLs", async () => {
+  it.each([
+    referenceModel,
+    "bytedance/seedance-2.0/mini/reference-to-video",
+    "bytedance/seedance-2.5/flash/reference-to-video",
+  ])("submits image, video, and audio URLs to %s", async (model) => {
     mockCompletedFalVideoJob(releasedVideo(), { seed: 1234 });
 
     const result = await generateVideo({
-      model: referenceModel,
+      model,
       prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
       durationSeconds: 8,
       aspectRatio: "9:16",
@@ -480,7 +609,7 @@ describe("fal video generation provider", () => {
       ],
     });
 
-    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${referenceModel}`);
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
     expect(getSubmitBody()).toEqual({
       prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
       image_urls: [

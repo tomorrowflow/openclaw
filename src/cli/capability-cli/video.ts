@@ -1,16 +1,13 @@
 import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { extensionForMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import {
   parseStrictFiniteNumber,
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
-import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
@@ -75,7 +72,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
         const { readResponseWithLimit } = await import("../../infra/http-body.js");
         const { resolveGeneratedMediaMaxBytes } =
           await import("../../media/configured-max-bytes.js");
-        const { publishOutputFileAtomically, writeOutputAsset } =
+        const { publishOutputAssetFile, resolveOutputAssetTarget, writeOutputAsset } =
           await import("../media-output.js");
         requireProviderModelOverride(model);
         const { cfg, agentDir } = await resolveLocalCapabilityAgent({
@@ -148,19 +145,17 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                 );
                 const response = download.response;
                 if (output && response.body) {
-                  const mimeType = normalizeMimeType(video.mimeType);
-                  const ext =
-                    extensionForMime(mimeType) ||
-                    path.extname(video.fileName ?? "") ||
-                    path.extname(output);
-                  const resolvedOutput = resolveFilesystemPath(output);
-                  const parsed = path.parse(resolvedOutput);
-                  const filePath =
-                    result.videos.length <= 1
-                      ? path.join(parsed.dir, `${parsed.name}${ext}`)
-                      : path.join(parsed.dir, `${parsed.name}-${String(index + 1)}${ext}`);
-                  const size = await publishOutputFileAtomically({
-                    filePath,
+                  const target = await resolveOutputAssetTarget({
+                    outputPath: output,
+                    mimeType: video.mimeType,
+                    originalFilename: video.fileName,
+                    outputIndex: index,
+                    outputCount: result.videos.length,
+                  });
+                  const size = await publishOutputAssetFile({
+                    outputPath: output,
+                    filePath: target.filePath,
+                    noClobber: target.isDerivedTarget,
                     writeTemp: async (tempPath) => {
                       await pipeline(
                         Readable.fromWeb(
@@ -177,7 +172,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                       return writtenSize;
                     },
                   });
-                  return { path: filePath, mimeType: video.mimeType, size };
+                  return { path: target.filePath, mimeType: video.mimeType, size };
                 }
                 const videoMaxBytes = resolveGeneratedMediaMaxBytes(cfg, "video");
                 videoBuffer = await readResponseWithLimit(response, videoMaxBytes, {
@@ -203,6 +198,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
               outputIndex: index,
               outputCount: result.videos.length,
               subdir: "generated",
+              noClobberDerived: true,
             });
           }),
         );

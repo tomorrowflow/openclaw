@@ -1,4 +1,5 @@
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import { KNOWLEDGE_CONVERSATION_SCRIBE } from "../agents/knowledge-scribe-scope.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
@@ -9,7 +10,7 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import { hasTransferredCronOwner } from "./human-owner.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -68,7 +69,7 @@ type ScheduledAutomationsScope =
   | Readonly<{ scope: "none" }>;
 
 type ScheduledToolPolicy = Readonly<{
-  allow?: readonly string[];
+  allow?: ToolGrant<readonly string[]>;
   policy?: CronScheduledToolPolicy;
   callerOrigin: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
@@ -126,7 +127,7 @@ type LiveScheduledParentRow = Readonly<{
   archived: boolean;
   workspaceDir?: string;
   cwd?: string;
-  worktree?: Readonly<{ path: string; exists: boolean }>;
+  worktree?: Readonly<{ path: string }>;
   sandboxRequired: boolean;
 }>;
 
@@ -139,12 +140,13 @@ export type ScheduledAdmissionFacts = Readonly<{
   agentMainSessionKey: string;
   agentSandboxMode: "off" | "non-main" | "all";
   creatorRoleSandbox?: "required";
-  resolvedToolsAllow?: readonly string[];
+  resolvedToolsAllow?: ToolGrant<readonly string[]>;
   parentRow?: ScheduledParentRowFacts;
   requesterCheck?: Readonly<{ owner: boolean }>;
+  operatorGrant?: Pick<TurnGrant, "owner">;
 }>;
 
-type ScheduledParentUnavailableReason = "removed" | "archived" | "worktree-missing";
+type ScheduledParentUnavailableReason = "removed" | "archived";
 
 export type ScheduledExecutionContextResult =
   | Readonly<{ status: "ready"; facts: ScheduledExecutionFacts }>
@@ -152,7 +154,6 @@ export type ScheduledExecutionContextResult =
       status: "pause";
       reason: ScheduledParentUnavailableReason;
       parentSessionKey: string;
-      worktreePath?: string;
     }>
   | Readonly<{ status: "fail"; error: string }>;
 
@@ -279,28 +280,30 @@ function resolveAuthority(
     basis,
     ...(admissionSource ? { admissionSource } : {}),
   });
+  if (facts.trigger === "cron" && facts.operatorGrant) {
+    return withSource(facts.operatorGrant.owner, "operator-source");
+  }
   if (facts.trigger === "cron" && job.operatorSource) {
     return withSource(facts.requesterCheck?.owner === true, "operator-source");
   }
-  if (facts.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
-    const owner = facts.requesterCheck?.owner === true;
-    return withSource(owner, owner ? "profile-role" : "none");
-  }
-  if (principal.kind === "parent") {
-    const { requester } = principal;
+  if (facts.trigger === "cron") {
+    const requester = resolveScheduledRequester(job);
     if (requester.kind === "unknown") {
-      return job.scheduledToolPolicy?.mode === "trusted"
-        ? withSource(true, "trusted-policy")
-        : withSource(false, "none");
+      if (principal.kind === "parent") {
+        return job.scheduledToolPolicy?.mode === "trusted"
+          ? withSource(true, "trusted-policy")
+          : withSource(false, "none");
+      }
+    } else {
+      const owner = facts.requesterCheck?.owner === true;
+      const basis =
+        requester.kind === "operator-source"
+          ? "operator-source"
+          : requester.kind === "channel"
+            ? "channel-owner"
+            : "profile-role";
+      return withSource(owner, owner ? basis : "none");
     }
-    const owner = facts.requesterCheck?.owner === true;
-    const basis =
-      requester.kind === "operator-source"
-        ? "operator-source"
-        : requester.kind === "channel"
-          ? "channel-owner"
-          : "profile-role";
-    return withSource(owner, owner ? basis : "none");
   }
   if (principal.kind === "unbound-parent" || principal.kind === "operator") {
     return withSource(true, "legacy");
@@ -319,7 +322,7 @@ function resolveAutomationsScope(
   job: BuilderJob,
   principal: ScheduledPrincipal,
   authority: ScheduledAuthority,
-  allow: readonly string[] | undefined,
+  allow: ToolGrant<readonly string[]> | undefined,
 ): ScheduledAutomationsScope {
   if (!isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow)) {
     return { scope: "none" };
@@ -381,14 +384,6 @@ export function buildScheduledExecutionContext(
     return bound;
   }
   const { principal, liveRow } = bound;
-  if (liveRow?.worktree && !liveRow.worktree.exists && principal.kind === "parent") {
-    return {
-      status: "pause",
-      reason: "worktree-missing",
-      parentSessionKey: principal.parent.sessionKey,
-      worktreePath: liveRow.worktree.path,
-    };
-  }
 
   const placement = resolvePlacement(job, principal);
   const authority = resolveAuthority(job, principal, facts);

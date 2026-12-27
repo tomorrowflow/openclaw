@@ -3,6 +3,7 @@
 // not keep handing the retired bridge to later turns.
 import http from "node:http";
 import { describe, expect, it } from "vitest";
+import type { BrowserBridge } from "../../plugin-sdk/browser-bridge.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { createSandboxBrowserTestHarness } from "./browser.create.test-helpers.js";
 
@@ -18,7 +19,7 @@ describe("ensureSandboxBrowser cached bridge plugin generation", () => {
 
   // Matches the running container and the requested policy, so the only thing
   // that can invalidate reuse is the owning plugin instance.
-  function reusableBridge() {
+  function reusableBridge(): BrowserBridge {
     return {
       server: { listening: true } as never,
       port: 19000,
@@ -33,9 +34,8 @@ describe("ensureSandboxBrowser cached bridge plugin generation", () => {
           cdpIsLoopback: true,
           cdpPortRangeStart: 18800,
           cdpPortRangeEnd: 18899,
-          extensionRelayDefaultPort: 18799,
-          extensionRelayPorts: {},
           remoteCdpTimeoutMs: 1500,
+          actionTimeoutMs: 60_000,
           remoteCdpHandshakeTimeoutMs: 3000,
           localLaunchTimeoutMs: 15_000,
           localCdpReadyTimeoutMs: 8_000,
@@ -84,6 +84,7 @@ describe("ensureSandboxBrowser cached bridge plugin generation", () => {
     try {
       harness.BROWSER_BRIDGES.set("session:test", {
         bridge: instance.adopt(reusableBridge()),
+        scopeKey: "session:test",
         containerName: CONTAINER_NAME,
         authToken: "test-bridge-token",
       });
@@ -105,6 +106,7 @@ describe("ensureSandboxBrowser cached bridge plugin generation", () => {
     const instance = new PluginInstance("browser");
     const cached = {
       bridge: instance.adopt({ ...reusableBridge(), server }),
+      scopeKey: "session:test",
       containerName: CONTAINER_NAME,
       authToken: "test-bridge-token",
     };

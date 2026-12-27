@@ -6,8 +6,13 @@ import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js"
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
+import type {
+  SessionEditorMediaRef,
+  SessionMessageCutMutationResult,
+} from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
+import { buildSessionForkSource } from "./session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import { buildSessionCreationStamp } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
@@ -18,6 +23,7 @@ import type {
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
+  relinkSelectedTranscriptEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -356,12 +362,8 @@ function buildMessageCutSessionEntry(
     endedAt: undefined,
     runtimeMs: undefined,
     status: undefined,
-    inputTokens: undefined,
-    outputTokens: undefined,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-    estimatedCostUsd: undefined,
-    promptCacheExpiresAt: undefined,
+    ...SESSION_RUN_USAGE_CLEAR_PATCH,
+    idleSummary: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,
     totalTokensVersion: undefined,
@@ -384,11 +386,10 @@ function buildMessageCutSessionEntry(
     abortCutoffTimestamp: undefined,
     ...(forked
       ? {
-          forkSource: {
-            sessionKey: params.canonicalSourceKey,
-            sessionId: currentEntry.sessionId,
-            entryId: params.entryId,
-          },
+          forkSource: buildSessionForkSource(
+            { sessionKey: params.canonicalSourceKey, entry: currentEntry },
+            params.entryId,
+          ),
           parentSessionKey: params.canonicalSourceKey,
           ...(currentEntry.communication
             ? { communication: { ...currentEntry.communication } }
@@ -413,8 +414,10 @@ function readMessageCutEditorFields(message: Record<string, unknown> | undefined
   }
   const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
   const { attachments, incomplete } = extractEditorAttachments(message.content);
-  const media = asRecord(message["__openclaw"])?.media;
-  const editorMediaRefs = extractEditorMediaRefs(media);
+  const metadata = asRecord(message["__openclaw"]);
+  const media = metadata?.media;
+  const revision = asRecord(metadata?.chatSendRuntime)?.recordingRevision;
+  const editorMediaRefs = extractEditorMediaRefs(media, revision);
   return {
     ...(editorText ? { editorText } : {}),
     ...(attachments.length ? { editorAttachments: attachments } : {}),
@@ -447,11 +450,7 @@ function resolveForkPrefix(
   const prefix: TranscriptEvent[] = [];
   for (const node of activePath.slice(0, targetIndex)) {
     const entry = asRecord(node.entry);
-    prefix.push(
-      entry && entry.parentId !== node.parentId
-        ? { ...entry, parentId: node.parentId }
-        : node.entry,
-    );
+    prefix.push(entry ? relinkSelectedTranscriptEntry(entry, node.parentId) : node.entry);
   }
   return {
     status: "cut",
@@ -495,11 +494,12 @@ function extractEditorAttachments(content: unknown) {
 
 function extractEditorMediaRefs(
   media: unknown,
-): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
+  revision: unknown,
+): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
-  const refs = media.flatMap((entry) => {
+  const refs = media.flatMap<SessionEditorMediaRef>((entry) => {
     const record = asRecord(entry);
     const mediaUrl = typeof record?.url === "string" ? record.url.trim() : undefined;
     const mediaPath =
@@ -517,6 +517,15 @@ function extractEditorMediaRefs(
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+            ...(record?.origin === "file" || record?.origin === "paste"
+              ? { origin: record.origin }
+              : {}),
+            ...(record?.nativeAudio === true && record.audioUpload !== true
+              ? {
+                  nativeAudio: true as const,
+                  ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+                }
+              : {}),
           },
         ]
       : [];

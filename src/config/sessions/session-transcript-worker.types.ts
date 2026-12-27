@@ -9,10 +9,6 @@ import type { SkillCommandSpec } from "../../skills/types.js";
 import type { AgentCreationClaimWitness } from "../../state/agent-creation-claim.js";
 import type { OpenClawAgentDatabaseReadValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import type { VoiceSessionMatch } from "../../talk/client-voice-session-store.js";
-import type {
-  TrajectoryRetentionWorkerInput,
-  TrajectoryRuntimeRetentionPlan,
-} from "../../trajectory/runtime-retention.contract.js";
 import type { SqliteTrajectoryRuntimeReadScope } from "../../trajectory/runtime-store.contract.js";
 import type { TrajectoryEvent } from "../../trajectory/types.js";
 import type {
@@ -211,6 +207,8 @@ export type SessionTranscriptHistoryWorkerInput = {
   request: SessionHistoryWorkerRequest;
   target: Omit<PreparedSessionHistoryReadTarget, "database">;
   admission?: UserTurnTranscriptAdmissionReceipt;
+  /** Set only while the request is traced; the reply then carries `readAt`. */
+  timed?: true;
 };
 
 export type SessionPreviewWorkerInput = {
@@ -334,7 +332,12 @@ export type SessionHistoryWorkerInput =
   | AgentToolUsageReadInput
   | AgentToolUsageImportReadInput
   | SessionRetirementReadWorkerInput
-  | TrajectoryRetentionWorkerInput
+  | {
+      kind: "trajectory-log-source";
+      database: { agentId: string; path: string };
+      sessionId?: string;
+      env: NodeJS.ProcessEnv;
+    }
   | TrajectoryEventsWorkerInput
   | SessionCleanupReadInput
   | BoardSnapshotWorkerInput
@@ -361,6 +364,8 @@ export type SessionHistoryWorkerInput =
       database: { agentId: string; path: string };
       env: NodeJS.ProcessEnv;
       beforeMs: number;
+      cleanupIdleFingerprint?: string;
+      deferIdlePageReclamation: boolean;
     }
   | {
       kind: "session-maintenance-usage";
@@ -439,6 +444,7 @@ export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
   diagnosticOperation?: string;
+  onReadTiming?: (timing: SessionHistoryReadTiming) => void;
 };
 
 export type SessionHistoryWorkerPreparedInput =
@@ -459,11 +465,13 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
       kind: "session-retirement-read";
       result: SessionRetirementReadResult;
     };
-    "trajectory-events": { kind: "trajectory-events"; events: TrajectoryEvent[] };
-    "trajectory-retention": {
-      kind: "trajectory-retention";
-      plan: TrajectoryRuntimeRetentionPlan;
+    "trajectory-log-source": {
+      kind: "trajectory-log-source";
+      source: ReturnType<
+        typeof import("../../trajectory/runtime-log-source.worker.js").readTrajectoryLogSource
+      >;
     };
+    "trajectory-events": { kind: "trajectory-events"; events: TrajectoryEvent[] };
     "session-cleanup": SessionCleanupReadResult;
     "transcript-raw-delta": {
       kind: "transcript-raw-delta";
@@ -605,9 +613,13 @@ export type SessionTranscriptWorkerError =
   | SessionTranscriptWorkerReadError
   | { kind: "delta-visibility"; partial: SessionHistoryDelta };
 
+/** When the worker started and finished a read, on the clock shared by all threads. */
+export type SessionHistoryReadTiming = { startedAt: number; endedAt: number };
+
 export type SessionTranscriptWorkerSuccess<Value> = {
   ok: true;
   value: Value;
+  readAt?: SessionHistoryReadTiming;
   closedHistoryDatabase?: SessionTranscriptHistoryWorkerInput["database"];
 };
 
@@ -616,6 +628,7 @@ export type SessionTranscriptWorkerReply<Kind extends keyof SessionTranscriptWor
   | {
       ok: false;
       error: SessionTranscriptWorkerError;
+      readAt?: SessionHistoryReadTiming;
     };
 
 type SessionHistoryReader<
@@ -649,11 +662,8 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     probeTranscriptFacts: CancellableSessionHistoryReader<"transcript-facts-probe", "result">;
     readAgentToolUsageImport: SessionHistoryReader<"agent-tool-usage-import", "scan">;
     readRetirement: CancellableSessionHistoryReader<"session-retirement-read", "result">;
+    readTrajectoryLogSource: CancellableSessionHistoryReader<"trajectory-log-source", "source">;
     readTrajectoryEvents: CancellableSessionHistoryReader<"trajectory-events", "events">;
-    readTrajectoryRetention: (
-      input: Omit<TrajectoryRetentionWorkerInput, "kind" | "database">,
-      options: { signal?: AbortSignal; timeoutMs: number },
-    ) => Promise<TrajectoryRuntimeRetentionPlan>;
     readCleanup: SessionHistoryReader<"session-cleanup">;
     readRawDelta: CancellableSessionHistoryReader<"transcript-raw-delta", "result">;
     readVisibleDelta: CancellableSessionHistoryReader<"transcript-visible-delta", "result">;
@@ -696,6 +706,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     run: (
       prepare: () => Omit<SessionTranscriptHistoryWorkerInput, "database">,
       inputBytes: number,
+      onReadTiming?: (timing: SessionHistoryReadTiming) => void,
     ) => Promise<SessionHistoryWorkerResult>;
     readPreview: SessionHistoryReader<"session-preview", "items">;
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
@@ -726,6 +737,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readStoreSummary: SessionHistoryReader<"session-store-summary", "summary">;
     readEntryResult: (
       input: Parameters<SessionHistoryReader<"session-entry-read">>[0],
+      signal?: AbortSignal,
     ) => Promise<
       Result<SessionEntryReadWorkerResult["entry"], unknown> &
         Pick<SessionEntryReadWorkerResult, "source" | "facts">

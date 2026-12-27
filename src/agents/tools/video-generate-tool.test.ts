@@ -565,7 +565,7 @@ describe("createVideoGenerateTool", () => {
   });
 
   it.each(["qa-primary/primary-v1", "primary-v1"])(
-    "tries %s before attributing detached fallback delivery to the successful provider",
+    "attributes fallback delivery and retries %s when explicitly requested",
     verifyFallbackDelivery,
   );
 
@@ -688,7 +688,22 @@ describe("createVideoGenerateTool", () => {
       model: "fallback-v1",
       status: "succeeded",
     });
-    expect(primary.generateVideo).toHaveBeenCalledOnce();
+    expect((await executeVideo(tool)).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-fallback",
+    });
+    vi.mocked(primary.generateVideo).mockResolvedValueOnce({
+      model: "primary-v1-normalized",
+      videos: [videoAsset("video", "primary.mp4")],
+    });
+    const retry = await executeVideo(tool, { model: primaryRef });
+    expect(retry.details).toMatchObject({ status: "started" });
+    await settlement.wait(2);
+    expect((await executeVideo(tool, { model: primaryRef })).details).toMatchObject({
+      duplicateGuard: true,
+      provider: "qa-primary",
+    });
+    expect(primary.generateVideo).toHaveBeenCalledTimes(2);
     expect(fallback.generateVideo).toHaveBeenCalledOnce();
   }
 
@@ -802,6 +817,18 @@ describe("createVideoGenerateTool", () => {
       message: "Duration normalized: requested 5s; used 6s.",
     },
     {
+      name: "provider duration adjustment",
+      output: { metadata: { requestedDurationSeconds: 12, normalizedDurationSeconds: 10 } },
+      args: { durationSeconds: 12 },
+      details: {
+        durationSeconds: 10,
+        requestedDurationSeconds: 12,
+        attachments: [expect.objectContaining({ durationMs: 10000 })],
+      },
+      absent: ["supportedDurationSeconds"],
+      message: "Duration normalized: requested 12s; used 10s.",
+    },
+    {
       name: "changed aspect ratio",
       output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
       args: { aspectRatio: "1:1" },
@@ -909,6 +936,35 @@ describe("createVideoGenerateTool", () => {
     expect(text).toContain(
       "model image-video: modes=imageToVideo, maxInputImages=1, maxDurationSeconds=15, supportedDurationSeconds=5/10/15, resolution, aspectRatio",
     );
+  });
+
+  it("lists only the input limits and options accepted by each video mode", async () => {
+    mockProvider({
+      defaultModel: "text",
+      models: ["text", "image", "video"],
+      capabilities: {
+        providerOptions: { draft: "boolean" },
+        generate: { maxVideos: 3, maxInputAudios: 2, providerOptions: {} },
+        imageToVideo: { enabled: true, maxInputImages: 1, providerOptions: { seed: "number" } },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+      },
+      catalogByModel: {
+        text: { modes: ["generate"] },
+        image: { modes: ["imageToVideo"] },
+        video: { modes: ["videoToVideo"] },
+      },
+    });
+
+    const { text } = await executeVideo("video-plugin/text", { action: "list" });
+    const models = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("model "));
+    expect(models).toEqual([
+      "model text: modes=generate, maxVideos=3, maxInputAudios=2",
+      "model image: modes=imageToVideo, maxInputImages=1, providerOptions={seed:number}",
+      "model video: modes=videoToVideo, maxInputVideos=1, providerOptions={draft:boolean}",
+    ]);
   });
 
   const invalidProviderOptions =

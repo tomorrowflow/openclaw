@@ -7,8 +7,6 @@ import { resolveFilesystemPath } from "../infra/home-dir.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { publishOutputFileAtomically } from "./output-file.runtime.js";
 
-export { publishOutputFileAtomically };
-
 export type MediaInputFile = {
   path: string;
   realPath: string;
@@ -27,7 +25,7 @@ type OutputAssetParams = {
   noClobberDerived?: boolean;
 };
 
-async function resolveOutputAssetTarget(params: {
+export async function resolveOutputAssetTarget(params: {
   outputPath: string;
   buffer?: Buffer;
   mimeType?: string;
@@ -68,7 +66,7 @@ async function resolveOutputAssetTarget(params: {
   };
 }
 
-async function publishOutputAssetFile<T>(params: {
+export async function publishOutputAssetFile<T>(params: {
   outputPath: string;
   filePath: string;
   noClobber: boolean;

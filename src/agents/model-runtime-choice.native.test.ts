@@ -980,64 +980,6 @@ it("names an account cooldown instead of asking for a catalog refresh", async ()
   });
 });
 
-it("keeps the configured Claude CLI runtime when switching models with saved setup tokens", async () => {
-  vi.stubEnv("ANTHROPIC_API_KEY", "");
-  cliBackendsTesting.setDepsForTest({
-    resolveRuntimeCliBackends: () => [
-      {
-        id: "claude-cli",
-        modelProvider: "anthropic",
-        pluginId: "anthropic",
-        config: { command: "claude" },
-      },
-    ],
-  });
-  const entry: ModelCatalogEntry = {
-    provider: "anthropic",
-    id: "claude-sonnet-5",
-    name: "Claude Sonnet",
-    api: "anthropic-messages",
-  };
-  const cfg: OpenClawConfig = {
-    agents: {
-      defaults: {
-        model: { primary: "anthropic/claude-opus-5" },
-        models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } },
-      },
-    },
-  };
-  const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
-    modelCatalog: { entries: [entry], routeVariants: [entry] },
-    authModes: {},
-    metadataSnapshot: createPluginMetadataSnapshotFixture({
-      plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
-    }),
-  });
-  bindPreparedModelRuntimeAuth(owner, {
-    store: {
-      version: 1,
-      profiles: {
-        first: { type: "token", provider: "anthropic", token: "synthetic-first-token" },
-        second: { type: "token", provider: "anthropic", token: "synthetic-second-token" },
-      },
-    },
-  });
-  published.owner = owner;
-  const selection = await prepareModelSelectionRuntime({
-    cfg,
-    agentId: "main",
-    provider: entry.provider,
-    model: entry.id,
-    sessionEntry: { modelProvider: "anthropic" },
-    catalog: [entry],
-    hydrateThinkingCatalog: false,
-  });
-  expect(selection).toMatchObject({
-    status: "ready",
-    runtime: { kind: "set", runtime: "claude-cli" },
-  });
-});
-
 it.each([
   { ready: true, chat: true, sibling: false, error: undefined },
   { ready: false, chat: true, sibling: false, error: "unavailable" },

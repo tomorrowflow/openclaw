@@ -34,7 +34,6 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
-  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -161,6 +160,10 @@ export type CronServiceDeps = {
     sessionKey?: string;
     agentId?: string;
   }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+  resumeOpenClawIdSuspension?: () => Promise<void>;
+  retiringOpenClawIdLineage?: () =>
+    | import("./openclaw-id-impact.js").OpenClawIdScheduleLineage
+    | undefined;
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,
@@ -200,6 +203,7 @@ export type CronServiceDeps = {
   restoreDeferredSessionEvents?: (
     job: CronStoredJob,
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => Promise<(() => Promise<void>) | undefined>;
   deferredNoticeWarning?: (
     previous: CronStoredJob,
@@ -230,6 +234,7 @@ export type CronServiceDeps = {
     admissionSource?: AdmittedRunContext["admissionSource"];
     message: string;
     abortSignal?: AbortSignal;
+    onSessionAbort?: (reason: Error) => void;
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onPotentialSideEffects?: () => void;
@@ -242,7 +247,6 @@ export type CronServiceDeps = {
       CronRunDeliveryResult & {
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
-        scriptEvidence?: CronScriptEvidence;
       }
   >;
   runSessionEvent?: (params: {
@@ -327,6 +331,7 @@ export type CronServiceDeps = {
   failureRepairTimeoutMs?: number;
   runCronFailureRepair?: (request: CronFailureRepairRequest) => Promise<void>;
   onEvent?: (evt: CronEvent, context?: CronEventContext) => void;
+  stopSuspendedWatcher?: (job: CronStoredJob) => Promise<void>;
   onDefinitionChange?: (previous: CronJob | undefined, next: CronJob | undefined) => void;
   onProvisionedJobsReloaded?: () => Promise<void>;
 };
@@ -334,6 +339,7 @@ export type CronServiceDeps = {
 export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
+  onAccepted?: () => void;
   timeoutMs: number;
   agentId?: string;
   sessionKey: string;
@@ -568,7 +574,9 @@ export function emitCronDefinitionChanges(
       if (previousRevision === nextRevision) {
         inventoryChanged ||=
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
-          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
+          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId ||
+          previous.state.review?.reviewedAtMs !== next.state.review?.reviewedAtMs ||
+          Boolean(previous.state.review?.offer) !== Boolean(next.state.review?.offer);
         continue;
       }
     }
@@ -638,6 +646,7 @@ export type CronUpdateOptions = Pick<
   | "operatorSource"
   | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
+  | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "commitGuard"
@@ -652,6 +661,7 @@ export type CronUpdateOptions = Pick<
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
+  reauthorizeOpenClawId?: true;
   operatorSourceCaptured?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];

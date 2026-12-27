@@ -1,6 +1,6 @@
+import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   buildMediaGenerationNormalizationMetadata,
-  resolveClosestAspectRatio,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -203,6 +203,17 @@ async function runVideoGeneration(
         inputImageCount,
         inputVideoCount,
       });
+      const supportedImageRoles =
+        modeCapabilities?.supportedImageRoles ?? activeProvider.capabilities.supportedImageRoles;
+      const inputImages =
+        supportedImageRoles === undefined
+          ? params.inputImages
+          : params.inputImages?.map((image) => {
+              const role = image.role?.trim().toLowerCase();
+              return role && ["first_frame", "last_frame", "reference_image"].includes(role)
+                ? { ...image, role }
+                : image;
+            });
       const buildCapabilityFailure = (): string | undefined => {
         const label =
           activeProvider.catalogByModel?.[candidate.model]?.label ||
@@ -236,6 +247,12 @@ async function runVideoGeneration(
             return limit === 0
               ? `${label} does not support reference ${kind} inputs; skipping to avoid silent ${kind} drop`
               : `${label} supports at most ${limit} reference ${kind}(s), ${count} requested; skipping`;
+          }
+        }
+        for (const image of inputImages ?? []) {
+          const role = image.role;
+          if (role?.trim() && supportedImageRoles && !supportedImageRoles.includes(role)) {
+            return `${label} does not support image role ${role}. Choose a video model that supports this role.`;
           }
         }
         return undefined;
@@ -315,20 +332,8 @@ async function runVideoGeneration(
       }
 
       return async (attempts): Promise<GenerateVideoRuntimeResult> => {
-        // A supported explicit ratio takes precedence over an unsupported size hint.
-        const discardedSize =
-          params.size &&
-          params.aspectRatio &&
-          modeCapabilities?.supportsAspectRatio &&
-          !modeCapabilities.supportsSize &&
-          resolveClosestAspectRatio({
-            requestedAspectRatio: params.aspectRatio,
-            supportedAspectRatios: modeCapabilities.aspectRatios,
-          })
-            ? params.size
-            : undefined;
         const sanitized = resolveMediaGeometryOverrides({
-          size: discardedSize ? undefined : params.size,
+          size: params.size,
           aspectRatio: params.aspectRatio,
           resolution: params.resolution,
           capabilities: modeCapabilities,
@@ -336,9 +341,6 @@ async function runVideoGeneration(
           useAspectRatioForRequestedSize: true,
         });
         const ignoredOverrides: VideoGenerationIgnoredOverride[] = sanitized.ignoredOverrides;
-        if (discardedSize) {
-          ignoredOverrides.unshift({ key: "size", value: discardedSize });
-        }
         const normalization: VideoGenerationNormalization = sanitized.normalization;
         let { audio, watermark } = params;
         if (modeCapabilities && typeof audio === "boolean" && !modeCapabilities.supportsAudio) {
@@ -363,18 +365,6 @@ async function runVideoGeneration(
         } else if (durationSeconds !== undefined && supportedDurations) {
           durationSeconds = selectSupportedVideoDuration(durationSeconds, supportedDurations);
         }
-        if (
-          typeof requestedDurationSeconds === "number" &&
-          typeof durationSeconds === "number" &&
-          requestedDurationSeconds !== durationSeconds
-        ) {
-          normalization.durationSeconds = {
-            requested: requestedDurationSeconds,
-            applied: durationSeconds,
-            ...(supportedDurations?.length ? { supportedValues: supportedDurations } : {}),
-          };
-        }
-        const appliedNormalization = Object.keys(normalization).length ? normalization : undefined;
         const generationRequest: Parameters<typeof provider.generateVideo>[0] & {
           [SUPPORTED_DURATIONS_HINT]?: readonly number[];
         } = {
@@ -390,7 +380,7 @@ async function runVideoGeneration(
           durationSeconds,
           audio,
           watermark,
-          inputImages: params.inputImages,
+          inputImages,
           inputVideos: params.inputVideos,
           inputAudios: params.inputAudios,
           providerOptions: params.providerOptions,
@@ -400,6 +390,24 @@ async function runVideoGeneration(
           generationRequest[SUPPORTED_DURATIONS_HINT] = supportedDurations;
         }
         const result: VideoGenerationResult = await provider.generateVideo(generationRequest);
+        const appliedSize = result.metadata?.normalizedSize;
+        if (params.size && typeof appliedSize === "string") {
+          normalization.size = { requested: params.size, applied: appliedSize };
+        }
+        const appliedDurationSeconds =
+          asFiniteNumber(result.metadata?.normalizedDurationSeconds) ?? durationSeconds;
+        if (
+          typeof requestedDurationSeconds === "number" &&
+          typeof appliedDurationSeconds === "number" &&
+          requestedDurationSeconds !== appliedDurationSeconds
+        ) {
+          normalization.durationSeconds = {
+            requested: requestedDurationSeconds,
+            applied: appliedDurationSeconds,
+            ...(supportedDurations?.length ? { supportedValues: supportedDurations } : {}),
+          };
+        }
+        const appliedNormalization = Object.keys(normalization).length ? normalization : undefined;
         if (!Array.isArray(result.videos) || result.videos.length === 0) {
           throw new Error("Video generation provider returned no videos.");
         }

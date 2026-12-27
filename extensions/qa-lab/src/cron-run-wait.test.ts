@@ -8,7 +8,7 @@ const newRun = { ts: 180, status: "ok", summary: "new run" };
 const wait = (callGateway: WaitParams["callGateway"], overrides: Partial<WaitParams> = {}) =>
   waitForCronRunCompletion({
     callGateway,
-    jobId: "dreaming-job",
+    jobId: "scheduled-job",
     afterTs: 150,
     timeoutMs: 100,
     intervalMs: 0,
@@ -34,15 +34,14 @@ describe("waitForCronRunCompletion", () => {
     const callGateway = gateway()
       .mockResolvedValueOnce(olderRun)
       .mockResolvedValueOnce({ entries: [newRun] });
-    // Advance by completed requests, not by scheduler delays between polls.
     const clock = vi
       .spyOn(Date, "now")
       .mockImplementation(() => 1_000 + callGateway.mock.calls.length * 10);
     try {
       expect(await wait(callGateway)).toEqual(newRun);
       expect(callGateway).toHaveBeenCalledTimes(2);
-      expectCall(callGateway, 1, "dreaming-job", 100);
-      expectCall(callGateway, 2, "dreaming-job", 90);
+      expectCall(callGateway, 1, "scheduled-job", 100);
+      expectCall(callGateway, 2, "scheduled-job", 90);
     } finally {
       clock.mockRestore();
     }

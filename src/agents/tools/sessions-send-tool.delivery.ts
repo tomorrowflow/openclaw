@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { MessageInjectionWithdrawnError } from "../../auto-reply/reply/message-injection-authority.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
@@ -37,6 +39,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
+import { readAgentRunAbortCause } from "../run-termination.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
@@ -46,10 +49,12 @@ import {
 import {
   bindAgentToolGatewayRequest,
   callInProcessGatewayToolWithCreation,
+  getInProcessGatewayToolContext,
   hasInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
+import type { SessionsSendReplyDestination } from "./sessions-send-tool.types.js";
 
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -62,17 +67,27 @@ export function buildSessionsSendAgentParams(params: {
   idempotencyKey: string;
   nativeChild: boolean;
   inputProvenance: InputProvenance;
+  replyDestination?: SessionsSendReplyDestination;
 }) {
+  const destination = params.replyDestination;
   return {
     message: params.message,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     idempotencyKey: params.idempotencyKey,
-    deliver: false,
-    sourceReplyDeliveryMode: params.nativeChild
-      ? ("automatic" as const)
-      : ("message_tool_only" as const),
-    channel: INTERNAL_MESSAGE_CHANNEL,
+    deliver: destination !== undefined,
+    sourceReplyDeliveryMode:
+      params.nativeChild || destination || params.inputProvenance.kind === "external_user"
+        ? ("automatic" as const)
+        : ("message_tool_only" as const),
+    channel: destination?.channel ?? INTERNAL_MESSAGE_CHANNEL,
+    ...(destination
+      ? {
+          to: destination.to,
+          ...(destination.accountId ? { accountId: destination.accountId } : {}),
+          ...(destination.threadId ? { threadId: destination.threadId } : {}),
+        }
+      : {}),
     lane: resolveNestedAgentLaneForSession(params.sessionKey),
     inputProvenance: params.inputProvenance,
   };
@@ -165,7 +180,9 @@ type SessionsSendDeliveryParams = {
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   requestedSessionKey?: string;
+  workerMessageOwner?: string;
   allowActiveRunQueueDelivery?: boolean;
+  onSteerPending?: (pending: boolean) => void;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
   retainAcceptance?: boolean;
@@ -179,6 +196,8 @@ type SessionsSendDeliveryParams = {
     close: () => void;
   }>;
   mode?: "steer" | "followup";
+  /** Mode of a restricted sender whose request the target must run within. */
+  senderPermissionMode?: SessionPermissionMode;
 };
 
 export type SessionsSendStart =
@@ -208,6 +227,7 @@ const FALLBACK_STEER_REJECTIONS = new Set<
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
+  childReport?: true,
 ): Promise<SessionsSendStart | { fallbackSessionKey?: string }> {
   const caller = getGatewayToolCallerIdentity();
   const admittedCaller = Boolean(caller?.operationalRunInstance);
@@ -241,12 +261,12 @@ export async function trySessionsSendActiveRunDelivery(
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};
       }
+      const context = getInProcessGatewayToolContext(caller?.gatewayContextResolver);
+      const acceptedAt = Date.now();
       let accepted = false;
-      let assertSenderWrite =
-        inputProvenance.sourceSessionKey &&
-        inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
-          ? captureOwnedTranscriptSenderAssertion(inputProvenance.sourceSessionKey)
-          : undefined;
+      let assertSenderWrite = captureOwnedTranscriptSenderAssertion(
+        params.sessionStoreTarget.canonicalKey,
+      );
       let assertSessionWrite: (() => void) | undefined;
       const assertInputCurrent = () => {
         if (!accepted) {
@@ -271,11 +291,49 @@ export async function trySessionsSendActiveRunDelivery(
           options: {
             steeringMode: "all",
             debounceMs: 0,
+            ...(childReport ? { childReport } : {}),
+            onInputSubmitted: () => params.onSteerPending?.(true),
             onQueueAccepted: (value) => {
+              params.onSteerPending?.(false);
               if (value) {
                 accepted = true;
                 assertSenderWrite = undefined;
               }
+            },
+            onQueueSettled: (error, closeReason) => {
+              if (
+                !context ||
+                childReport ||
+                !accepted ||
+                !(error instanceof MessageInjectionWithdrawnError) ||
+                readAgentRunAbortCause(closeReason) !== "restart"
+              ) {
+                return;
+              }
+              const release = activeOperation.retainExecution();
+              void import("../../gateway/queued-chat-inputs.js")
+                .then(({ noticeUndeliveredSend }) =>
+                  noticeUndeliveredSend(
+                    context,
+                    {
+                      sessionKey: params.sessionStoreTarget.canonicalKey,
+                      agentId: params.sessionStoreTarget.agentId,
+                    },
+                    {
+                      provenance: inputProvenance,
+                      sourceAgentId: caller?.agentId,
+                      inputId: buildRunUserTurnIdempotencyKey(params.runId),
+                      runId: params.runId,
+                      acceptedAt,
+                    },
+                  ),
+                )
+                .catch((cause: unknown) =>
+                  context.logGateway.warn(
+                    `Could not record a withdrawn steering notice: ${String(cause)}`,
+                  ),
+                )
+                .finally(release);
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
             waitForTranscriptCommit: false,
@@ -284,6 +342,14 @@ export async function trySessionsSendActiveRunDelivery(
               input: {
                 text: messageText,
                 provenance: inputProvenance,
+                ...(params.workerMessageOwner
+                  ? {
+                      sender: {
+                        id: params.workerMessageOwner,
+                        identity: { type: "profile", id: params.workerMessageOwner },
+                      },
+                    }
+                  : {}),
                 ...(requesterOrigin ? { requesterOrigin } : {}),
                 ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
                 idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
@@ -369,6 +435,7 @@ export async function recordSessionsSendForRequester(
   const active = await trySessionsSendActiveRunDelivery(
     { ...params, mode: undefined, allowActiveRunQueueDelivery: true },
     true,
+    true,
   );
   if ("ok" in active) {
     return active.ok ? accepted("steered") : active.result;
@@ -451,13 +518,17 @@ export async function startSessionsSendAgentRun(
       admissionPending?: boolean;
     }>({
       method: "agent",
-      ...(caller && selection.requesterOrigin
+      ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
             agentToolCaller: {
               agentId: caller.agentId,
               sessionKey: caller.sessionKey,
               runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
+              workerMessageOwner: params.workerMessageOwner,
+              ...(params.senderPermissionMode
+                ? { senderPermissionMode: params.senderPermissionMode }
+                : {}),
             },
           }
         : {}),

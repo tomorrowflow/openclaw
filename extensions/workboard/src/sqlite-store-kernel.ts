@@ -35,6 +35,10 @@ import type {
 import { WorkboardSqliteAttachmentStore } from "./sqlite-store-attachments.js";
 import { WorkboardSqliteChangelogStore } from "./sqlite-store-changelog.js";
 import {
+  readLifecycleCandidateIds,
+  readLifecycleEventCandidateIds,
+} from "./sqlite-store-lifecycle-reads.js";
+import {
   findCardIdsByPrefix,
   jsonValue,
   loadCardChildRows,
@@ -291,6 +295,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
     return scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
+      scope?.kind === "lifecycle" ||
+      scope?.kind === "lifecycle-event" ||
       (scope?.kind === "page" && scope.sessionKey !== undefined)
       ? runEngineStoreReadSnapshot(this.db, () => this.readEntries(scope))
       : this.readEntries(scope);
@@ -354,6 +360,18 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       );
     } else if (scope?.kind === "session-links") {
       const ids = readSessionLinkedCardIds(this.db, scope);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle") {
+      const ids = readLifecycleCandidateIds(this.db, scope.boardId);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle-event") {
+      const ids = readLifecycleEventCandidateIds(this.db, scope);
       if (ids.length === 0) {
         return [];
       }

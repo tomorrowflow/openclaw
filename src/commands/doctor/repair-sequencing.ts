@@ -20,6 +20,7 @@ import {
   type PluginMetadataSnapshot,
 } from "../../plugins/plugin-metadata-snapshot.js";
 import { prepareProviderModelPolicySurfaces } from "../../plugins/provider-model-routes.js";
+import { isPluginInstallRecordUpdateSource } from "../../plugins/update-source.js";
 import { repairMergedGatewayOwnerProfile } from "../../state/user-profiles-owner-migration.js";
 import { migrateLegacyTailscaleProfileIdentities } from "../../state/user-profiles-tailscale-migration.js";
 import {
@@ -73,6 +74,7 @@ import { isUpdatePackageSwapInProgress } from "./shared/update-phase.js";
 export async function runDoctorRepairSequence(params: {
   state: DoctorConfigMutationState;
   doctorFixCommand: string;
+  requestText?: (message: string) => Promise<string | undefined>;
   modelReplacements?: readonly import("./shared/model-replacement.js").DoctorModelReplacement[];
   installedPluginIdRecovery?: InstalledPluginIdRecovery;
   env?: NodeJS.ProcessEnv;
@@ -171,6 +173,7 @@ export async function runDoctorRepairSequence(params: {
   const collectCurrentChannelRepairs = () =>
     runWithCurrentPluginMetadata(() =>
       collectChannelDoctorRepairMutations({
+        ...(params.requestText && { requestText: params.requestText }),
         cfg: state.candidate,
         doctorFixCommand: params.doctorFixCommand,
         env,
@@ -484,7 +487,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
     installRepair.changes.length > 0 ||
     installRepair.warnings.length > 0 ||
     (installRepair.notices?.length ?? 0) > 0 ||
-    Object.keys(installRepair.records ?? {}).length > 0
+    Object.values(installRepair.records ?? {}).some(isPluginInstallRecordUpdateSource)
   ) {
     return true;
   }

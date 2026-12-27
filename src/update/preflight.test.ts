@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
+import * as processExec from "../process/exec.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -15,6 +16,34 @@ import { preflight } from "./preflight.js";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("admits the free space advertised by its refusal", async () => {
+  await withOpenClawTestState({ label: "update-preflight-space" }, async ({ root, env }) => {
+    const params = {
+      runningRoot: root,
+      prefix: root,
+      target: { kind: "package" as const, spec: "openclaw@1", version: "1" },
+      env,
+    };
+    const refusal = await preflight({ ...params, statfs: async () => ({ bavail: 0, bsize: 1 }) });
+    expect(refusal.ok).toBe(false);
+    if (refusal.ok) {
+      throw new Error("Expected a disk-space refusal");
+    }
+    const amount = refusal.message.match(/([\d.]+) GB/);
+    const gigabytes = amount?.[1];
+    expect(gigabytes).toBeDefined();
+    if (!gigabytes) {
+      throw new Error("Expected a free-space amount in GB");
+    }
+    const bytes = Number(gigabytes) * 1_000_000_000;
+    expect(
+      await preflight({ ...params, statfs: async () => ({ bavail: bytes, bsize: 1 }) }),
+    ).toEqual({
+      ok: true,
+    });
+  });
 });
 
 it.each([
@@ -28,7 +57,7 @@ it.each([
     const result = await preflight({
       runningRoot,
       prefix: root,
-      target: { kind: "package", spec: "openclaw@1", version: "1", engines: { node: ">=1" } },
+      target: { kind: "package", spec: "openclaw@1", version: "1" },
       env: { ...process.env, IN_NIX_SHELL: "impure", OPENCLAW_NIX_MODE: nix.nixMode },
       statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
     });
@@ -68,6 +97,41 @@ it.each(["supported", "unsupported"] as const)(
     });
   },
 );
+
+it("accepts a package without a known Node requirement, with no npm lookup", async () => {
+  await withOpenClawTestState({ label: "update-preflight-engines" }, async (state) => {
+    const run = vi.spyOn(processExec, "runCommandWithTimeout").mockResolvedValue({
+      code: 0,
+      stdout: "v26.1.0",
+      stderr: "",
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    const result = await preflight({
+      runningRoot: state.root,
+      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
+      prefix: state.root,
+      node: path.join(state.root, "node"),
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
+    });
+    expect(result).toEqual({ ok: true });
+    expect(run.mock.calls.flatMap(([argv]) => argv)).not.toContain("view");
+  });
+});
+
+it("names the Node check, not the install folder, when the service's Node cannot start", async () => {
+  await withOpenClawTestState({ label: "update-preflight-node" }, async (state) => {
+    const result = await preflight({
+      runningRoot: state.root,
+      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
+      prefix: state.root,
+      node: path.join(state.root, "removed-node"),
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
+    });
+    expect(result).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
+  });
+});
 
 it.each<{
   label: string;
@@ -202,13 +266,7 @@ it.each([
       state: OPENCLAW_STATE_SCHEMA_VERSION,
       agent: OPENCLAW_AGENT_SCHEMA_VERSION,
     };
-    const target = {
-      kind: "package" as const,
-      spec: "openclaw@1",
-      version: "1",
-      engines: { node: ">=1" },
-      schemaVersions,
-    };
+    const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
     const statfs = async () => ({ bavail: 2_000_000_000, bsize: 1 });
     const result = await preflight({ runningRoot: root, target, prefix: root, env, statfs });
     expect(result).toEqual({ ok: true });
@@ -227,13 +285,7 @@ it.each([
   await withOpenClawTestState({ label: reason }, async ({ root, env, configPath }) => {
     await (raw ? fs.writeFile(configPath, raw) : fs.mkdir(configPath));
     const schemaVersions = { state: 1, agent: 1 };
-    const target = {
-      kind: "package" as const,
-      spec: "openclaw@1",
-      version: "1",
-      engines: { node: ">=1" },
-      schemaVersions,
-    };
+    const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
     const result = await preflight({ runningRoot: root, target, prefix: root, env });
     expect(result).toMatchObject({ ok: false, reason, message: expect.stringContaining(detail) });
   });

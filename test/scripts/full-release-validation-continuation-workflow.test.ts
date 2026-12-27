@@ -15,6 +15,9 @@ const workflow = parse(source) as {
     string,
     {
       if?: string;
+      uses?: string;
+      outputs?: Record<string, string>;
+      secrets?: Record<string, string>;
       env?: Record<string, string>;
       with?: Record<string, unknown>;
       needs?: string[];
@@ -43,8 +46,8 @@ function step(job: string, name: string) {
   return match;
 }
 
-it("runs both release callers independently of Boat with the pinned Blacksmith watcher", () => {
-  const revision = "b5e0ed2fdd00553915067a258603606515236c58";
+it("binds both release callers to the admitted GitHub-hosted watcher", () => {
+  const revision = "7c2b81b8648c4e02ec43948874c645330c112c9e";
   expect(workflow.jobs).not.toHaveProperty("boat_release_runners");
   expect(workflow.jobs).not.toHaveProperty("cleanup_boat_release_runners");
   for (const name of ["release_decision", "diagnostic_drain"]) {
@@ -59,20 +62,70 @@ it("runs both release callers independently of Boat with the pinned Blacksmith w
       "release_execution_plan",
     ]);
     expect(caller.if).toBe("always()");
-    expect(caller.with?.runner_label).toBe("blacksmith-2vcpu-ubuntu-2404");
-    expect((workflowJob(name) as { uses?: string }).uses).toBe(
+    const selector = workflowJob("resolve_target").outputs?.hosted_watchers;
+    const label = caller.with?.runner_label;
+    assert(selector && typeof label === "string" && caller.secrets);
+    const secrets = { BOAT_API_KEY: "key", BOAT_RUNNER_APP_PRIVATE_KEY: "private" };
+    expect(Object.keys(caller.secrets)).toEqual(Object.keys(secrets));
+    for (const [ref, profile, version, sha, hosted] of [
+      ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
+      ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
+      ["release/2026.12.21", "beta", "2026.12.24-beta.2", "a", false],
+      ["release/2026.12.24", "stable", "2026.12.24-beta.2", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.1", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.3", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.2", "b", false],
+    ] as const) {
+      const selected = runInNewContext(selector.slice(3, -2), {
+        github: {
+          repository: "openclaw/openclaw",
+          event_name: "workflow_dispatch",
+          ref: "refs/heads/release-ci/test",
+          sha: "a",
+        },
+        startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+        inputs: { target_context_ref: ref, release_profile: profile },
+        steps: {
+          resolve: { outputs: { sha } },
+          release_inputs: { outputs: { target_version: version } },
+        },
+      });
+      expect(selected).toBe(hosted);
+      const needs = { resolve_target: { outputs: { hosted_watchers: String(selected) } } };
+      expect(runInNewContext(label.slice(3, -2), { needs })).toBe(hosted ? "ubuntu-24.04" : "boat");
+      for (const [key, expression] of Object.entries(caller.secrets)) {
+        expect(runInNewContext(expression.slice(3, -2), { needs, secrets })).toBe(
+          hosted ? "" : secrets[key as keyof typeof secrets],
+        );
+      }
+    }
+    const admission = caller.with?.source_admitted;
+    assert(typeof admission === "string");
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      expect(
+        runInNewContext(admission.replace(/^\$\{\{|\}\}$/gu, ""), {
+          needs: { resolve_target: { result } },
+        }),
+      ).toBe(result === "success");
+    }
+    expect(caller.uses).toBe(
       "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@" + revision,
     );
   }
   const selectedSource = readFileSync(
-    "test/scripts/fixtures/full-release-state-watcher-b5e0ed.yml",
+    "test/scripts/fixtures/full-release-state-watcher-7c2b81b.yml",
     "utf8",
   );
   expect(createHash("sha256").update(selectedSource).digest("hex")).toBe(
-    "532e32b7cdcc38587774a7f24853b113596fb51998f6cfb6f87819ce69c953ef",
+    "19fcfe65a663cf9868617709901862a2cb5552b446ccbc6a18db60476eef0782",
   );
   const selected = parse(selectedSource);
-  expect(selected.jobs.watch["runs-on"]).toBe("blacksmith-2vcpu-ubuntu-2404");
+  expect(Object.keys(selected.jobs)).toEqual(["provision", "watch", "startup", "cleanup"]);
+  expect(selected.jobs.watch["runs-on"]).toContain("vars.BOAT_RELEASE_RUNNER_GROUP");
+  expect(selected.jobs.watch["runs-on"]).toContain("inputs.runner_label == 'ubuntu-24.04'");
+  expect(selected.jobs.watch["runs-on"]).toContain("needs.provision.outputs.label");
+  expect(selected.jobs.watch.needs).toEqual(["provision"]);
+  expect(selected.jobs.cleanup.needs).toEqual(["provision", "watch"]);
   expect(selected.jobs.watch["timeout-minutes"]).toBe(720);
   expect(selected.jobs.watch.env.OPENCLAW_RELEASE_WAIVERS_PATH).toBe(
     "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",
@@ -97,7 +150,7 @@ it("runs release tooling only from the trusted revision without persisted creden
         : "${{ github.sha }}";
     expect(checkout).toMatchObject({ ref, "persist-credentials": false });
     const sparseCheckout = checkout["sparse-checkout"];
-    if (sparseCheckout !== undefined) {
+    if (sparseCheckout !== undefined && entry.name !== "Checkout release state verifier") {
       assert(typeof sparseCheckout === "string");
       expect(sparseCheckout.split(/\s+/u).map((path) => path.replace(/^\/|\/$/gu, ""))).toContain(
         "scripts",
@@ -108,6 +161,16 @@ it("runs release tooling only from the trusted revision without persisted creden
     "sparse-checkout-cone-mode": false,
     "sparse-checkout": expect.stringContaining("/extensions/*/package.json"),
   });
+  const verifier = "Checkout admitted qualification verifier";
+  const full = step("evidence_reuse", verifier);
+  expect(full.with).not.toHaveProperty("sparse-checkout");
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (job.steps?.some((entry) => entry.name === "Checkout child waiver and reuse tooling")) {
+      const child = step(name, verifier);
+      expect(child, name).toMatchObject({ if: full.if, with: full.with });
+      expect(child.with, name).toHaveProperty("sparse-checkout", "scripts");
+    }
+  }
   const targets = allSteps.filter((entry) => String(entry.name).startsWith("Checkout target"));
   expect(targets.length).toBeGreaterThan(0);
   for (const entry of targets) {
@@ -329,17 +392,6 @@ describe("full release same-parent recovery workflow", () => {
         "prepare_docker_release",
       ]),
     );
-    for (const jobName of ["release_decision", "diagnostic_drain"]) {
-      expect(workflow.jobs[jobName]?.needs).toEqual(
-        expect.arrayContaining([
-          "prepare_npm_package",
-          "npm_preflight_first",
-          "qualify_npm_package",
-          "prepare_plugin_npm",
-          "prepare_docker_release",
-        ]),
-      );
-    }
     expect(workflow.jobs.summary?.env).toMatchObject({
       NPM_PREPARATION_RESULT:
         "${{ needs.resolve_target.outputs.preflight_first == 'true' && needs.npm_preflight_first.result || needs.prepare_npm_package.result }}",
@@ -400,6 +452,11 @@ describe("full release same-parent recovery workflow", () => {
     for (const jobName of ["watch", "summary", "release_execution_plan", "evidence_reuse"]) {
       const job = jobName === "watch" ? watcher.jobs.watch : workflow.jobs[jobName];
       assert(job);
+      if (jobName !== "watch") {
+        expect(step(jobName, "Install qualification verifier dependencies").run, jobName).toBe(
+          "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts",
+        );
+      }
       const summary = jobName === "summary";
       const expectedCheckout = verifierCheckedOut && !(summary && sameSha);
       const verifierRoot = expectedCheckout ? "/workspace/qualification-verifier" : "/workspace";
@@ -417,11 +474,15 @@ describe("full release same-parent recovery workflow", () => {
       }
       if (summary) {
         const subdir = expectedCheckout ? "qualification-verifier" : ".";
-        expect(
-          evaluate(
-            (step(jobName, "Checkout release state verifier").with as Record<string, unknown>).ref,
-          ),
-        ).toBe(workflowSha);
+        const controller = step(jobName, "Checkout release state verifier").with as Record<
+          string,
+          unknown
+        >;
+        expect(evaluate(controller.ref)).toBe(workflowSha);
+        expressionEnv.RELEASE_STATE_TOOLING = job.env?.RELEASE_STATE_TOOLING;
+        expect(evaluate(controller["sparse-checkout"])).toBe(
+          expectedCheckout ? "scripts\n.github/actions/setup-pnpm-store-cache" : "",
+        );
         const setup = step(jobName, "Setup qualification verifier dependencies").with as Record<
           string,
           unknown

@@ -166,8 +166,6 @@ describe("node worker tunnel manager", () => {
         getEnvironment: environment,
         listEnvironments: () => [environment()],
         getTransport: () => nodeTransport,
-        launchNodeWorker: vi.fn(),
-        validateWorkerTurn: () => true,
         workspaceTransfer: transfer,
       }).start(startRequest());
 
@@ -290,8 +288,6 @@ describe("node worker tunnel manager", () => {
         attachedSessionIds: [environmentId === "environment-1" ? "session-1" : "session-2"],
       }),
       getTransport: transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: () => true,
       workspaceTransfer: {
         ...workspaceTransfer(),
         close,
@@ -384,26 +380,6 @@ describe("node worker tunnel manager", () => {
       expect(closeAll).toHaveBeenCalledOnce();
     },
   );
-
-  it("keeps sibling cleanup failures visible beside a disconnected node", async () => {
-    const nodeTransport = transport();
-    nodeTransport.getCurrentNode = async () => undefined;
-    const cleanupError = new Error("transfer cleanup failed");
-    const manager = createManager(environment(), {
-      getTransport: () => nodeTransport,
-      workspaceTransfer: {
-        ...workspaceTransfer(),
-        close: vi.fn(async () => {}),
-        closeAll: vi.fn(async () => {
-          throw cleanupError;
-        }),
-      },
-    });
-
-    const failure = await manager.stopAll().catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect((failure as AggregateError).errors).toContain(cleanupError);
-  });
 
   it("keeps sibling cleanup failures visible beside a disconnected node", async () => {
     const nodeTransport = transport();
@@ -1019,4 +995,22 @@ describe("node worker tunnel manager", () => {
       await handle.stop();
     },
   );
+
+  it("retries pending reads from a projection retained across module reloads", async () => {
+    vi.resetModules();
+    const reloaded = await import("./store-errors.js");
+    const record = environment();
+    const getEnvironment = vi
+      .fn(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new reloaded.WorkerEnvironmentMutationPendingError(record.environmentId);
+      });
+    const manager = createManager(record, {
+      getEnvironment,
+      workspaceTransfer: workspaceTransfer({ closeAll: async () => {} }),
+    });
+
+    await manager.stopAll(Promise.resolve());
+    expect(getEnvironment).toHaveBeenCalledTimes(2);
+  });
 });

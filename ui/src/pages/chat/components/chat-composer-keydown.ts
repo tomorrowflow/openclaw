@@ -146,23 +146,29 @@ export function createComposerKeyDownHandler({
     if (
       (event.key === "ArrowUp" || event.key === "ArrowDown") &&
       props.onHistoryKeydown &&
-      !target.readOnly &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.shiftKey
+      !target.readOnly
     ) {
-      commitComposerDraft(props, target.value);
-      const handled = props.onHistoryKeydown({
-        key: event.key,
+      const key = event.key;
+      const selection = {
+        key,
         selectionStart: target.selectionStart,
         selectionEnd: target.selectionEnd,
-      });
+      } as const;
+      if (key === "ArrowDown") {
+        state.pendingRecallRevision = null;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        if (key === "ArrowDown") {
+          void props.onHistoryKeydown({ ...selection, modified: true });
+        }
+        return;
+      }
+      commitComposerDraft(props, target.value);
+      const handled = props.onHistoryKeydown(selection);
       if (handled) {
         state.editRevision += 1;
         event.preventDefault();
         const revision = state.editRevision;
-        const key = event.key;
         if (handled instanceof Promise) {
           state.pendingRecallRevision = revision;
           void handled.then((recalled) => {
@@ -186,7 +192,11 @@ export function createComposerKeyDownHandler({
     }
 
     if (matchesSendShortcut(event, sendShortcut)) {
-      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
+      if (
+        event.repeat ||
+        state.slashMenu.state.pendingSkillPick ||
+        state.pendingRecallRevision === state.editRevision
+      ) {
         event.preventDefault();
         return;
       }
@@ -199,7 +209,7 @@ export function createComposerKeyDownHandler({
           props.canSend &&
           !props.submitDisabledReason &&
           props.onQueueSteer
-            ? steerableQueuedMessage(props.displayQueue ?? props.queue)
+            ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {
           event.preventDefault();

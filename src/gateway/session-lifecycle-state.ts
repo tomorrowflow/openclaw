@@ -30,6 +30,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
@@ -60,11 +61,10 @@ export async function persistGatewaySessionLifecycleEvent(
   await runOutsideAsyncWorkScope(() => prepareGatewaySessionLifecycleEvent(params)());
 }
 
-export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
-  const phase = resolveLifecyclePhase(params.event);
-  if (!phase) {
-    return async () => {};
-  }
+export function captureSessionLifecycleContext(
+  params: GatewaySessionLifecycleEventParams,
+  config = getRuntimeConfig(),
+) {
   const runId = params.event.runId;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
@@ -81,7 +81,19 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
     : undefined;
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
-  const config = getRuntimeConfig();
+  return { config, resumeOnShutdown, restartOperatorSource } as const;
+}
+
+export function prepareGatewaySessionLifecycleEvent(
+  params: GatewaySessionLifecycleEventParams,
+  context = captureSessionLifecycleContext(params),
+) {
+  const phase = resolveLifecyclePhase(params.event);
+  if (!phase) {
+    return async () => {};
+  }
+  const { config, resumeOnShutdown, restartOperatorSource } = context;
+  const runId = params.event.runId;
   const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,
@@ -203,6 +215,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           trace,
         );
   let effects: SessionLifecyclePatchEffects | undefined;
+  const failureSummary = resolveLifecycleFailureSummary(
+    params.event,
+    isProviderErrorDetailsEnabled(config, "history"),
+  );
   const write = () =>
     applySessionEntryTargetOperation(
       {
@@ -227,7 +243,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             data: params.event.data,
           },
           currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
-          lastRunError: resolveLifecycleFailureSummary(params.event),
+          lastRunError: failureSummary,
           canonicalKey: sessionEntry.canonicalKey,
           lifecycleRevision,
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,

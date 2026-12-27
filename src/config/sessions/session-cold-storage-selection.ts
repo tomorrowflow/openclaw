@@ -22,14 +22,14 @@ import type {
   SessionColdCleanupCursor,
   SessionColdCleanupMarkVerdict,
 } from "./session-accessor.sqlite-archive-types.js";
-import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
+import { readSessionStateDeleteSnapshots } from "./session-accessor.sqlite-delete-snapshot.js";
 import {
   collectSessionStateIdsForEntry,
   readSessionGenerationIdsForKeys,
 } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
-import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
 import {
   SESSION_DETACH_BATCH_SIZE,
   type SessionColdBatchOptions,
@@ -108,6 +108,16 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
         .select("session_id")
         .where("updated_at", "<", beforeMs)
         .where("transcript_updated_at", "<", beforeMs)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "session_windows.session_id"),
+            ),
+          ),
+        )
         .limit(1),
     ),
   );
@@ -115,23 +125,32 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
 
 export function isColdStoreIdle(
   options: SessionColdBatchInput["databaseOptions"],
-  input: Pick<SessionColdBatchOptions, "beforeMs">,
+  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation"> &
+    Pick<SessionColdBatchInput, "cleanupIdleFingerprint">,
+  assertCurrent: () => void,
 ) {
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
         database.db,
-        () =>
-          !isPostgresSqlConnection(database.db) &&
-          !hasOldWindow(database, input.beforeMs) &&
-          !executeSqliteQueryTakeFirstSync(
-            database.db,
-            getNodeSqliteKysely<DB>(database.db)
-              .selectFrom("session_transcript_cold_archives")
-              .select("session_id")
-              .limit(1),
-          ) &&
-          readSqliteFreePageCount(database.db) === 0,
+        () => {
+          const cleanupIdle =
+            input.cleanupIdleFingerprint !== undefined &&
+            input.cleanupIdleFingerprint === readSessionColdCleanupFingerprint(database);
+          return (
+            !isPostgresSqlConnection(database.db) &&
+            !executeSqliteQueryTakeFirstSync(
+              database.db,
+              getNodeSqliteKysely<DB>(database.db)
+                .selectFrom("session_transcript_cold_archives")
+                .select("session_id")
+                .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
+                .limit(1),
+            ) &&
+            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0) &&
+            selectColdWindows(database, input, 1, [], assertCurrent).length === 0
+          );
+        },
         { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
       ),
     options,
@@ -141,7 +160,7 @@ export function isColdStoreIdle(
 
 function selectColdWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
-  input: SessionColdBatchInput,
+  input: { beforeMs: number; liveSessionKeys?: string[] },
   slots: number,
   excluded: string[],
   assertCurrent?: () => void,
@@ -151,28 +170,79 @@ function selectColdWindows(
     return [];
   }
   const candidates: { session_id: string }[] = [];
-  const windows = db
-    .selectFrom("session_windows as window")
-    .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
-    .select(["window.session_id", "window.session_key"])
-    .where("cold.session_id", "is", null)
-    .$if(excluded.length > 0, (query) =>
-      query.where("window.session_id", "not in", sqliteStringSet(excluded)),
-    )
-    .where("window.updated_at", "<", input.beforeMs)
-    .where("window.transcript_updated_at", "<", input.beforeMs)
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom("transcript_events as event")
-          .select("event.seq")
-          .whereRef("event.session_id", "=", "window.session_id"),
-      ),
-    )
-    .orderBy("window.transcript_updated_at")
-    .orderBy("window.session_id");
-
   const liveKeys = new Set(input.liveSessionKeys);
+  const buildWindowsQuery = (protectedIds?: ReadonlySet<string>, busyKeys?: ReadonlySet<string>) =>
+    db
+      .selectFrom("session_windows as window")
+      .select(["window.session_id", "window.session_key"])
+      .where("window.updated_at", "<", input.beforeMs)
+      .where("window.transcript_updated_at", "<", input.beforeMs)
+      .$if(excluded.length > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet(excluded)),
+      )
+      .$if((protectedIds?.size ?? 0) > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds!])),
+      )
+      .$if((busyKeys?.size ?? 0) > 0, (query) =>
+        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys!])),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives as cold")
+              .select("cold.session_id")
+              .whereRef("cold.session_id", "=", "window.session_id"),
+          ),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("session_nodes as node")
+            .select("node.session_key")
+            .whereRef("node.session_key", "=", "window.session_key")
+            .where((nodeEb) =>
+              nodeEb.not(
+                nodeEb.and([
+                  nodeEb("node.entry_valid", "=", -1),
+                  nodeEb("node.entry_json", "=", "{}"),
+                ]),
+              ),
+            )
+            .where((nodeEb) =>
+              nodeEb.not(
+                nodeEb.and([
+                  nodeEb("node.current_session_id", "=", nodeEb.ref("window.session_id")),
+                  nodeEb.or([
+                    nodeEb("node.updated_at", ">=", input.beforeMs),
+                    nodeEb(
+                      nodeEb.fn.coalesce("node.last_activity_at", nodeEb.val(0)),
+                      ">=",
+                      input.beforeMs,
+                    ),
+                    nodeEb(
+                      nodeEb.fn.coalesce("node.last_interaction_at", nodeEb.val(0)),
+                      ">=",
+                      input.beforeMs,
+                    ),
+                  ]),
+                ]),
+              ),
+            ),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("transcript_events as event")
+            .select("event.seq")
+            .whereRef("event.session_id", "=", "window.session_id"),
+        ),
+      )
+      .orderBy("window.transcript_updated_at")
+      .orderBy("window.session_id");
+  const windows = buildWindowsQuery();
   let protection: ReturnType<typeof readSessionColdNodeProtection> | undefined;
   for (const [offset, pageSize] of [
     [0, 128],
@@ -222,14 +292,7 @@ function selectColdWindows(
   }
   const remaining = executeSqliteQuerySync(
     database.db,
-    windows
-      .$if(protectedIds.size > 0, (query) =>
-        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds])),
-      )
-      .$if(busyKeys.size > 0, (query) =>
-        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
-      )
-      .limit(slots - candidates.length),
+    buildWindowsQuery(protectedIds, busyKeys).limit(slots - candidates.length),
   ).rows;
   return [...candidates, ...remaining];
 }
@@ -250,7 +313,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             database.db,
             db
               .selectFrom("session_transcript_cold_archives")
-              .select("session_id")
+              .select(sessionColdArchiveMetadataColumns)
               .where("storage", "=", "sqlite")
               .$if(cooled.size + admissions.size > 0, (query) =>
                 query.where("session_id", "not in", sqliteStringSet([...cooled, ...admissions])),
@@ -258,10 +321,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
               .orderBy("archived_at")
               .orderBy("session_id")
               .limit(input.maxTranscripts),
-          ).rows.flatMap((row) => {
-            const archive = readSessionColdTranscript(database.db, row.session_id);
-            return archive ? [archive] : [];
-          });
+          ).rows;
           const candidates = selectColdWindows(
             database,
             input,
@@ -269,9 +329,13 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             [...cooled, ...admissions],
             assertCurrent,
           );
+          const candidateSnapshots = readSessionStateDeleteSnapshots(
+            database.db,
+            candidates.map(({ session_id }) => session_id),
+          );
           const plans = candidates.flatMap(({ session_id: sessionId }) => {
-            const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId);
-            return snapshot.generation && snapshot.lastSeq !== null
+            const snapshot = candidateSnapshots.get(sessionId);
+            return snapshot && snapshot.generation && snapshot.lastSeq !== null
               ? [
                   {
                     databaseOptions: input.databaseOptions,
@@ -467,14 +531,37 @@ function selectSessionColdCleanupSessions(
             "mark.session_id",
             "cold.session_id",
           )
-          .select([
-            "mark.archive_sha256 as markArchiveSha256",
-            "mark.archived_at as markArchivedAt",
-            "mark.epoch as markEpoch",
-            "mark.verified_rule as verifiedRule",
-            "mark.verified_at as verifiedAt",
-            "mark.verified_max_seq as verifiedMaxSeq",
-          ]),
+          .select(["mark.epoch as markEpoch"])
+          .select((eb) =>
+            eb
+              .case()
+              .when(
+                eb.and([
+                  eb("mark.verified_rule", "=", SESSION_COLD_CLEANUP_RULE_VERSION),
+                  eb("mark.archive_sha256", "=", eb.ref("cold.archive_sha256")),
+                  eb("mark.archived_at", "=", eb.ref("cold.archived_at")),
+                  eb("mark.verified_at", "is not", null),
+                  eb("mark.verified_at", "<=", now),
+                  eb("mark.verified_at", ">", now - SESSION_COLD_CLEANUP_MARK_REVERIFY_MS),
+                ]),
+              )
+              .then(
+                eb(
+                  eb.fn.coalesce(
+                    eb
+                      .selectFrom("transcript_events")
+                      .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
+                      .whereRef("transcript_events.session_id", "=", "cold.session_id"),
+                    eb.val(-1),
+                  ),
+                  "=",
+                  eb.ref("mark.verified_max_seq"),
+                ),
+              )
+              .else(false)
+              .end()
+              .as("verifiedClean"),
+          ),
       )
       .select(["cold.session_id", "cold.archive_sha256", "cold.archived_at"])
       .where("cold.storage", "=", "file")
@@ -513,16 +600,7 @@ function selectSessionColdCleanupSessions(
     if (!needsCleanup) {
       const sessionId = cold.session_id;
       const afterSeq = cursor?.sessionId === sessionId ? (cursor.afterSeq ?? -1) : -1;
-      if (
-        afterSeq === -1 &&
-        cold.verifiedRule === SESSION_COLD_CLEANUP_RULE_VERSION &&
-        cold.markArchiveSha256 === cold.archive_sha256 &&
-        cold.markArchivedAt === cold.archived_at &&
-        typeof cold.verifiedAt === "number" &&
-        now >= cold.verifiedAt &&
-        now - cold.verifiedAt < SESSION_COLD_CLEANUP_MARK_REVERIFY_MS &&
-        cold.verifiedMaxSeq === readSessionColdMaxSeq(database, sessionId)
-      ) {
+      if (afterSeq === -1 && Boolean(cold.verifiedClean)) {
         continue;
       }
       const rows = filterCleanupPage

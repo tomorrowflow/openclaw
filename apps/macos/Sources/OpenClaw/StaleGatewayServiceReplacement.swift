@@ -161,8 +161,7 @@ struct StaleGatewayServiceReplacement {
                 let bun = runtime.serviceBun.path
                 let output = try await run(["update", "publish-app", "--service-runtime", bun])
                 let trial = try JSONDecoder().decode(Trial.self, from: Data(output.utf8))
-                if trial.phase == "kept" { return trial }
-                if authority.definition.plist == nil { return trial }
+                if trial.phase == "kept" || authority.definition.plist == nil { return trial }
                 if !staged(), let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
                     throw GatewayHostingError(message: error)
                 }
@@ -200,8 +199,10 @@ struct StaleGatewayServiceReplacement {
             switch trial?.phase {
             case "committed": return
             case "rolled-back":
-                throw Failure(message: String(localized:
-                    "The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. Quit and reopen OpenClaw to try again."))
+                throw Failure(message: String(localized: """
+                The updated Gateway couldn’t start, so OpenClaw switched back to the previous version. \
+                Quit and reopen OpenClaw to try again.
+                """))
             case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
                 throw Failure(message: restartError ?? "")
             default: try await waitForNextPoll()

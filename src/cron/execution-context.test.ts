@@ -166,7 +166,7 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  it("keeps account-mode jobs without an incarnation on their legacy decisions", () => {
+  it("requires admission for a recorded requester without a parent incarnation", () => {
     const stored = job({
       owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
       scheduledToolPolicy: ACCOUNT_POLICY,
@@ -179,8 +179,8 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
-      owner: true,
-      basis: "legacy",
+      owner: false,
+      basis: "none",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -232,7 +232,7 @@ describe("buildScheduledExecutionContext principals", () => {
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: true, basis: "legacy" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "none" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 
@@ -384,13 +384,10 @@ describe("buildScheduledExecutionContext parent lifecycle", () => {
     },
   );
 
-  it("pauses when the parent's bound worktree is gone", () => {
-    const parentRow = { ...live, worktree: { path: "/work/tree", exists: false } };
-    expect(buildScheduledExecutionContext(parentLinked(), facts({ parentRow }))).toEqual({
-      status: "pause",
-      reason: "worktree-missing",
-      parentSessionKey: PARENT_KEY,
-      worktreePath: "/work/tree",
+  it("stays ready so the run can restore a removed worktree", () => {
+    const parentRow = { ...live, cwd: "/work/tree", worktree: { path: "/work/tree" } };
+    expect(buildScheduledExecutionContext(parentLinked(), facts({ parentRow }))).toMatchObject({
+      status: "ready",
     });
   });
 

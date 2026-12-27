@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
-import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
+import { isPathInside } from "./path-guards.js";
 
 export {
   assertCanonicalPathWithinBase,
@@ -10,46 +10,20 @@ export {
   safePathSegmentHashed,
 } from "@openclaw/fs-safe/advanced";
 
-// Both target discovery and the transaction can create the staging parent.
-export function assertInstallStagingOutsideSource(sourceDir: string | undefined, parent: string) {
+export function describeInstallStagingOverlap(
+  sourceDir: string | undefined,
+  parent: string,
+): string | undefined {
   if (
-    sourceDir &&
+    sourceDir !== undefined &&
     isPathInside(
       resolvePathViaExistingAncestorSync(sourceDir),
       resolvePathViaExistingAncestorSync(parent),
     )
   ) {
-    throw new Error(
-      "Install source contains the staging directory. Move the source to a separate folder.",
-    );
+    return `source ${sourceDir} contains ${parent}, where the install is staged. Copy the package to a separate directory outside the install tree and retry with that source path.`;
   }
-}
-
-export function assertInstallInputsPreserved(params: {
-  targetDir: string;
-  sourceDir?: string;
-  sourceInputPath?: string;
-}) {
-  const target = resolvePathViaExistingAncestorSync(params.targetDir);
-  for (const input of [params.sourceDir, params.sourceInputPath]) {
-    if (!input) {
-      continue;
-    }
-    // A whole-directory reinstall stages all contents first. Nested inputs would
-    // instead disappear with the backup. Protect both a link and its referent.
-    if (
-      isPathStrictlyInside(params.targetDir, input) ||
-      isPathStrictlyInside(target, resolvePathViaExistingAncestorSync(input)) ||
-      isPathStrictlyInside(
-        target,
-        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
-      )
-    ) {
-      throw new Error(
-        "Install source is inside the install directory. Move it outside before reinstalling.",
-      );
-    }
-  }
+  return undefined;
 }
 
 export function unscopedPackageName(name: string): string {
@@ -72,6 +46,8 @@ export function packageNameMatchesId(packageName: string, id: string): boolean {
 }
 
 export const INSTALL_TRANSACTION_DIR_PREFIX = ".openclaw-install-";
+export const INSTALL_STAGE_DIR_PREFIX = `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`;
+export const INSTALL_ROLLBACK_DIR_PREFIX = `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`;
 
 export const INSTALL_BASE_CHANGED_ERROR_MESSAGE = "install base directory changed during install";
 

@@ -1,4 +1,8 @@
-export { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
+export {
+  canReplayCompletionsTools,
+  clearOpenAICompletionsToolFields,
+  resolveOpenAICompletionsCompat,
+} from "../transports/openai-completions-compat.js";
 export {
   observesStreamedReasoning,
   requiresReasoningContentReplay,

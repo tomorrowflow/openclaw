@@ -16,6 +16,7 @@ export const OPENAI_CODEX_500K_CONTEXT_MODEL_IDS: ReadonlySet<string> = new Set(
   OPENAI_GPT_61_SOL_MODEL_ID,
   OPENAI_GPT_62_SOL_MODEL_ID,
 ]);
+export const OPENAI_GPT_62_CYBER_MODEL_ID = "gpt-6.2-cyber";
 export const OPENAI_GPT_6_MODEL_IDS = manifest.modelCatalog.providers.openai.models
   .map(({ id }) => id)
   .filter((id) => /^gpt-6(?:\.\d+)?-/.test(id));
@@ -58,7 +59,7 @@ const OPENAI_CODEX_REASONING_EFFORTS_BY_MODEL = new Map<
 ]);
 
 export const OPENAI_DUAL_ROUTE_MODEL_IDS = [
-  ...OPENAI_GPT_6_MODEL_IDS,
+  ...OPENAI_GPT_6_MODEL_IDS.filter((id) => id !== OPENAI_GPT_62_CYBER_MODEL_ID),
   ...OPENAI_GPT_56_VARIANT_MODEL_IDS,
   OPENAI_GPT_55_MODEL_ID,
   OPENAI_GPT_55_PRO_MODEL_ID,
@@ -70,6 +71,7 @@ export const OPENAI_DUAL_ROUTE_MODEL_IDS = [
 const OPENAI_PLATFORM_ONLY_ROUTE_MODEL_IDS = [
   OPENAI_CHAT_LATEST_MODEL_ID,
   OPENAI_GPT_56_MODEL_ID,
+  OPENAI_GPT_62_CYBER_MODEL_ID,
 ] as const;
 
 const OPENAI_SUBSCRIPTION_ONLY_ROUTE_MODEL_IDS = [OPENAI_GPT_53_CODEX_SPARK_MODEL_ID] as const;

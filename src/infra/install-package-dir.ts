@@ -5,19 +5,21 @@ import path from "node:path";
 import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import type { MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
+import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { sanitizeManifestForNpmInstall } from "./install-package-manifest.js";
 import { withInstallActivity, type InstallActivityObserver } from "./install-progress.js";
 import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
-  assertInstallInputsPreserved,
-  assertInstallStagingOutsideSource,
+  describeInstallStagingOverlap,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
+  INSTALL_ROLLBACK_DIR_PREFIX,
+  INSTALL_STAGE_DIR_PREFIX,
   INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
 } from "./install-safe-path.js";
@@ -25,6 +27,7 @@ import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { movePackageRoot } from "./package-update-filesystem.js";
+import { isPathStrictlyInside } from "./path-guards.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { copyWindowsJunction } from "./windows-junction-copy.js";
 
@@ -87,6 +90,36 @@ async function restoreProjectNpmConfigAfterInstall(
 
 function isInstallBaseChangedError(error: unknown): boolean {
   return error instanceof Error && error.message === INSTALL_BASE_CHANGED_ERROR_MESSAGE;
+}
+
+// A source nested inside the target would be deleted with the backup after publish.
+// The target itself is a safe source because it is staged before it moves.
+// The source also must not contain stageParentDir, which receives the staged copy.
+function describeInstallSourceOverlap(params: {
+  sourceDir?: string;
+  sourceArchivePath?: string;
+  sourceInputPath?: string;
+  targetDir: string;
+  stageParentDir: string;
+}): string | undefined {
+  const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
+  const inputs = [params.sourceDir, params.sourceArchivePath, params.sourceInputPath].filter(
+    (input) => input !== undefined,
+  );
+  for (const input of inputs) {
+    // Protect both the link entry (including through an aliased parent) and its referent.
+    if (
+      isPathStrictlyInside(params.targetDir, input) ||
+      isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input)) ||
+      isPathStrictlyInside(
+        targetDir,
+        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
+      )
+    ) {
+      return `source ${input} is inside the install directory ${params.targetDir}`;
+    }
+  }
+  return describeInstallStagingOverlap(params.sourceDir, params.stageParentDir);
 }
 
 export type PackageDirInstallTransaction = {
@@ -161,7 +194,8 @@ export async function installPackageDir<
   TAfterInstallFailure extends InstallPackageDirFailure = InstallPackageDirFailure,
 >(params: {
   sourceDir?: string;
-  /** Original input before extraction or directory link resolution. */
+  /** Local archive that sourceDir was extracted from; the install must not delete it. */
+  sourceArchivePath?: string;
   sourceInputPath?: string;
   targetDir: string;
   mode: "install" | "update";
@@ -212,13 +246,21 @@ export async function installPackageDir<
   });
   params.logger?.info?.(terminalText`Installing to ${params.targetDir}…`);
   const installBaseDir = path.dirname(params.targetDir);
+  const stageParentDir = params.publishDependenciesOnly
+    ? path.dirname(installBaseDir)
+    : installBaseDir;
   let initialInstallBaseRealPath: string;
   try {
-    assertInstallStagingOutsideSource(
-      params.sourceDir,
-      params.publishDependenciesOnly ? path.dirname(installBaseDir) : installBaseDir,
-    );
-    assertInstallInputsPreserved(params);
+    const sourceOverlap = describeInstallSourceOverlap({
+      sourceDir: params.sourceDir,
+      sourceArchivePath: params.sourceArchivePath,
+      sourceInputPath: params.sourceInputPath,
+      targetDir: params.targetDir,
+      stageParentDir,
+    });
+    if (sourceOverlap) {
+      return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
+    }
     if (!params.publishDependenciesOnly) {
       await fs.mkdir(installBaseDir, { recursive: true });
     }
@@ -318,7 +360,7 @@ export async function installPackageDir<
       }
       if (!quarantine) {
         const directory = await fs.mkdtemp(
-          path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`),
+          path.join(installBaseRealPath, INSTALL_ROLLBACK_DIR_PREFIX),
         );
         const identity = await readDirectoryIdentity(directory);
         try {
@@ -468,7 +510,7 @@ export async function installPackageDir<
     stageDir = await fs.mkdtemp(
       path.join(
         params.publishDependenciesOnly ? path.dirname(installBaseRealPath) : installBaseRealPath,
-        `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`,
+        INSTALL_STAGE_DIR_PREFIX,
       ),
     );
     if (params.sourceDir !== undefined) {
@@ -506,13 +548,14 @@ export async function installPackageDir<
           "dependencies",
           async () => {
             try {
-              return await runCommandWithTimeout(
+              return await runInstallCommand(
                 resolveNpmCommand(
                   createSafeNpmInstallArgs({
                     ignoreWorkspaces: true,
                   }),
                 ),
                 {
+                  mayPrompt: true,
                   timeoutMs: resolveInstallWorkTimeoutMs(
                     params.workTimeoutMs,
                     Math.max(params.timeoutMs, 300_000),

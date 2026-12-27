@@ -21,6 +21,7 @@ import {
   normalizeGoogleModelId,
   stripGoogleProviderPrefix,
 } from "./model-id.js";
+import { GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS } from "./model-profiles/gemini-4-high.generated.js";
 import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
@@ -51,10 +52,6 @@ type GoogleProviderConfigLike = GoogleApiCarrier & {
 };
 
 const GOOGLE_MODEL_ID_PROVIDERS = new Set(["google", "google-gemini-cli", "google-vertex"]);
-const GOOGLE_GEMINI_4_HIGH_DEFAULT_THINKING_LEVELS: ReadonlyMap<string, "high"> = new Map([
-  ["gemini-4-hydrogen", "high"],
-  ["gemini-helium", "high"],
-] as const);
 
 export function resolveGoogleGenerativeAiTransport<TApi extends string | null | undefined>(params: {
   provider?: string;
