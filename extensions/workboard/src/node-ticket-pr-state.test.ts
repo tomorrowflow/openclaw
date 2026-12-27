@@ -4,10 +4,11 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { workboardCardStage } from "./card-stage.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
-import { runSessionSweep } from "./lifecycle-sync.test-support.js";
+import { nudgeContext, runSessionSweep } from "./lifecycle-sync.test-support.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import { PULL_REQUEST_SYNC_INTERVAL_MS } from "./node-ticket-pr-state.js";
 import {
@@ -235,6 +236,45 @@ describe("node ticket PR state sync", () => {
 
     await ticket.syncPass();
     expect(ticket.listCalls()).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      "runs the board's operator delegate job once",
+      { agentId: "chef", automationJobId: "job-chef" },
+    ],
+    ["runs nothing on a board without an operator delegate", undefined],
+  ])("%s when the sync sees the PR merged", async (_name, operatorDelegate) => {
+    const ticket = await publishedTicket();
+    await ticket.store.upsertBoard({
+      id: "default",
+      automationJobId: "job-review",
+      ...(operatorDelegate ? { orchestration: { operatorDelegate } } : {}),
+    });
+    const enqueueRun = vi.fn().mockResolvedValue({ ok: true, ran: true });
+    const service = createWorkboardAutomationNudgeService({ store: ticket.store });
+    // As the plugin wires it.
+    ticket.store.onMerged = async (card) => await service.nudge({ cards: [card], merged: true });
+    // Each step starts the service afresh, which ends the previous step's cooldown.
+    const restart = async () => {
+      service.stop();
+      await service.start(nudgeContext(enqueueRun));
+    };
+    try {
+      await restart();
+      ticket.github.openPulls.push(PR);
+      await ticket.syncPass();
+      expect(enqueueRun).not.toHaveBeenCalled();
+
+      ticket.github.openPulls.splice(0);
+      ticket.github.closedPulls.push({ html_url: PR, sha: "0".repeat(40), merged: true });
+      await ticket.syncPass();
+      await restart();
+      await ticket.syncPass();
+      expect(enqueueRun.mock.calls).toEqual(operatorDelegate ? [["job-chef", "if-enabled"]] : []);
+    } finally {
+      service.stop();
+    }
   });
 
   it("records a PR closed without merging and a draft marked ready", async () => {
