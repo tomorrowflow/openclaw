@@ -29,7 +29,7 @@ export const CHECK_ROLLUP_FIELDS = `statusCheckRollup {
   contexts(first: ${CONTEXTS_PER_COMMIT}) {
     totalCount
     nodes {
-      ... on CheckRun { name status conclusion detailsUrl annotations(first: 1) { nodes { message } } steps(first: 1) { totalCount } }
+      ... on CheckRun { name status conclusion detailsUrl checkSuite { app { slug } } annotations(first: 1) { nodes { message } } steps(first: 1) { totalCount } }
       ... on StatusContext { context state targetUrl }
     }
   }
@@ -46,12 +46,18 @@ export function hiddenCheckRun(error: unknown): boolean {
 }
 
 /**
- * A finished check run GitHub refused to start for billing: the job ran no
+ * A finished Actions job GitHub refused to start for billing: the job ran no
  * step, and its annotation says why. The text alone is not enough, since a
- * job's own output can print it.
+ * job's own output can print it, and other apps' check runs list no steps.
  */
-export function billingRefused(context: unknown): boolean {
-  if (!isRecord(context) || !isRecord(context.steps) || context.steps.totalCount !== 0) {
+function billingRefused(context: Record<string, unknown>): boolean {
+  const suite = isRecord(context.checkSuite) ? context.checkSuite : undefined;
+  const app = isRecord(suite?.app) ? suite.app : undefined;
+  if (
+    app?.slug !== "github-actions" ||
+    !isRecord(context.steps) ||
+    context.steps.totalCount !== 0
+  ) {
     return false;
   }
   const annotations = isRecord(context.annotations) ? context.annotations.nodes : undefined;

@@ -297,7 +297,8 @@ export function createFakeGitHub(remote: string) {
     // Each commit's check runs beside the passed ones, named in notices: failed
     // unless `conclusion` says otherwise (null is still running). A `billing`
     // run carries GitHub's refusal annotation, and ran `steps` (default 0 for
-    // it, else 3). `statuses` are each commit's commit statuses.
+    // it, else 3). A run's `app` defaults to github-actions. `statuses` are
+    // each commit's commit statuses.
     failedChecks: new Map<
       string,
       Array<{
@@ -306,6 +307,7 @@ export function createFakeGitHub(remote: string) {
         billing?: true;
         steps?: number;
         conclusion?: string | null;
+        app?: string;
       }>
     >(),
     statuses: new Map<string, Array<{ context: string; state: string }>>(),
@@ -316,11 +318,12 @@ export function createFakeGitHub(remote: string) {
   const contextsOf = (commit: string) => {
     const nodes = [
       ...(queue.failedChecks.get(commit) ?? []).map(
-        ({ id, name, billing, steps, conclusion = "failure" }) => ({
+        ({ id, name, billing, steps, conclusion = "failure", app = "github-actions" }) => ({
           name,
           status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
           conclusion: conclusion?.toUpperCase() ?? null,
           detailsUrl: `https://github.com/acme/app/runs/${id}`,
+          checkSuite: { app: { slug: app } },
           annotations: {
             nodes: [
               {
@@ -476,7 +479,15 @@ export function createFakeGitHub(remote: string) {
                     },
                   }
                 : queue.failedChecks.has(oid)
-                  ? { contexts: contextsOf(oid) }
+                  ? {
+                      contexts: {
+                        nodes: contextsOf(oid).nodes.map((node) =>
+                          "context" in node
+                            ? { state: node.state }
+                            : { conclusion: node.conclusion },
+                        ),
+                      },
+                    }
                   : {}),
             }
           : null,
@@ -513,6 +524,22 @@ export function createFakeGitHub(remote: string) {
             repository: {
               defaultBranchRef: {
                 target: { history: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } },
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/graphql") && String(body?.query).includes("object(oid")) {
+      const oid = String(body.variables?.oid);
+      const checks = baseHistory.find((commit) => commit.oid === oid)?.checks;
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              object: {
+                statusCheckRollup: checks ? { state: checks, contexts: contextsOf(oid) } : null,
               },
             },
           },

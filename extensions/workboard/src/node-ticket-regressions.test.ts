@@ -186,6 +186,15 @@ describe("merge regression watch", () => {
     await ticket.syncPass();
     expect((await ticket.pullRequest())?.regression).toBeUndefined();
     expect((await ticket.docsRung())?.rung).toBe("c");
+    // Reading why checks failed costs a history page a hundred times the rate
+    // limit points, so only the red merge commit is read that way.
+    const queries = ticket.github.requests.flatMap(({ url, body }) =>
+      url.endsWith("/graphql") ? [JSON.stringify(body)] : [],
+    );
+    const history = queries.filter((query) => query.includes("history("));
+    expect(history.length).toBeGreaterThan(0);
+    expect(history.filter((query) => query.includes("annotations"))).toEqual([]);
+    expect(queries.filter((query) => query.includes("object(oid"))).toHaveLength(1);
 
     // Once the budget allows a real run, its failure is a regression.
     ticket.github.queue.failedChecks.set(MERGE, [{ id: 32, name: "check" }]);

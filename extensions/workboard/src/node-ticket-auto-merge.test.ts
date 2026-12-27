@@ -216,10 +216,11 @@ function acmeQueue() {
   roots.push(hostRepoPath);
   git(hostRepoPath, "init", "-q");
   git(hostRepoPath, "remote", "add", "origin", "git@github.com:acme/app.git");
+  const stored = new Map<string, WorkboardCard>();
   const store = {
     recordMerge: vi.fn(async () => undefined),
     setAutoMergeWait: vi.fn(),
-    get: vi.fn(),
+    get: vi.fn(async (id: string) => stored.get(id)),
     addComment: vi.fn(),
   };
   const warn = vi.fn();
@@ -241,7 +242,7 @@ function acmeQueue() {
     github.openPulls.push(url);
     github.queue.pullHeads.set(url, `head-${number}`);
     github.queue.pullChecks.set(url, options.checks ?? "SUCCESS");
-    return {
+    const card: WorkboardCard = {
       id: `card-${number}`,
       title: `PR ${number}`,
       status: "done",
@@ -298,6 +299,8 @@ function acmeQueue() {
           : row,
       ),
     };
+    stored.set(card.id, card);
+    return card;
   };
   const run = (
     cards: WorkboardCard[],
@@ -1055,6 +1058,34 @@ describe("checks GitHub refused for billing", () => {
     expect(ticket.approvals.requests).toHaveLength(2);
   });
 
+  it("does not ask again when the answer landed after the pass read the cards", async () => {
+    const ticket = await refusedTicket();
+    const stale = expectDefined(await ticket.store.get(ticket.card.id), "card");
+    ticket.approvals.answer("deny");
+    await vi.waitFor(async () =>
+      expect((await ticket.comments()).at(-1)).toContain("the operator denied"),
+    );
+    const approveMerge = vi.fn(async () => "approved" as const);
+    await runAutoMergeQueue({
+      store: ticket.store,
+      github: ticket.github.access,
+      cards: [stale],
+      boards: [{ id: "default", orchestration: {} }],
+      approveMerge,
+      now: ticket.now,
+      warn: ticket.warn,
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(approveMerge).not.toHaveBeenCalled();
+    expect(ticket.github.merges).toEqual([]);
+    expect((await ticket.handoff())?.pullRequest?.autoMergeWait).toMatchObject({
+      answer: "denied",
+    });
+  });
+
   it("refuses an approved merge once a check failed for real at the held head", async () => {
     const ticket = await refusedTicket();
     ticket.github.queue.statuses.set(ticket.accepted, [{ context: "lint", state: "FAILURE" }]);
@@ -1105,6 +1136,7 @@ describe("checks GitHub refused for billing", () => {
   it.each([
     ["a failed commit status", [BILLING], [{ context: "ci/lint", state: "FAILURE" }]],
     ["a refusal annotation on a job that ran steps", [{ ...BILLING, steps: 2 }], []],
+    ["a refusal annotation on another app's check", [{ ...BILLING, app: "vercel" }], []],
     ["a refused job and a real failure", [BILLING, { id: 22, name: "lint" }], []],
     [
       "a job GitHub asks to approve",

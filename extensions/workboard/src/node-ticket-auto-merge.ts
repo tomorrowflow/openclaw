@@ -568,14 +568,13 @@ export async function runAutoMergeQueue(params: {
   /**
    * Holds the PR for the operator's approval, with one notice per head, and
    * asks while the hold has no answer and no question of this process is
-   * open, so a question a Gateway restart lost is asked again. True while
-   * the question is open.
+   * open, so a question a Gateway restart lost is asked again. The hold is
+   * read from the card again, since an answer can land after this pass read
+   * the cards. True while the question is open.
    */
   const holdForApproval = async (candidate: AutoMergeCandidate, refused: RefusedChecks) => {
-    const current = candidate.wait;
-    const held =
-      current?.reason === "checks_billing" && current.headCommit === candidate.headCommit;
-    if (!held) {
+    const current = billingHold(await params.store.get(candidate.card.id), candidate.headCommit);
+    if (!current) {
       await wait(
         candidate,
         { reason: "checks_billing", headCommit: candidate.headCommit },
@@ -772,11 +771,20 @@ type RefusedChecks = { pull: boolean; base: boolean };
 /** The merge approvals this process is waiting on, by card and head. */
 const openQuestions = new Set<string>();
 
+/** The card's billing hold on its open PR at `headCommit`, if it still holds it. */
+function billingHold(card: WorkboardCard | undefined, headCommit: string) {
+  const handoff = card ? nodeTicketTarget(card)?.worktree?.handoff : undefined;
+  const pullRequest = handoff?.phase === "published" ? handoff.pullRequest : undefined;
+  const wait = pullRequest?.state === "open" ? pullRequest.autoMergeWait : undefined;
+  return wait?.reason === "checks_billing" && wait.headCommit === headCommit ? wait : undefined;
+}
+
 /**
  * The operator's answer to a merge held while GitHub refused checks for
  * billing: an approval merges it through {@link mergeHeldPullRequest}, and a
  * refused merge leaves it held with a comment, to be asked again. A denial or
- * no answer is recorded on the hold, so its head is not asked again.
+ * no answer is recorded on the hold, so its head is not asked again. The card
+ * is read first, so a hold answered or released since is not asked about.
  */
 async function settleMergeApproval(params: {
   store: Pick<WorkboardStore, "get" | "recordMerge" | "addComment" | "setAutoMergeWait">;
@@ -787,6 +795,10 @@ async function settleMergeApproval(params: {
   now: () => number;
 }): Promise<void> {
   const { candidate, refused } = params;
+  const hold = billingHold(await params.store.get(candidate.card.id), candidate.headCommit);
+  if (!hold || hold.answer) {
+    return;
+  }
   const title = candidate.card.title.replace(/\s+/gu, " ").trim();
   const whose = refused.pull ? "the PR's checks" : "the base branch's checks";
   const decision = await params.approveMerge({
@@ -808,10 +820,7 @@ async function settleMergeApproval(params: {
     }
     return;
   }
-  const card = await params.store.get(candidate.card.id);
-  const handoff = card ? nodeTicketTarget(card)?.worktree?.handoff : undefined;
-  const current = handoff?.phase === "published" ? handoff.pullRequest?.autoMergeWait : undefined;
-  if (current?.reason !== "checks_billing" || current.headCommit !== candidate.headCommit) {
+  if (!billingHold(await params.store.get(candidate.card.id), candidate.headCommit)) {
     return;
   }
   const release = refused.base

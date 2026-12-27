@@ -1811,7 +1811,10 @@ regression of the merge, and neither is a combined state that is red only
 because a job was cancelled: at least one check must have failed. Nor is a
 red merge commit whose failed checks GitHub all refused to start for billing
 (see [checks GitHub refused for billing](#billing-refused-checks)); a check
-run the token may not read cannot tell, so that red still counts. The watch
+run the token may not read cannot tell, so that red still counts. The history
+read lists each check's conclusion only; a watched merge commit that reads red
+is read once more on its own, with each check's steps and annotation, to tell
+refused jobs from real failures. The watch
 records `pullRequest.regression`
 (`{kind: "revert" | "red_main", at, commit}`) with a notice comment, once: a
 recorded regression is never read again. When an agent accepted the merged
@@ -1920,8 +1923,9 @@ payments have failed or your spending limit needs to be increased". That red
 says nothing about the code, so Workboard does not treat it as a failure, and
 it does not merge silently either. Workboard judges a red head from each
 check in its combined status rollup, in the same GraphQL read as the queue: a
-check run counts as refused only when it finished without success, ran no
-step, and carries that annotation. Any failed commit status, any other
+check run counts as refused only when GitHub Actions ran it, it finished
+without success, ran no step, and carries that annotation. Check runs of other
+apps list no steps, so they are never refused. Any failed commit status, any other
 unsuccessful check run (`action_required` included), a check run hidden from
 the token, or a rollup of more than 100 checks is a real red. A check still
 running beside refused jobs keeps the head pending.
