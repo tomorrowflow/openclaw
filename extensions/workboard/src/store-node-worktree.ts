@@ -47,6 +47,9 @@ type PublishedPullRequest = NonNullable<PublishedHandoff["pullRequest"]>;
 
 /** Writes to a node ticket's recorded worktree; a replaced worktree is left alone. */
 export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
+  /** Runs once a published PR is recorded merged, by the PR state sync or by Workboard's own merge. */
+  onMerged?: (card: WorkboardCard) => Promise<void>;
+
   /** Records the handoff phase on the card's node worktree; a replaced worktree is left alone. */
   async setNodeHandoff(
     id: string,
@@ -76,7 +79,7 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
       mergeCommit?: string;
     },
   ): Promise<WorkboardCard | undefined> {
-    return await this.enqueueMutation(async () => {
+    const recorded = await this.enqueueMutation(async () => {
       const result = await this.updateLatestCard(
         id,
         (card) => {
@@ -110,6 +113,10 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
       );
       return result.updated ? result.card : undefined;
     });
+    if (recorded && input.state === "merged") {
+      await this.onMerged?.(recorded);
+    }
+    return recorded;
   }
 
   /**
@@ -259,7 +266,11 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
       },
       input.notice,
     );
-    return updated ? card : undefined;
+    if (!updated || !card) {
+      return undefined;
+    }
+    await this.onMerged?.(card);
+    return card;
   }
 
   /**

@@ -36,6 +36,8 @@ type WorkboardAutomationNudgeInput = {
    * delegate posted it.
    */
   verdictBy?: WorkboardCommentSource;
+  /** A node ticket PR recorded merged, which can unblock the board's next work: runs its operator delegate job only. */
+  merged?: boolean;
 };
 
 /** Which of a board's jobs a nudge runs: its automation, or its operator delegate's. */
@@ -357,6 +359,15 @@ export function createWorkboardAutomationNudgeService(params: {
       }
       if (input.verdictBy) {
         await nudgeDelegates(cards, input.verdictBy, owner);
+        return;
+      }
+      if (input.merged) {
+        await nudgeBoards(
+          new Map(cards.map((card) => [cardBoardId(card), false])),
+          owner,
+          0,
+          "delegate",
+        );
         return;
       }
       // Only node ticket turn ends and comments a node ticket holds are gated: any other card's

@@ -160,6 +160,7 @@ export default definePluginEntry({
     resourceServices.push(automationNudge);
     store.onVerdict = async (card, verdictBy) =>
       await automationNudge.nudge({ cards: [card], verdictBy });
+    store.onMerged = async (card) => await automationNudge.nudge({ cards: [card], merged: true });
     const sessionsBoard = createWorkboardSessionsBoardService({
       store,
       gateway: api.runtime.gateway,

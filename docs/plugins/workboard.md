@@ -1111,7 +1111,10 @@ agreement counts (see [Trust KPIs](#trust-kpis)). With `automationJobId` set,
 a `Verdict:` comment from another agent that makes such a round ready to
 decide runs that job right away, once per verdict. A verdict posted before
 its round's verification ended runs nothing, and the job's own schedule picks
-the round up. Saving refuses an `agentId` that is not a canonical agent id:
+the round up. A node ticket PR that Workboard records as merged, whether
+merged on GitHub and seen by the PR state sync or merged by Workboard itself,
+also runs that job once, so a merge that unblocks the board's next work does
+not wait for its schedule. Saving refuses an `agentId` that is not a canonical agent id:
 up to 64 lower-case letters, digits, `_`, or `-`, starting with a letter or
 digit. `operatorDelegate: null` takes the delegation back,
 from the next move on.

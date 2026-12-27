@@ -90,6 +90,8 @@ async function acceptedTicket(rung: "b" | "c", mergeAccepted = false) {
 describe("rung c auto-merge", () => {
   it("merges the accepted commit once its checks and the base branch are green, then keeps the sample", async () => {
     const ticket = await acceptedTicket("c");
+    const onMerged = vi.fn(async () => {});
+    ticket.store.onMerged = onMerged;
     expect((await ticket.handoff())?.pullRequest?.state).toBe("open");
 
     // Pending checks hold the queue without a notice.
@@ -136,6 +138,7 @@ describe("rung c auto-merge", () => {
     expect(await ticket.lastComment()).toContain(
       `**Auto-merged** at rung c as ${merge.sha.slice(0, 7)}`,
     );
+    expect(onMerged).toHaveBeenCalledOnce();
     expect((await ticket.store.mergeDigest({}, ticket.now())).classes).toEqual([
       {
         taskClass: "docs",
