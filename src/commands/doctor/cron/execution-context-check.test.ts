@@ -122,6 +122,22 @@ it.each([
   );
 });
 
+it.each([
+  ["owner", null, {}, false],
+  ["member", null, roleConfig, true],
+])(
+  "checks a %s profile requester of an automation without a creating conversation",
+  async (_kind, role, cfg, losesAccess) => {
+    mocks.jobs = [
+      jobRow("standalone", { createdActor: profileActor, sourceConversation: undefined }),
+    ];
+    mocks.profiles = new Map([["profile-1", role]]);
+    const text = await noteText(cfg);
+    expect(text).toEqual(losesAccess ? expect.stringContaining(ownerTools) : null);
+    expect(mocks.readSession).not.toHaveBeenCalled();
+  },
+);
+
 it("leaves an admin-role profile requester to admission", async () => {
   mocks.jobs = [jobRow("current", { createdActor: profileActor })];
   mocks.profiles = new Map([["profile-1", "admin"]]);

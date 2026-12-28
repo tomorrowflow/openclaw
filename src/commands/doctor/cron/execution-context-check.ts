@@ -196,7 +196,9 @@ async function reviewJob(
   if (parent) {
     entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
     parentRow = parentRowFactsFromEntry(entry);
-    const requester = resolveScheduledRequester(job);
+  }
+  const requester = resolveScheduledRequester(job);
+  if (parent || requester.kind !== "unknown") {
     const requesterProfile =
       requester.kind === "profile" &&
       requester.profileId !== (actor?.type === "human" ? actor.id : undefined)
