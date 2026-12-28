@@ -38,7 +38,7 @@ export type WorkboardFeedFacts = {
     state?: WorkboardPullRequestState;
     autoMerged?: true;
     heldPaths?: string[];
-    /** The head the held-path wait was read at; the hold post's buttons name it. */
+    /** The head a held-path or billing hold was read at; the hold post's buttons name it. */
     heldAt?: string;
   };
   verification?: FeedVerdict;
@@ -100,7 +100,8 @@ type FeedEventFields = {
   };
   review: { round: number; verdict: PublishedReviewRound["verdict"] };
   pr_opened: { url: string };
-  pr_held: { paths: string[]; headCommit: string };
+  /** Held for a held path (`paths`) or for checks GitHub refused for billing. */
+  pr_held: { paths?: string[]; headCommit: string };
   pr_merged: { url: string; auto: boolean };
   rework: { round: number };
   decide: FeedDecision;
@@ -238,7 +239,10 @@ export function collectFeedFacts(card: WorkboardOperatorCard): WorkboardFeedFact
           state: published.pullRequest?.state,
           autoMerged: published.pullRequest?.autoMerged,
           heldPaths: wait?.reason === "held_path" ? wait.paths : undefined,
-          heldAt: wait?.reason === "held_path" ? wait.headCommit : undefined,
+          heldAt:
+            wait?.reason === "held_path" || wait?.reason === "checks_billing"
+              ? wait.headCommit
+              : undefined,
         })
       : undefined,
     verification: feedVerdict(worktree?.verification),
@@ -284,8 +288,12 @@ export function diffFeedFacts(prev: WorkboardFeedFacts, next: WorkboardFeedFacts
     events.push({ kind: "pr_opened", url: pr.url });
   }
   // A hold at a new head is a new hold: the buttons of the old post name the old head.
-  if (pr?.heldPaths && pr.heldAt && pr.heldAt !== prev.pullRequest?.heldAt) {
-    events.push({ kind: "pr_held", paths: pr.heldPaths, headCommit: pr.heldAt });
+  if (pr?.heldAt && pr.heldAt !== prev.pullRequest?.heldAt) {
+    events.push({
+      kind: "pr_held",
+      headCommit: pr.heldAt,
+      ...(pr.heldPaths ? { paths: pr.heldPaths } : {}),
+    });
   }
   if (pr?.state === "merged" && prev.pullRequest?.state !== "merged") {
     events.push({ kind: "pr_merged", url: pr.url, auto: pr.autoMerged === true });
@@ -402,7 +410,9 @@ const TEMPLATES: Templates = {
   pr_held: (e, ctx) => ({
     ...post(
       WORKBOARD,
-      `The PR waits for the operator's merge: it touches ${quiet(e.paths.join(", "))}`,
+      e.paths
+        ? `The PR waits for the operator's merge: it touches ${quiet(e.paths.join(", "))}`
+        : "The PR waits for the operator's merge: GitHub refused to run checks because the Actions budget is spent, so nothing tested it.",
     ),
     buttons: [
       {

@@ -1,6 +1,7 @@
 import type { WorkboardCard, WorkboardMergeRegression } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { CHECK_ROLLUP_FIELDS, commitChecks, hiddenCheckRun } from "./github-checks.js";
 import {
   GITHUB_PULL_URL_PATTERN,
   githubApi,
@@ -146,16 +147,6 @@ function ownChecks(rollup: unknown): Pick<BaseBranchCommit, "checks" | "checksUn
   return contexts.includes(null) ? { checksUnread: true } : {};
 }
 
-/** A check run hidden from the token: GitHub answers the rest of the query and lists it as null. */
-function hiddenCheckRun(error: unknown): boolean {
-  return (
-    isRecord(error) &&
-    error.type === "FORBIDDEN" &&
-    Array.isArray(error.path) &&
-    error.path.includes("contexts")
-  );
-}
-
 /**
  * A red commit's verdict from its GitHub Actions runs, for a token that may not
  * read its check runs. Checks from other apps and commit statuses are not
@@ -199,27 +190,63 @@ function baseBranchCommit(node: unknown): BaseBranchCommit | undefined {
   };
 }
 
-/** The repository's default branch commits since `since`, newest first; GraphQL errors arrive with a 200. */
+const COMMIT_CHECKS_QUERY = `query($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) { ... on Commit { ${CHECK_ROLLUP_FIELDS} } }
+  }
+}`;
+
+/** A repository read through GraphQL, whose errors arrive with a 200; a check run hidden from the token is no error. */
+async function readRepository(
+  github: WorkboardGitHubAccess,
+  token: string,
+  repo: string,
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<unknown> {
+  const [owner, name] = repo.split("/");
+  const reply = await githubApi(github, token, "POST", "/graphql", {
+    query,
+    variables: { owner, name, ...variables },
+  });
+  const errors = isRecord(reply) && Array.isArray(reply.errors) ? reply.errors : [];
+  const failure = errors.find((error) => !hiddenCheckRun(error));
+  if (failure) {
+    throw new Error(`GitHub GraphQL: ${JSON.stringify(failure).slice(0, 300)}`);
+  }
+  return isRecord(reply) && isRecord(reply.data) ? reply.data.repository : undefined;
+}
+
+/**
+ * Whether a red commit failed for real. The history lists each check's
+ * conclusion alone, since reading why for every commit costs a hundred times
+ * more, so one red commit's checks are read whole here: red only from jobs
+ * GitHub refused to start for billing, it did not fail.
+ */
+async function failedForReal(
+  github: WorkboardGitHubAccess,
+  token: string,
+  repo: string,
+  oid: string,
+): Promise<boolean> {
+  const repository = await readRepository(github, token, repo, COMMIT_CHECKS_QUERY, { oid });
+  return commitChecks(isRecord(repository) ? repository.object : undefined)?.kind === "failed";
+}
+
+/** The repository's default branch commits since `since`, newest first. */
 async function baseBranchHistory(
   github: WorkboardGitHubAccess,
   token: string,
   repo: string,
   since: number,
 ): Promise<BaseBranchCommit[]> {
-  const [owner, name] = repo.split("/");
   const commits: BaseBranchCommit[] = [];
   let after: string | null = null;
   for (let page = 1; page <= MAX_PAGES_PER_REPO; page += 1) {
-    const reply = await githubApi(github, token, "POST", "/graphql", {
-      query: BASE_HISTORY_QUERY,
-      variables: { owner, name, since: new Date(since).toISOString(), after },
+    const repository = await readRepository(github, token, repo, BASE_HISTORY_QUERY, {
+      since: new Date(since).toISOString(),
+      after,
     });
-    const errors = isRecord(reply) && Array.isArray(reply.errors) ? reply.errors : [];
-    const failure = errors.find((error) => !hiddenCheckRun(error));
-    if (failure) {
-      throw new Error(`GitHub GraphQL: ${JSON.stringify(failure).slice(0, 300)}`);
-    }
-    const repository = isRecord(reply) && isRecord(reply.data) ? reply.data.repository : undefined;
     const branch = isRecord(repository) ? repository.defaultBranchRef : undefined;
     const target = isRecord(branch) ? branch.target : undefined;
     const history = isRecord(target) ? target.history : undefined;
@@ -305,7 +332,8 @@ function regressionNotice(
  * between the two leaves the class demoted. Any other merge Workboard made
  * came from the board's merge step and turns `mergeAccepted` off first. A
  * merge the PR state sync saw before it recorded merge facts is not watched.
- * A failure leaves every merge watched and warns.
+ * A merge commit whose failed checks GitHub all refused to start for billing
+ * is no regression. A failure leaves every merge watched and warns.
  */
 export async function watchMergeRegressions(params: {
   store: WorkboardStore;
@@ -342,11 +370,19 @@ export async function watchMergeRegressions(params: {
       commits = await baseBranchHistory(params.github, token, repo, since);
       const watchedCommits = new Set(merges.map((merge) => merge.mergeCommit));
       for (const commit of commits) {
-        if (commit.checksUnread && watchedCommits.has(commit.oid)) {
+        if (!watchedCommits.has(commit.oid)) {
+          continue;
+        }
+        if (commit.checksUnread) {
           const checks = await actionsChecks(params.github, token, repo, commit.oid);
           if (checks) {
             commit.checks = checks;
           }
+        } else if (
+          (commit.checks === "FAILURE" || commit.checks === "ERROR") &&
+          !(await failedForReal(params.github, token, repo, commit.oid))
+        ) {
+          delete commit.checks;
         }
       }
     } catch (error) {

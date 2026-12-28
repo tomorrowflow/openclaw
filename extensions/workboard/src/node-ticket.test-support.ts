@@ -288,16 +288,58 @@ export function createFakeGitHub(remote: string) {
   // GraphQL reports, to show a list shorter than the PR; `failFiles` fails the list.
   const queue = {
     baseChecks: "SUCCESS" as string | undefined,
+    baseHead: "b".repeat(40),
     pullHeads: new Map<string, string>(),
     pullChecks: new Map<string, string>(),
     pullFiles: new Map<string, Array<{ filename: string; previous_filename?: string }>>(),
     pullChangedFiles: new Map<string, number>(),
     failFiles: false,
-    // Each head's failed check runs, named in notices.
-    failedChecks: new Map<string, Array<{ id: number; name: string }>>(),
+    // Each commit's check runs beside the passed ones, named in notices: failed
+    // unless `conclusion` says otherwise (null is still running). A `billing`
+    // run carries GitHub's refusal annotation, and ran `steps` (default 0 for
+    // it, else 3). A run's `app` defaults to github-actions. `statuses` are
+    // each commit's commit statuses.
+    failedChecks: new Map<
+      string,
+      Array<{
+        id: number;
+        name: string;
+        billing?: true;
+        steps?: number;
+        conclusion?: string | null;
+        app?: string;
+      }>
+    >(),
+    statuses: new Map<string, Array<{ context: string; state: string }>>(),
     failRerun: false,
   };
   const merges: Array<{ url: string; sha: string }> = [];
+  /** A commit's rollup checks as GitHub's GraphQL lists them. */
+  const contextsOf = (commit: string) => {
+    const nodes = [
+      ...(queue.failedChecks.get(commit) ?? []).map(
+        ({ id, name, billing, steps, conclusion = "failure", app = "github-actions" }) => ({
+          name,
+          status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+          conclusion: conclusion?.toUpperCase() ?? null,
+          detailsUrl: `https://github.com/acme/app/runs/${id}`,
+          checkSuite: { app: { slug: app } },
+          annotations: {
+            nodes: [
+              {
+                message: billing
+                  ? "The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings"
+                  : "Process completed with exit code 1.",
+              },
+            ],
+          },
+          steps: { totalCount: steps ?? (billing ? 0 : 3) },
+        }),
+      ),
+      ...(queue.statuses.get(commit) ?? []).map(({ context, state }) => ({ context, state })),
+    ];
+    return { totalCount: nodes.length, nodes };
+  };
   const rejectCreate: { value?: { message: string; errors: Array<{ message: string }> } } = {};
   // Open PRs still in draft; the GraphQL ready mutation removes one by its node id.
   const draftPulls = new Set<string>();
@@ -360,9 +402,11 @@ export function createFakeGitHub(remote: string) {
       );
     }
     if (url.endsWith("/graphql") && String(body?.query).includes("pullRequest(number")) {
+      const rollup = (commit: string, state: string | undefined) =>
+        state ? { state, contexts: contextsOf(commit) } : null;
       const repository: Record<string, unknown> = {
         defaultBranchRef: {
-          target: { statusCheckRollup: queue.baseChecks ? { state: queue.baseChecks } : null },
+          target: { statusCheckRollup: rollup(queue.baseHead, queue.baseChecks) },
         },
       };
       for (const [, alias, number] of String(body.query).matchAll(
@@ -370,18 +414,19 @@ export function createFakeGitHub(remote: string) {
       )) {
         const html_url = openPulls.find((open) => open.endsWith(`/pull/${number}`));
         const checks = html_url ? queue.pullChecks.get(html_url) : undefined;
+        const head = html_url ? (queue.pullHeads.get(html_url) ?? "") : "";
         repository[alias!] = html_url
           ? {
               id: `PR_${html_url}`,
               isDraft: draftPulls.has(html_url),
               state: "OPEN",
               mergeable: conflictingPulls.has(html_url) ? "CONFLICTING" : "MERGEABLE",
-              headRefOid: queue.pullHeads.get(html_url) ?? "",
+              headRefOid: head,
               changedFiles:
                 queue.pullChangedFiles.get(html_url) ??
                 (queue.pullFiles.get(html_url) ?? []).length,
               commits: {
-                nodes: [{ commit: { statusCheckRollup: checks ? { state: checks } : null } }],
+                nodes: [{ commit: { statusCheckRollup: rollup(head, checks) } }],
               },
             }
           : { state: "MERGED" };
@@ -433,7 +478,17 @@ export function createFakeGitHub(remote: string) {
                       nodes: checkOutcomes.map((conclusion) => conclusion && { conclusion }),
                     },
                   }
-                : {}),
+                : queue.failedChecks.has(oid)
+                  ? {
+                      contexts: {
+                        nodes: contextsOf(oid).nodes.map((node) =>
+                          "context" in node
+                            ? { state: node.state }
+                            : { conclusion: node.conclusion },
+                        ),
+                      },
+                    }
+                  : {}),
             }
           : null,
         parents: { nodes: [{ statusCheckRollup: parentChecks ? { state: parentChecks } : null }] },
@@ -476,17 +531,21 @@ export function createFakeGitHub(remote: string) {
         { status: 200 },
       );
     }
-    const checksFor = /\/commits\/([^/]+)\/check-runs\?/.exec(url)?.[1];
-    if (checksFor) {
-      const check_runs = (queue.failedChecks.get(checksFor) ?? []).map(({ id, name }) => ({
-        id,
-        name,
-        conclusion: "failure",
-        html_url: `https://github.com/acme/app/runs/${id}`,
-      }));
-      return new Response(JSON.stringify({ total_count: check_runs.length, check_runs }), {
-        status: 200,
-      });
+    if (url.endsWith("/graphql") && String(body?.query).includes("object(oid")) {
+      const oid = String(body.variables?.oid);
+      const checks = baseHistory.find((commit) => commit.oid === oid)?.checks;
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              object: {
+                statusCheckRollup: checks ? { state: checks, contexts: contextsOf(oid) } : null,
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
     }
     if (/\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(url) && method === "POST") {
       return queue.failRerun

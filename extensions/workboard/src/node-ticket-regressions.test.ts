@@ -174,6 +174,39 @@ describe("merge regression watch", () => {
     expect((await ticket.docsRung())?.rung).toBe("b");
   });
 
+  it("keeps a rung c class when GitHub refused the merge commit's jobs for billing", async () => {
+    const ticket = await mergedTicket("c");
+    ticket.github.baseHistory.push({
+      oid: MERGE,
+      message: "fix parser (#7)",
+      checks: "FAILURE",
+      parentChecks: "SUCCESS",
+    });
+    ticket.github.queue.failedChecks.set(MERGE, [{ id: 31, name: "check", billing: true }]);
+    await ticket.syncPass();
+    expect((await ticket.pullRequest())?.regression).toBeUndefined();
+    expect((await ticket.docsRung())?.rung).toBe("c");
+    // Reading why checks failed costs a history page a hundred times the rate
+    // limit points, so only the red merge commit is read that way.
+    const queries = ticket.github.requests.flatMap(({ url, body }) =>
+      url.endsWith("/graphql") ? [JSON.stringify(body)] : [],
+    );
+    const history = queries.filter((query) => query.includes("history("));
+    expect(history.length).toBeGreaterThan(0);
+    expect(history.filter((query) => query.includes("annotations"))).toEqual([]);
+    expect(queries.filter((query) => query.includes("object(oid"))).toHaveLength(1);
+
+    // Once the budget allows a real run, its failure is a regression.
+    ticket.github.queue.failedChecks.set(MERGE, [{ id: 32, name: "check" }]);
+    await ticket.syncPass();
+    expect((await ticket.pullRequest())?.regression).toEqual({
+      kind: "red_main",
+      commit: MERGE,
+      at: expect.any(Number),
+      demoted: true,
+    });
+  });
+
   it("judges a red merge by its Actions runs when the token may not read its check runs", async () => {
     // A fine-grained token has no Checks permission, which a private repository's check runs need.
     const ticket = await mergedTicket("b");

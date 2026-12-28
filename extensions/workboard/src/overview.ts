@@ -47,13 +47,18 @@ function waiting(
   };
 }
 
-/** A merge queue wait only the operator ends: a held path, a delegate accept the round did not earn, or a spent conflict round. */
+/**
+ * A merge queue wait only the operator ends: a held path, a delegate accept
+ * the round did not earn, checks GitHub refused for billing, or a spent
+ * conflict round.
+ */
 function operatorMergeWait(
   wait: WorkboardAutoMergeWaitRecord | undefined,
 ): WorkboardOverviewWaitReason | undefined {
   switch (wait?.reason) {
     case "held_path":
     case "operator_merge":
+    case "checks_billing":
     case "conflict":
       return wait.reason;
     default:

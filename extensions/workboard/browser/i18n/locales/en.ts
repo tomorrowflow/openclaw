@@ -285,6 +285,7 @@ export default {
       blocked: "Blocked",
       held_path: "Held path: merge by hand",
       operator_merge: "Delegate accept: merge by hand",
+      checks_billing: "Checks refused for billing: approve the merge",
       conflict: "Still conflicts: move to todo",
     },
     overviewHeldPaths: "Touches {paths}",

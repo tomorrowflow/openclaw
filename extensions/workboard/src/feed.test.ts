@@ -74,6 +74,12 @@ describe("diffFeedFacts", () => {
       [{ kind: "pr_held", paths: ["infra/"], headCommit: "h2" }],
     ],
     [
+      "held for checks GitHub refused for billing",
+      { pullRequest: { url: "u" } },
+      { pullRequest: { url: "u", heldAt: "h1" } },
+      [{ kind: "pr_held", headCommit: "h1" }],
+    ],
+    [
       "still held at the same head",
       { pullRequest: { url: "u", heldPaths: ["infra/"], heldAt: "h1" } },
       { pullRequest: { url: "u", heldPaths: ["infra/"], heldAt: "h1" } },
@@ -259,6 +265,14 @@ describe("renderFeedEvent", () => {
       [FEED_BUTTON_NAMESPACE, { action: "hold", cardId: "card-1", headCommit: "f00d" }],
     ]);
     expect(parseFeedButtonPayload("merge:card-1:f00d")).toBeUndefined();
+
+    const billing = renderFeedEvent({ kind: "pr_held", headCommit: "f00d" }, ctx);
+    expect(billing.text).toBe(
+      "The PR waits for the operator's merge: GitHub refused to run checks because the Actions budget is spent, so nothing tested it.",
+    );
+    expect(billing.buttons?.map((button) => button.value)).toEqual(
+      post.buttons?.map((button) => button.value),
+    );
   });
 
   it("asks for the operator's decision with what changed and accept or rework buttons", () => {

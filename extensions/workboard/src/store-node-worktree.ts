@@ -276,8 +276,9 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
   /**
    * Records why the auto-merge passes over the PR, with its notice, only when
    * the cause changed: a held path read or a re-run at another head is a new
-   * cause. No cause clears it without a notice. `checksRerunHead` records a
-   * re-run apart from the wait, so a later wait does not erase it.
+   * cause, and so is the operator's answer to a billing hold. No cause clears
+   * it without a notice. `checksRerunHead` records a re-run apart from the
+   * wait, so a later wait does not erase it.
    */
   async setAutoMergeWait(
     id: string,
@@ -295,9 +296,12 @@ export class WorkboardNodeWorktreeStore extends WorkboardNotificationStore {
         const current = pullRequest.autoMergeWait;
         const head = (wait?: WorkboardAutoMergeWaitCause) =>
           wait && "headCommit" in wait ? wait.headCommit : undefined;
+        const answer = (wait?: WorkboardAutoMergeWaitCause) =>
+          wait?.reason === "checks_billing" ? wait.answer : undefined;
         const unchanged =
           current?.reason === input.wait?.reason &&
           head(current) === head(input.wait) &&
+          answer(current) === answer(input.wait) &&
           (input.checksRerunHead === undefined ||
             input.checksRerunHead === pullRequest.checksRerunHead);
         if (handoff.pullRequestUrl !== input.pullRequestUrl || unchanged) {
