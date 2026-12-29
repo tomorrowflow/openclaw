@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { WorkboardCard, WorkboardChangeDiffResult } from "@openclaw/workboard-contract";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { COMMIT_ID, nodeTicketTarget } from "./node-ticket.js";
+import { roundDiffFrom, roundReviewBase } from "./node-ticket-review-base.js";
+import { COMMIT_ID, hostGit, nodeTicketTarget } from "./node-ticket.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,6 +47,9 @@ export async function readNodeTicketChangeDiff(
   if (!COMMIT_ID.test(changes.from) || !COMMIT_ID.test(changes.to)) {
     throw new Error(`round commits ${changes.from}..${changes.to} are not commit ids`);
   }
+  const from = roundDiffFrom(
+    await roundReviewBase((args) => hostGit(target.hostRepoPath, args), changes.from, changes.to),
+  );
   // The SDK command runner keeps the tail of long output; a diff must keep its head.
   let diff: string;
   let capped = false;
@@ -62,7 +66,7 @@ export async function readNodeTicketChangeDiff(
         "--no-textconv",
         "-M",
         "--end-of-options",
-        changes.from,
+        from,
         changes.to,
         "--",
         ...(file.previousPath ? [file.previousPath] : []),

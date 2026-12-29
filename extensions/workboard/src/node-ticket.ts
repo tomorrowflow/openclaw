@@ -25,6 +25,7 @@ import {
   parseNodeTicketReport,
   reportComments,
 } from "./node-ticket-report.js";
+import type { CloneGit } from "./node-ticket-review-base.js";
 import { isBlockReason, reviewVerdictOf } from "./review-readiness.js";
 import { cardRunId, cardSessionKey } from "./store-card-helpers.js";
 import {
@@ -267,6 +268,21 @@ async function invokeNodeCommand(
       { scopes: ["operator.admin"] },
     ),
   );
+}
+
+/** Git in the node clone at `repoPath`, for a caller that reads its exit code. */
+export function nodeCloneGit(
+  runtime: WorkboardNodeTicketRuntime,
+  nodeId: string,
+  repoPath: string,
+): CloneGit {
+  return async (args) => {
+    const payload = await invokeNodeCommand(runtime, nodeId, ["git", "-C", repoPath, ...args]);
+    return {
+      code: typeof payload.exitCode === "number" ? payload.exitCode : 1,
+      stdout: typeof payload.stdout === "string" ? payload.stdout : "",
+    };
+  };
 }
 
 /** Runs one argv on the node through `system.run` and returns its trimmed stdout. */

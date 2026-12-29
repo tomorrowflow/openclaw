@@ -5,8 +5,9 @@ import type { WorkboardCard, WorkboardNodeRound } from "@openclaw/workboard-cont
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { readNodeTicketChangeDiff } from "./node-ticket-changes.js";
-import { roundReviewFrom } from "./node-ticket-handoff.js";
+import { type CloneGit, roundDiffFrom, roundReviewBase } from "./node-ticket-review-base.js";
 import { parseNumstat } from "./node-ticket-rounds.js";
+import { hostGit } from "./node-ticket.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let repo = "";
@@ -50,6 +51,8 @@ function importedRound(round: number, from: string, to: string): WorkboardNodeRo
     changes: parseNumstat(git("diff", "--numstat", "-z", "-M", from, to), from, to),
   };
 }
+
+const hostClone: CloneGit = (args) => hostGit(repo, args);
 
 function nodeCard(rounds: WorkboardNodeRound[]): WorkboardCard {
   return {
@@ -159,8 +162,12 @@ it("records a round that merged main as its own commits and conflict resolution 
   git("commit", "-q", "-am", "merge main");
   const head = commit({ "parser.py": "b\n" });
 
-  const reviewFrom = await roundReviewFrom(repo, from, head);
-  const round = importedRound(1, reviewFrom, head);
+  const reviewFrom = roundDiffFrom(await roundReviewBase(hostClone, from, head));
+  const round: WorkboardNodeRound = {
+    round: 1,
+    changes: parseNumstat(git("diff", "--numstat", "-z", "-M", reviewFrom, head), from, head),
+  };
+  expect(round.changes?.from).toBe(from);
   expect(round.changes?.files.map((file) => file.path).toSorted()).toEqual([
     "parser.py",
     "shared.md",
@@ -173,5 +180,5 @@ it("records a round that merged main as its own commits and conflict resolution 
 it("records a round without a merge from where it started", async () => {
   const from = commit({ "parser.py": "a\n" });
   const head = commit({ "parser.py": "b\n" });
-  expect(await roundReviewFrom(repo, from, head)).toBe(from);
+  expect(await roundReviewBase(hostClone, from, head)).toEqual({ kind: "linear", from });
 });
