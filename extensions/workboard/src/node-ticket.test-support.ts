@@ -104,6 +104,27 @@ export function git(cwd: string, ...args: string[]): string {
 }
 
 /**
+ * Runs, in `cwd`, each `git log` and `git diff` a verifier brief names and
+ * returns the files its diffs change, as the verifier on the node sees them.
+ */
+export function verifierRangeFiles(message: string, cwd: string): string[] {
+  const commands = [...message.matchAll(/`git ((?:log|diff) [^`]+)`/g)].map(([, command]) =>
+    command!.split(" "),
+  );
+  expect(commands.length).toBeGreaterThan(0);
+  const files = new Set<string>();
+  for (const args of commands) {
+    const output = git(cwd, ...args, ...(args[0] === "diff" ? ["--name-only"] : []));
+    if (args[0] === "diff") {
+      for (const file of output.split("\n").filter(Boolean)) {
+        files.add(file);
+      }
+    }
+  }
+  return [...files].toSorted();
+}
+
+/**
  * A host clone under `root` holding one commit on `main`, with the target and
  * imported head of a ticket whose branch has not left it.
  */

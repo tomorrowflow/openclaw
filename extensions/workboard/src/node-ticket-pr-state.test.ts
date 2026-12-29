@@ -20,6 +20,7 @@ import {
   postVerdict,
   removeTempRoots,
   reviewedDoneReport,
+  verifierRangeFiles,
 } from "./node-ticket.test-support.js";
 import { publishedReviewRounds } from "./review-decisions.js";
 import { createWorkboardTools } from "./tools.js";
@@ -440,6 +441,50 @@ describe("node ticket PR state sync", () => {
       reworkRounds: 0,
       cleanAccepted: 1,
     });
+  });
+
+  it("hands the verifier of a conflict round a range of only its own changes", async () => {
+    const ticket = await publishedTicket();
+    writeFileSync(path.join(ticket.repos.origin, "parser.py"), "main\n");
+    writeFileSync(path.join(ticket.repos.origin, "sibling.py"), "sibling\n");
+    git(ticket.repos.origin, "add", "-A");
+    git(ticket.repos.origin, "commit", "-q", "-m", "sibling");
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+    await ticket.handoffs.resume(ticket.warn);
+    const reopened = expectDefined(await ticket.store.get(ticket.card.id), "reopened card");
+    expect(reopened.status).toBe("running");
+    const reworkTree = expectDefined(
+      reopened.metadata?.automation?.target?.worktree?.path,
+      "conflict round worktree",
+    );
+    git(reworkTree, "fetch", "-q", "origin");
+    expect(() => git(reworkTree, "merge", "-q", "origin/main")).toThrow();
+    writeFileSync(path.join(reworkTree, "parser.py"), "ok\nmain\n");
+    git(reworkTree, "commit", "-q", "-am", "merge main");
+    writeFileSync(path.join(reworkTree, "rework.py"), "rework\n");
+    git(reworkTree, "add", "-A");
+    git(reworkTree, "commit", "-q", "-m", "rework");
+    await ticket.store.upsertBoard({
+      id: "default",
+      orchestration: { verifier: { agentId: "verifier", model: "openai/gpt-6-sol" } },
+    });
+    await syncWorkboardAgentEnded({
+      store: ticket.store,
+      event: { runId: reopened.runId, success: true, messages: doneReport },
+      context: { runId: reopened.runId, sessionKey: reopened.sessionKey },
+      readSessions: endedSession(),
+    });
+
+    await ticket.handoffs.resume(ticket.warn);
+
+    const verifyPath = path.join(
+      ticket.repos.target.worktreesRoot,
+      `verify-${ticket.card.id.slice(0, 8)}-r1`,
+    );
+    // The resolved conflict is the round's own change; what main brought in is not.
+    expect(verifierRangeFiles(ticket.brief(), verifyPath)).toEqual(["parser.py", "rework.py"]);
   });
 
   it("starts the merge round when an operator reopens a conflicting PR without a comment", async () => {
