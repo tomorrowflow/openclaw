@@ -1218,7 +1218,7 @@ describe("node ticket flow reports the operator accepted", () => {
   it.each([
     {
       name: "renamed",
-      main: {},
+      main: {} as Record<string, string>,
       work: (worktree: string) => {
         git(worktree, "mv", FLOW, "docs/flows/renamed.html");
         commitAll(worktree, "round 1");
