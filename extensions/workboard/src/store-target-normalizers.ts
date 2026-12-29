@@ -240,13 +240,16 @@ function normalizeNodeRework(value: unknown): WorkboardNodeRework | undefined {
     64,
     "node rework start commit",
   );
-  const unchangedRounds = [
-    ...new Set(
-      (Array.isArray(value.unchangedRounds) ? value.unchangedRounds : []).flatMap(
-        (entry) => resolveOptionalIntegerOption(entry, { min: 1 }) ?? [],
+  const rounds = (list: unknown) =>
+    [
+      ...new Set(
+        (Array.isArray(list) ? list : []).flatMap(
+          (entry) => resolveOptionalIntegerOption(entry, { min: 1 }) ?? [],
+        ),
       ),
-    ),
-  ].toSorted((a, b) => a - b);
+    ].toSorted((a, b) => a - b);
+  const unchangedRounds = rounds(value.unchangedRounds);
+  const conflictRounds = rounds(value.conflictRounds);
   return round === undefined ||
     outsideCommits === undefined ||
     acceptedAt === undefined ||
@@ -259,6 +262,7 @@ function normalizeNodeRework(value: unknown): WorkboardNodeRework | undefined {
         outsideCommits,
         ...(startCommit ? { startCommit } : {}),
         ...(unchangedRounds.length > 0 ? { unchangedRounds } : {}),
+        ...(conflictRounds.length > 0 ? { conflictRounds } : {}),
         ...(value.baseConflict === true ? { baseConflict: true } : {}),
       };
 }

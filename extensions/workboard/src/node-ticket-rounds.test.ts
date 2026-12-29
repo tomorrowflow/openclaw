@@ -115,6 +115,16 @@ describe("node ticket decision trail", () => {
       { round: 1, decisions: [{ phase: "fix", decision: "rename the flag" }] },
     ]);
   });
+
+  it("drops a round's changes when a re-import could not diff its new head", () => {
+    const changes = parseNumstat("1\t0\tparser.py\0", "a".repeat(40), "b".repeat(40));
+    const imported = withNodeRound(worktree, { changes });
+    expect(
+      withNodeRound(imported, { review: { findings: 0, fixed: 0 } }).rounds?.[0]?.changes,
+    ).toBe(changes);
+
+    expect(withNodeRound(imported, { changes: undefined }).rounds).toEqual([{ round: 0 }]);
+  });
 });
 
 describe("node ticket review findings", () => {

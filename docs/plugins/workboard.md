@@ -532,7 +532,10 @@ in to the same Control UI.
 
 An agent's accept is refused for a pull request that adds, changes, or removes
 a file under `docs/flows/`, in any of its rounds: flow reports are the
-operator's to decide at every rung (see **Agent acceptance at rung b**).
+operator's to decide at every rung (see **Agent acceptance at rung b**). The
+one exception is an automatic conflict round after the operator's own accept:
+flow reports the operator accepted, still byte for byte as accepted, do not
+need the operator again.
 
 All three tabs show a card's own files plus those of the cards it links with a
 `relates_to` link, each labeled "From <card title>" with its round. Only the
@@ -1289,15 +1292,32 @@ model on its own, so a verdict always comes from a model the board names
    files ("This pull request changes a flow report
    (docs/flows/dictation.html), so the operator decides it. Leave the card in
    review."). The check covers everything on the ticket's branch since it left
-   the default branch, so a flow report from an earlier round still counts
-   after a rework round that left it alone; a pull request that cannot be
-   checked is refused the same way. An accept of a rework round that added no
-   commit to a PR head that conflicted with its base when the round started
-   (`rework.baseConflict`) is refused too ("This round added no commit to its
-   PR head, which conflicts with its base branch. …"); its import already
-   left a comment saying so for the operator. Any other accept checks the
-   head against its base branch's current tip, on the Gateway host at the
-   accept: it fetches the base branch into the private ref
+   the default branch, read against the base branch the accept's merge check
+   fetched, so a flow report from an earlier round still counts after a rework
+   round that left it alone; a pull request that cannot be checked is refused
+   the same way. The carry applies only to automatic conflict rounds after the
+   operator's own accept: when the operator's own newest decision (a
+   delegate's decisions do not count) accepted an earlier round, and the PR
+   state sync opened every round since for a base conflict
+   (`rework.conflictRounds`), a report that the pull request also changed at
+   the accepted round, whose bytes at the new head match that round's imported
+   head, and that the base branch left alone in between, counts as accepted.
+   An operator's reopen of the published card, or any rework an agent or the
+   delegate sent back, ends the carry. When the base fetch failed or the merge
+   check could not run, the carry applies only if no commit since the
+   accepted head touches `docs/flows/`. Any other added, changed, removed, or
+   renamed report still needs the operator, including a flow report a merge
+   kept at its old bytes over a base-branch change. The
+   accept's comment (or the delegate's notice) names the carried reports and
+   the round and head they were accepted at ("The flow reports (…) are
+   unchanged since the operator accepted round 1 at ab8f3c94c2dc."). An accept
+   of a rework round that added no commit to a PR head that conflicted with
+   its base when the round started (`rework.baseConflict`) is refused too
+   ("This round added no commit to its PR head, which conflicts with its base
+   branch. …"); its import already left a comment saying so for the operator.
+   Any other accept checks the head against its base branch's current tip,
+   on the Gateway host at the accept: it fetches the base branch into the
+   private ref
    `refs/workboard/base/<branch>` (no `FETCH_HEAD`, no remote-tracking update,
    so it cannot collide with the bundle import's `git fetch origin`) and runs
    `git merge-tree --write-tree` (git 2.38 or newer). The check runs before
@@ -1694,7 +1714,8 @@ Workboard's own notices have no author. If someone pushed a new head that
 merges cleanly, a comment, posted once, tells the round not to merge and to
 re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new
-evidence: its start records it in `rework.unchangedRounds`.
+evidence: its start records it in `rework.unchangedRounds`, and in
+`rework.conflictRounds`, which keeps the operator's accept of the flow reports.
 
 #### Review previews
 

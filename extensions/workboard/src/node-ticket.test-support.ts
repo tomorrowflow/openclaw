@@ -17,6 +17,7 @@ import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import type { BaseBranchCommit } from "./node-ticket-regressions.js";
 import { nodeTicketTarget, type WorkboardNodeTicketRuntime } from "./node-ticket.js";
+import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { type PublishedReviewRound, publishedRoundDecisions } from "./review-decisions.js";
 import { REVIEW_READINESS_DEADLINE_MS } from "./review-readiness.js";
 import type { WorkboardStore } from "./store.js";
@@ -773,13 +774,15 @@ export async function finishNodeTicket(params: {
   beforeCommit?: (worktree: string, repos: ReturnType<typeof createNodeRepos>) => void;
   /** Runs while the session is running, such as an operator commenting on the card. */
   duringRound?: (store: WorkboardStore, cardId: string) => Promise<void>;
+  /** Edits each card the store writes, such as a row an older Workboard recorded. */
+  beforeCardWrite?: (key: string, value: PersistedWorkboardCard) => void;
 }) {
   const root = tempRoot("workboard-handoff-");
   const repos = createNodeRepos(root);
   for (let index = 0; index < (params.originCommits ?? 0); index += 1) {
     git(repos.origin, "commit", "-q", "--allow-empty", "-m", `merged ${index}`);
   }
-  const store = createWorkboardSqliteTestStore();
+  const store = createWorkboardSqliteTestStore({ beforeCardWrite: params.beforeCardWrite });
   const gateway = createLocalNodeGateway();
   if (params.docsRung) {
     await store.upsertBoard({

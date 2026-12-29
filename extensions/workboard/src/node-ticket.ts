@@ -435,10 +435,9 @@ export async function createNodeTicketWorktree(params: {
       // commits and the publish replaces the handoff that marks the round, so it
       // is recorded at the start. Feedback an operator adds before the start
       // rides along uncounted.
-      const unchangedRounds = [
-        ...(previous.rework?.unchangedRounds ?? []),
-        ...(published.conflictReworkAt !== undefined ? [round] : []),
-      ];
+      const conflictRound = published.conflictReworkAt !== undefined ? [round] : [];
+      const unchangedRounds = [...(previous.rework?.unchangedRounds ?? []), ...conflictRound];
+      const conflictRounds = [...(previous.rework?.conflictRounds ?? []), ...conflictRound];
       // The PR state sync reopens only a card still in done, so an operator who
       // reopens first would get a round that never hears of the conflict.
       // merge-tree exits 1 on conflicts; any other exit, such as a git older
@@ -462,6 +461,7 @@ export async function createNodeTicketWorktree(params: {
         outsideCommits: (previous.rework?.outsideCommits ?? 0) + outside,
         startCommit: start,
         ...(unchangedRounds.length > 0 ? { unchangedRounds } : {}),
+        ...(conflictRounds.length > 0 ? { conflictRounds } : {}),
         ...(merge.exitCode === 1 ? { baseConflict: true } : {}),
       };
     } else {

@@ -134,10 +134,19 @@ const MAX_NAMED_CONFLICT_FILES = 10;
 // An agent's tool call waits on the base check.
 const BASE_CHECK_TIMEOUT_MS = 30_000;
 
-/** How an accepted head merges into its base branch, checked on the Gateway host at the accept. */
+function namedFlowReports(files: string[]): string {
+  const more = files.length - MAX_NAMED_FLOW_REPORTS;
+  return `${files.slice(0, MAX_NAMED_FLOW_REPORTS).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+/**
+ * How an accepted head merges into its base branch, checked on the Gateway
+ * host at the accept. `ref` is the ref the check merged into: the freshly
+ * fetched base branch, or the last fetched one.
+ */
 type BaseMerge =
-  | { kind: "merges"; base: string; staleBecause?: string }
-  | { kind: "conflicts"; base: string; files: string[]; staleBecause?: string }
+  | { kind: "merges"; base: string; ref: string; staleBecause?: string }
+  | { kind: "conflicts"; base: string; ref: string; files: string[]; staleBecause?: string }
   | { kind: "unchecked"; base: string; reason: string };
 
 function gitFailure(result: PluginCommandRunResult): string {
@@ -199,10 +208,10 @@ async function baseMerge(
   const [tree = "", ...files] = merge.stdout.split("\n").filter(Boolean);
   const stale = staleBecause ? { staleBecause } : {};
   if (merge.code === 0) {
-    return { kind: "merges", base, ...stale };
+    return { kind: "merges", base, ref: mergeRef, ...stale };
   }
   if (merge.code === 1 && COMMIT_ID.test(tree)) {
-    return { kind: "conflicts", base, files: [...new Set(files)], ...stale };
+    return { kind: "conflicts", base, ref: mergeRef, files: [...new Set(files)], ...stale };
   }
   return { kind: "unchecked", base, reason: gitFailure(merge) };
 }
@@ -229,43 +238,110 @@ export async function importedAcceptBaseCheck(
   };
 }
 
+/** The operator's own accept of an earlier round, and the head that round imported. */
+type AcceptedRound = { round: number; head: string };
+
+/**
+ * The operator's own newest decision on an earlier round, when it accepted
+ * that round and the PR state sync opened every round since for a base
+ * conflict. Any other reopen or rework leaves the flow reports to the operator.
+ */
+function operatorAcceptedRound(
+  card: WorkboardCard,
+  worktree: WorkboardNodeWorktree,
+): AcceptedRound | undefined {
+  const current = worktree.rework?.round ?? 0;
+  const decision = card.reviewDecisions?.findLast(
+    (row) =>
+      row.kind === "operator_decision" &&
+      row.actor === "operator" &&
+      row.delegate === undefined &&
+      row.round < current,
+  );
+  if (decision?.kind !== "operator_decision" || decision.outcome !== "accept") {
+    return undefined;
+  }
+  const conflictRounds = new Set(worktree.rework?.conflictRounds);
+  for (let round = decision.round + 1; round <= current; round += 1) {
+    if (!conflictRounds.has(round)) {
+      return undefined;
+    }
+  }
+  const head = worktree.rounds?.findLast((entry) => entry.round === decision.round)?.changes?.to;
+  return head && COMMIT_ID.test(head) ? { round: decision.round, head } : undefined;
+}
+
 /**
  * The `docs/flows/` files the ticket's pull request adds, changes, or removes:
  * everything on its branch since it left the default branch, so a flow report
  * from an earlier round still counts after a rework round that left it alone.
- * Read from the host clone, which needs no recorded round. Accepted edge case:
- * a branch that merged a default branch newer than the host clone's also lists
- * that merge's flow reports, a refusal the operator's accept clears.
+ * Read from the host clone, which needs no recorded round, against `baseRef`,
+ * the base branch the accept's merge check fetched. When that fetch failed,
+ * the list can be wrong either way: a branch that merged a default branch
+ * newer than the host clone's also lists that merge's flow reports, and one
+ * that kept its own side of a flow report the newer base changed leaves it
+ * out. With `accepted`, a report that the pull request also changed at the
+ * accepted head, whose bytes match that head, and that the base branch left
+ * alone between the two heads' merge bases, is left out of `pending`. Without
+ * a fresh `baseRef`, a report only carries when no commit since the accepted
+ * head touches `docs/flows/`.
  */
 async function pullRequestFlowReports(
   hostRepoPath: string,
   baseRef: string,
+  baseFetched: boolean,
   worktree: WorkboardNodeWorktree,
   headCommit: string,
-): Promise<string[]> {
+  accepted: AcceptedRound | undefined,
+): Promise<{ pending: string[]; carried: string[] }> {
   if (!COMMIT_ID.test(headCommit)) {
     throw new Error(`the imported head ${headCommit} is not a commit id`);
   }
-  const leftMain = await hostGit(hostRepoPath, [
-    "merge-base",
-    "--end-of-options",
-    baseRef,
-    headCommit,
+  const flowsGit = async (args: string[]) =>
+    new Set(
+      (await requireHostGit(hostRepoPath, [...args, "--", "docs/flows"]))
+        .split("\n")
+        .filter(Boolean),
+    );
+  const flowsChanged = (from: string, to: string) =>
+    flowsGit(["diff", "--name-only", "--no-renames", "--end-of-options", from, to]);
+  const pullRequestFlows = async (head: string) => {
+    const leftMain = await hostGit(hostRepoPath, ["merge-base", "--end-of-options", baseRef, head]);
+    const mergeBase = leftMain.stdout.trim();
+    // Without a default-branch ref the whole ticket is checked, from the commit its branch started at.
+    const from = leftMain.code === 0 && COMMIT_ID.test(mergeBase) ? mergeBase : worktree.baseCommit;
+    return { mergeBase: from, files: await flowsChanged(from, head) };
+  };
+  const current = await pullRequestFlows(headCommit);
+  const reports = [...current.files];
+  if (!accepted || reports.length === 0) {
+    return { pending: reports, carried: [] };
+  }
+  if (
+    !baseFetched &&
+    (
+      await flowsGit([
+        "log",
+        "--full-history",
+        "--format=",
+        "--name-only",
+        `${accepted.head}..${headCommit}`,
+      ])
+    ).size > 0
+  ) {
+    return { pending: reports, carried: [] };
+  }
+  const [changed, acceptedReports] = await Promise.all([
+    flowsChanged(accepted.head, headCommit),
+    pullRequestFlows(accepted.head),
   ]);
-  const mergeBase = leftMain.stdout.trim();
-  // Without a default-branch ref the whole ticket is checked, from the commit its branch started at.
-  const from = leftMain.code === 0 && COMMIT_ID.test(mergeBase) ? mergeBase : worktree.baseCommit;
-  const diff = await requireHostGit(hostRepoPath, [
-    "diff",
-    "--name-only",
-    "--no-renames",
-    "--end-of-options",
-    from,
-    headCommit,
-    "--",
-    "docs/flows",
-  ]);
-  return diff.split("\n").filter(Boolean);
+  const baseChanged = await flowsChanged(acceptedReports.mergeBase, current.mergeBase);
+  const isCarried = (file: string) =>
+    !changed.has(file) && acceptedReports.files.has(file) && !baseChanged.has(file);
+  return {
+    pending: reports.filter((file) => !isCarried(file)),
+    carried: reports.filter(isCarried),
+  };
 }
 
 /**
@@ -353,6 +429,7 @@ export async function withImportedNodeTicketMove(params: {
   });
   const handoff = delegatedTo ? { ...accepted, delegatedTo } : accepted;
   let baseNote: string | undefined;
+  let flowNote: string | undefined;
   // `sampled` marks an agent's accept; its rework verdict moves on to publish the draft PR.
   // A delegated accept is not the operator's own either.
   if ((actor && handoff.sampled !== undefined) || (delegatedTo && !rework)) {
@@ -386,27 +463,33 @@ export async function withImportedNodeTicketMove(params: {
       merge.kind === "unchecked"
         ? `Accepted without a merge check: the Gateway could not merge this round's head into ${merge.base} (${merge.reason}).`
         : stale;
+    const acceptedRound = operatorAcceptedRound(next, worktree);
     const flowReports = await pullRequestFlowReports(
       target.hostRepoPath,
-      nodeTicketBaseRef(target),
+      merge.kind === "unchecked" ? nodeTicketBaseRef(target) : merge.ref,
+      merge.kind !== "unchecked" && merge.staleBecause === undefined,
       worktree,
       handoff.headCommit,
+      acceptedRound,
     ).catch((error: unknown) => {
       throw new Error(
         `Could not check this pull request for flow reports (${formatErrorMessage(error)}), so the operator decides it. Leave the card in review.`,
         { cause: error },
       );
     });
-    if (flowReports.length > 0) {
-      const named = flowReports.slice(0, MAX_NAMED_FLOW_REPORTS).join(", ");
-      const more = flowReports.length - MAX_NAMED_FLOW_REPORTS;
+    if (flowReports.pending.length > 0) {
       throw new Error(
-        `This pull request changes a flow report (${named}${more > 0 ? ` and ${more} more` : ""}), so the operator decides it. Leave the card in review.`,
+        `This pull request changes a flow report (${namedFlowReports(flowReports.pending)}), so the operator decides it. Leave the card in review.`,
       );
     }
+    if (acceptedRound && flowReports.carried.length > 0) {
+      flowNote = `The flow reports (${namedFlowReports(flowReports.carried)}) are unchanged since the operator accepted round ${acceptedRound.round} at ${acceptedRound.head.slice(0, 12)}.`;
+    }
   }
+  const notes = [baseNote, flowNote].filter((entry) => entry !== undefined);
   // The decision row names the note, which keeps it out of the next round's review feedback.
-  const note = baseNote && !delegatedTo ? { id: randomUUID(), body: baseNote } : undefined;
+  const note =
+    notes.length > 0 && !delegatedTo ? { id: randomUUID(), body: notes.join(" ") } : undefined;
   const decided = {
     ...next,
     metadata: {
@@ -436,7 +519,7 @@ export async function withImportedNodeTicketMove(params: {
     id: randomUUID(),
     body: [
       `${rework ? "Sent back for rework" : "Accepted"} by ${delegatedTo.slice("agent:".length)} for the operator (board delegation).`,
-      ...(baseNote ? [baseNote] : []),
+      ...notes,
     ].join(" "),
     createdAt: params.now,
   };

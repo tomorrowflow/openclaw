@@ -452,7 +452,8 @@ export type WorkboardNodeRoundFacts = {
 /**
  * Adds facts to the worktree's current round: a report's decisions append to
  * the round's trail, its review and an import's changes replace the round's
- * earlier ones.
+ * earlier ones. An import whose diff failed passes `changes: undefined`, which
+ * drops changes recorded for an earlier head of the round.
  */
 export function withNodeRound(
   worktree: WorkboardNodeWorktree,
@@ -462,7 +463,7 @@ export function withNodeRound(
   const rounds = worktree.rounds ?? [];
   const current = rounds.find((entry) => entry.round === round);
   const decisions = capTrail([...(current?.decisions ?? []), ...(facts.decisions ?? [])]);
-  const changes = facts.changes ?? current?.changes;
+  const changes = "changes" in facts ? facts.changes : current?.changes;
   const review = facts.review ?? current?.review;
   const next: WorkboardNodeRound = {
     round,

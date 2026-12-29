@@ -399,6 +399,15 @@ async function runNodeTicketHandoff(params: {
           scope,
         );
       } else {
+        const round = worktree.rework?.round ?? 0;
+        // The flow-report gate reads an accepted round's head from its changes.
+        if (worktree.rounds?.some((entry) => entry.round === round && entry.changes)) {
+          await store.recordNodeRound(
+            card.id,
+            { worktreePath: worktree.path, changes: undefined },
+            scope,
+          );
+        }
         params.warn(
           `workboard could not record the changed files of card ${card.id}: ${numstat.stderr.trim() || `exit ${numstat.code}`}`,
         );
