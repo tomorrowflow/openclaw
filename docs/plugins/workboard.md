@@ -532,10 +532,10 @@ in to the same Control UI.
 
 An agent's accept is refused for a pull request that adds, changes, or removes
 a file under `docs/flows/`, in any of its rounds: flow reports are the
-operator's to decide at every rung (see **Agent acceptance at rung b**). When
-the operator's newest decision accepted an earlier round, a later round (such
-as a conflict round) no longer needs the operator for the flow reports that
-round changed and that still match its head byte for byte.
+operator's to decide at every rung (see **Agent acceptance at rung b**). The
+one exception is an automatic conflict round after the operator's own accept:
+flow reports the operator accepted, still byte for byte as accepted, do not
+need the operator again.
 
 All three tabs show a card's own files plus those of the cards it links with a
 `relates_to` link, each labeled "From <card title>" with its round. Only the
@@ -1285,13 +1285,19 @@ model on its own, so a verdict always comes from a model the board names
    the default branch, read against the base branch the accept's merge check
    fetched, so a flow report from an earlier round still counts after a rework
    round that left it alone; a pull request that cannot be checked is refused
-   the same way. A flow report the operator already accepted is left out: when
-   the operator's own newest decision on an earlier round (a delegate's
-   decisions do not count) accepted it, a report that the pull request also
-   changed at that round, and whose bytes at the new head match that round's
-   imported head, counts as accepted, whatever base merges came between. Any
-   other added, changed, removed, or renamed report still needs the operator,
-   including a base-branch flow report a merge kept at its old bytes. The
+   the same way. The carry applies only to automatic conflict rounds after the
+   operator's own accept: when the operator's own newest decision (a
+   delegate's decisions do not count) accepted an earlier round, and the PR
+   state sync opened every round since for a base conflict
+   (`rework.conflictRounds`), a report that the pull request also changed at
+   the accepted round, whose bytes at the new head match that round's imported
+   head, and that the base branch left alone in between, counts as accepted.
+   An operator's reopen of the published card, or any rework an agent or the
+   delegate sent back, ends the carry. When the base fetch failed or the merge
+   check could not run, the carry applies only if no commit since the
+   accepted head touches `docs/flows/`. Any other added, changed, removed, or
+   renamed report still needs the operator, including a flow report a merge
+   kept at its old bytes over a base-branch change. The
    accept's comment (or the delegate's notice) names the carried reports and
    the round and head they were accepted at ("The flow reports (…) are
    unchanged since the operator accepted round 1 at ab8f3c94c2dc."). An accept
@@ -1698,7 +1704,8 @@ Workboard's own notices have no author. If someone pushed a new head that
 merges cleanly, a comment, posted once, tells the round not to merge and to
 re-run the proof on that head. That round does not count as a rework round in the
 [Trust KPIs](#trust-kpis), even when re-running the proof commits new
-evidence: its start records it in `rework.unchangedRounds`.
+evidence: its start records it in `rework.unchangedRounds`, and in
+`rework.conflictRounds`, which keeps the operator's accept of the flow reports.
 
 #### Review previews
 

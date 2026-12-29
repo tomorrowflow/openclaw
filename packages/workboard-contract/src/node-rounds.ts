@@ -97,6 +97,11 @@ export type WorkboardNodeRework = {
    */
   unchangedRounds?: number[];
   /**
+   * Rework rounds the PR state sync opened for a base conflict. Ascending,
+   * unique. Only these keep the operator's accept of the flow reports.
+   */
+  conflictRounds?: number[];
+  /**
    * The PR branch tip did not merge into the base when the round started, so
    * its brief asks for the base merge first, whoever reopened the card.
    */

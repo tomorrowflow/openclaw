@@ -22,6 +22,7 @@ import {
   removeTempRoots,
   reviewedDoneReport,
 } from "./node-ticket.test-support.js";
+import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { publishedReviewRounds } from "./review-decisions.js";
 import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
@@ -440,6 +441,7 @@ describe("node ticket PR state sync", () => {
     expect(stored?.metadata?.automation?.target?.worktree?.rework).toMatchObject({
       round: 1,
       unchangedRounds: [1],
+      conflictRounds: [1],
     });
     expect(projectWorkboardTrust([stored!], "default", ticket.now()).total).toMatchObject({
       reworkRounds: 0,
@@ -1092,7 +1094,7 @@ describe("node ticket flow reports the operator accepted", () => {
 
   /** The operator accepts round 0 and its PR conflicts; round 1 runs `work`, and chef decides for the operator. */
   async function acceptedThenConflict(
-    first: ReturnType<typeof round0>,
+    first: Parameters<typeof publishedTicket>[0],
     work: (worktree: string, origin: string) => void,
   ) {
     const ticket = await publishedTicket({ ...first, dateNow: true });
@@ -1217,27 +1219,74 @@ describe("node ticket flow reports the operator accepted", () => {
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
   });
 
-  it("leaves a flow report to the operator when only the delegate accepted an earlier round", async () => {
-    const ticket = await publishedTicket({
-      ...round0({ "parser.py": "ok\n" }),
-      dateNow: true,
-      accept: async (published) => {
-        await published.store.upsertBoard({
-          id: "default",
-          orchestration: { operatorDelegate: CHEF },
-        });
-        await delegateMove(published).execute("accept", { id: published.card.id, status: "done" });
+  it("leaves a flow report to the operator when only the delegate accepted the round that has it", async () => {
+    // A delegate accept of a flow report predates the flow-report gate; the store keeps such rows.
+    const asDelegate = (_key: string, value: PersistedWorkboardCard) => {
+      value.card.reviewDecisions = value.card.reviewDecisions?.map((row) =>
+        row.kind === "operator_decision" && row.round === 0 && row.outcome === "accept"
+          ? { ...row, delegate: "agent:chef" }
+          : row,
+      );
+    };
+    const ticket = await acceptedThenConflict(
+      { ...round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }), beforeCardWrite: asDelegate },
+      (worktree, origin) => {
+        commitOnMain(origin, { "AGENTS.md": "main moved\n" });
+        mergeMain(worktree);
       },
+    );
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal(FLOW));
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
+
+  it("leaves an unchanged flow report to the operator after the operator reopened the published card", async () => {
+    const ticket = await publishedTicket({
+      ...round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }),
+      dateNow: true,
     });
-    await conflicts(ticket);
+    ticket.github.openPulls.push(PR);
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
     await runRound(ticket, 1, (worktree) => {
-      commitOnMain(ticket.repos.origin, { "AGENTS.md": "main moved\n" });
-      mergeMain(worktree, () => writeFiles(worktree, { [FLOW]: "<p>flow</p>" }));
+      writeFiles(worktree, { "parser.py": "tighter\n" });
+      commitAll(worktree, "round 1");
     });
+    await ticket.store.upsertBoard({ id: "default", orchestration: { operatorDelegate: CHEF } });
 
     await expect(
       delegateMove(ticket).execute("accept", { id: ticket.card.id, status: "done" }),
     ).rejects.toThrow(refusal(FLOW));
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
+
+  it("leaves a PR-owned flow report that main also changed to the operator, even when the merge kept the PR's bytes", async () => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>v1</p>", "parser.py": "ok\n" }),
+      (worktree, origin) => {
+        commitOnMain(origin, { [FLOW]: "<p>v3</p>" });
+        git(worktree, "fetch", "-q", "origin");
+        git(worktree, "merge", "-q", "--no-ff", "-X", "ours", "origin/main");
+      },
+    );
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal(FLOW));
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
+
+  it("leaves the flow reports to the operator when the base fetch failed and the round's commits touch one", async () => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }, { [MAIN_FLOW]: "<p>v1</p>" }),
+      (worktree, origin) => {
+        commitOnMain(origin, { [MAIN_FLOW]: "<p>v2</p>" });
+        mergeMain(worktree, () => git(worktree, "checkout", "HEAD", "--", MAIN_FLOW));
+      },
+    );
+    git(ticket.repos.hostRepo, "config", "core.sshCommand", "false");
+
+    const refused = ticket.delegateAccept();
+    await expect(refused).rejects.toThrow(refusal(FLOW));
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
   });
 
   it("leaves an unchanged flow report to the operator when no earlier round was accepted", async () => {
