@@ -1073,7 +1073,13 @@ model on its own, so a verdict always comes from a model the board names
    round's changed files from `git diff --numstat -M` over the same range
    as the check: the files with the most changed lines, up to 30 and about
    1,500 characters of paths, each with its added and deleted lines (or
-   `binary`) and a rename's old path, plus totals over every file. When that
+   `binary`) and a rename's old path, plus totals over every file. A round
+   that merged its base branch is diffed from git's automatic merge of its
+   start with what it merged in, so the list holds the round's own commits
+   and conflict resolutions, not the base branch's changes. The record keeps
+   the round's start commit; each clone that diffs the round, the host clone
+   for the Changes view and the node clone for the verifier, rebuilds that
+   merge itself. When that
    diff fails, the import still completes and the Gateway logs a warning. A
    card keeps the facts of its last five rounds; when the card's metadata
    outgrows its 48 KiB budget, round facts are dropped first, oldest round
@@ -1097,7 +1103,11 @@ model on its own, so a verdict always comes from a model the board names
    session group **Verification**) with the node as exec host and that
    worktree as working directory, so its commands run on the node. The
    session's brief is blind to the author: the ticket title, the card notes
-   (the spec and its Proof section), the round's range, node, and working
+   (the spec and its Proof section), the round's range as the node clone
+   resolves it (for a round that merged its base branch, its first-parent
+   commits and a diff from the rebuilt merge; when git on the node cannot
+   rebuild it, or the recorded start is not in the node clone, the brief says
+   which fallback range it gives instead), node, and working
    directory, and never the ticket session's summary, proof, decisions,
    review, or verdict. It tells the verifier to re-run the proof the notes
    name (each command as one exec call whose result it waits for, never a

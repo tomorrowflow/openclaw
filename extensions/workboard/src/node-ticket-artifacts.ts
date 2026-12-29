@@ -15,6 +15,7 @@ import type {
 } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { fetchNodeFile, isPathSegment, listNodeDir } from "./node-files.js";
+import { roundDiffFrom, roundReviewBase } from "./node-ticket-review-base.js";
 import {
   COMMIT_ID,
   hostGit,
@@ -206,6 +207,7 @@ async function roundPaths(
   if (!COMMIT_ID.test(from) || !COMMIT_ID.test(to)) {
     throw new Error(`round commits ${from}..${to} are not commit ids`);
   }
+  const base = await roundReviewBase((args) => hostGit(repoPath, args), from, to);
   const result = await hostGit(repoPath, [
     "diff",
     "--name-only",
@@ -213,7 +215,7 @@ async function roundPaths(
     "--no-renames",
     "--diff-filter=AM",
     "--end-of-options",
-    from,
+    roundDiffFrom(base),
     to,
   ]);
   if (result.code !== 0) {

@@ -3,15 +3,21 @@ import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import type { WorkboardLifecycleSessionReader } from "./lifecycle-sessions.js";
+import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
 import { crossVerifies, parseVerificationReply } from "./node-ticket-verification.js";
 import { cardInSample } from "./node-ticket.js";
 import {
+  doneReport,
+  endedSession,
   finishNodeTicket,
   git,
   moveDoneAfterReviewDeadline,
+  postVerdict,
   removeTempRoots,
   startNodeCard,
+  verifierRangeFiles,
 } from "./node-ticket.test-support.js";
 import { publishedReviewRounds } from "./review-decisions.js";
 import { workboardCardConsumesNodeTicketSlot } from "./store-constants.js";
@@ -714,6 +720,55 @@ describe("node ticket verification", () => {
     expect(
       (await archived.store.get(archived.card.id))?.metadata?.comments?.at(-1)?.body,
     ).toContain("**Verification:** fail");
+  });
+
+  it("hands a rework round that merged a conflicting main before its own commit a range of only its own changes", async () => {
+    const ticket = await verifiedTicket();
+    const { store, card, repos, handoffs, warn, verifier, github, gateway, worktree } = ticket;
+    await handoffs.resume(warn);
+    verifier.running = false;
+    verifier.history = verificationReply({ verdict: "pass", summary: "all green" });
+    await handoffs.resume(warn);
+    git(repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    github.tokens.set("acme/app", "token-app");
+    await postVerdict(store, card.id);
+    await store.move(card.id, "done", undefined);
+    await handoffs.resume(warn);
+    writeFileSync(path.join(repos.origin, "parser.py"), "main\n");
+    writeFileSync(path.join(repos.origin, "sibling.py"), "sibling\n");
+    git(repos.origin, "add", "-A");
+    git(repos.origin, "commit", "-q", "-m", "another ticket");
+    await store.move(card.id, "todo", undefined);
+    await store.addComment(card.id, { body: "Handle whitespace-only input." });
+    const { started } = await dispatchAndStartWorkboardCards({
+      store,
+      subagent: { run: vi.fn() },
+      nodeTickets: gateway,
+      options: { cardId: card.id, now: Date.now() },
+    });
+    expect(() => git(worktree, "merge", "-q", "origin/main")).toThrow();
+    writeFileSync(path.join(worktree, "parser.py"), "ok\nmain\n");
+    git(worktree, "commit", "-q", "-am", "Merge origin/main");
+    writeFileSync(path.join(worktree, "whitespace.py"), "strip\n");
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-q", "-m", "handle whitespace");
+    const { runId, sessionKey } = started[0] ?? {};
+    await syncWorkboardAgentEnded({
+      store,
+      event: { runId, success: true, messages: doneReport },
+      context: { runId, sessionKey },
+      readSessions: endedSession(),
+    });
+
+    await handoffs.resume(warn);
+
+    expect(warn).not.toHaveBeenCalled();
+    const create = verifier.creates.at(-1) as { message: string; cwd: string };
+    expect(create.cwd).toBe(
+      path.join(repos.target.worktreesRoot, `verify-${card.id.slice(0, 8)}-r1`),
+    );
+    // The resolved conflict and the round's commits are its own; what main brought in is not.
+    expect(verifierRangeFiles(create.message, create.cwd)).toEqual(["parser.py", "whitespace.py"]);
   });
 
   it("keeps a running verification across the rework launch and settles it on the new round", async () => {

@@ -24,6 +24,7 @@ import {
 } from "./node-ticket-publish.js";
 import { drainStartQueue, POOL_SLOT, reopenNodeTicket, slotKey } from "./node-ticket-reopen.js";
 import type { WorkboardNodeTicketStart } from "./node-ticket-reopen.js";
+import { roundDiffFrom, roundReviewBase } from "./node-ticket-review-base.js";
 import { parseNumstat } from "./node-ticket-rounds.js";
 import {
   crossVerifies,
@@ -95,46 +96,6 @@ function handoffCard(card: WorkboardCard): HandoffCard | undefined {
     worktree: { ...worktree, handoff: worktree.handoff },
     bundlePath: path.posix.join(target.worktreesRoot, `wb-${card.id}.bundle`),
   };
-}
-
-/**
- * Where a round's recorded changes start. A round that merged main would
- * otherwise list all of main's changes since `from`, which buries the round's
- * own work. Diffing from git's automatic merge of `from` with the newest
- * merged-in parent leaves the round's own commits and conflict resolutions;
- * an unresolved conflict there holds markers, so a resolved file shows its
- * resolution. The merge tree is unreachable, so `git gc` may prune it after
- * its grace period; a round that old reads no diffs (accepted edge case).
- */
-export async function roundReviewFrom(
-  repoPath: string,
-  from: string,
-  head: string,
-): Promise<string> {
-  const merges = await hostGit(repoPath, [
-    "rev-list",
-    "--first-parent",
-    "--merges",
-    `${from}..${head}`,
-  ]);
-  const newest = merges.code === 0 ? merges.stdout.split("\n")[0]?.trim() : undefined;
-  if (!newest) {
-    return from;
-  }
-  const merged = await hostGit(repoPath, ["rev-parse", "--verify", "--quiet", `${newest}^2`]);
-  if (merged.code !== 0) {
-    return from;
-  }
-  // Exit 1 means the merge had conflicts; the tree is still written.
-  const tree = await hostGit(repoPath, [
-    "merge-tree",
-    "--write-tree",
-    "--no-messages",
-    from,
-    merged.stdout.trim(),
-  ]);
-  const id = tree.code <= 1 ? tree.stdout.split("\n")[0]?.trim() : undefined;
-  return id && COMMIT_ID.test(id) ? id : from;
 }
 
 /** The imported range fails `git diff --check`, a mechanical check review should not have to catch. */
@@ -415,13 +376,17 @@ async function runNodeTicketHandoff(params: {
         scope,
       );
       // The diffstat only informs the operator; the import stands without it.
-      const reviewFrom = await roundReviewFrom(item.hostRepoPath, imported.from, headCommit);
+      const reviewBase = await roundReviewBase(
+        (args) => hostGit(item.hostRepoPath, args),
+        imported.from,
+        headCommit,
+      );
       const numstat = await hostGit(item.hostRepoPath, [
         "diff",
         "--numstat",
         "-z",
         "-M",
-        reviewFrom,
+        roundDiffFrom(reviewBase),
         headCommit,
       ]);
       if (numstat.code === 0) {
@@ -429,7 +394,7 @@ async function runNodeTicketHandoff(params: {
           card.id,
           {
             worktreePath: worktree.path,
-            changes: parseNumstat(numstat.stdout, reviewFrom, headCommit),
+            changes: parseNumstat(numstat.stdout, imported.from, headCommit),
           },
           scope,
         );

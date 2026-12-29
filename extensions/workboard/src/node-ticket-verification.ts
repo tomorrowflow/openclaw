@@ -16,10 +16,12 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { WorkboardLifecycleSessionReader } from "./lifecycle-sessions.js";
 import { projectEnvSection } from "./node-ticket-brief.js";
 import { lastAssistantReply } from "./node-ticket-report.js";
+import { type RoundReviewBase, roundReviewBase } from "./node-ticket-review-base.js";
 import { normalizeNodeVisualRead, normalizeVerificationFindings } from "./node-ticket-rounds.js";
 import {
   cardInSample,
   isVerificationComment,
+  nodeCloneGit,
   nodeTicketTarget,
   runNodeCommand,
   sessionCreateRunError,
@@ -249,22 +251,71 @@ function verificationSessionKey(
   return `agent:${agent}:${verificationName(card, round.round)}-${run}${runs}${fallthrough}${retry}`;
 }
 
+/** The round's range as the node clone resolves it. */
+type VerificationRange = {
+  base: RoundReviewBase;
+  /** The recorded round start, when the node clone has no such commit. */
+  unresolved?: string;
+};
+
+/**
+ * The round's own commits in the node clone: the range the import checked and
+ * recorded, of which a rework round's earlier rounds are already on the PR
+ * branch. A start the clone lacks falls back to where the round started.
+ */
+async function verificationRange(
+  runtime: WorkboardNodeTicketRuntime,
+  round: ImportedReviewRound,
+): Promise<VerificationRange> {
+  const { target, worktree, handoff } = round;
+  const head = handoff.headCommit;
+  const git = nodeCloneGit(runtime, target.nodeId, target.repoPath);
+  const recorded = worktree.rounds?.find(
+    (entry) => entry.round === round.round && entry.changes?.to === head,
+  )?.changes?.from;
+  const resolves =
+    recorded !== undefined &&
+    (await git(["rev-parse", "--verify", "--quiet", `${recorded}^{commit}`])).code === 0;
+  const from = resolves ? recorded : (worktree.rework?.startCommit ?? worktree.baseCommit);
+  return {
+    base: await roundReviewBase(git, from, head),
+    ...(recorded !== undefined && !resolves ? { unresolved: recorded } : {}),
+  };
+}
+
+function rangeLine(base: RoundReviewBase, head: string): string {
+  const commits = `\`git log --oneline --first-parent ${base.from}..${head}\``;
+  switch (base.kind) {
+    case "linear":
+      return `- The round's range is \`${base.from}..${head}\`: \`git log --oneline ${base.from}..${head}\` lists its commits, \`git diff ${base.from}..${head}\` its changes.`;
+    case "merged":
+      return `- The round's commits: ${commits}. It merged its base branch in \`${base.merge}\`, so \`git diff ${base.tree} ${head}\` shows its changes: the diff from git's automatic merge of \`${base.from}\` with what \`${base.merge}\` merged in, which leaves out the base branch's changes and shows how the round resolved any conflict.`;
+    case "unmerged":
+      return `- The round's commits: ${commits}. It merged its base branch in \`${base.merge}\`, and git on this node could not rebuild that merge, so \`git diff ${base.from}..${head}\` also carries the base branch's changes that \`${base.merge}\` brought in. Judge the round by its own commits, not by what the merge brought in.`;
+  }
+}
+
+function rangeLines(range: VerificationRange, head: string): string[] {
+  return [
+    ...(range.unresolved
+      ? [
+          `- The recorded round start \`${range.unresolved}\` is not a commit in this clone, so the range starts at \`${range.base.from}\`, the commit the round started from.`,
+        ]
+      : []),
+    rangeLine(range.base, head),
+  ];
+}
+
 export function verificationMessage(params: {
   card: WorkboardCard;
   round: ImportedReviewRound;
+  range: VerificationRange;
   verifyPath: string;
   projectEnv: Record<string, string> | undefined;
 }): string {
   const { card, verifyPath } = params;
   const { target, worktree, handoff, round } = params.round;
   const head = handoff.headCommit;
-  // The round's own commits, the range the import checked and recorded; a
-  // rework round's earlier rounds are already on the PR branch.
-  const from =
-    worktree.rounds?.find((entry) => entry.round === round && entry.changes?.to === head)?.changes
-      ?.from ??
-    worktree.rework?.startCommit ??
-    worktree.baseCommit;
   const notes = card.notes?.trim();
   return [
     `Verify this Workboard ticket's imported round: ${card.title} (card \`${card.id}\`, round ${round})`,
@@ -273,7 +324,7 @@ export function verificationMessage(params: {
     "",
     "## Where",
     `- Node ${target.nodeId}. Your working directory is the detached worktree \`${verifyPath}\` at commit \`${head}\`, the round's imported head. Stay inside it.`,
-    `- The round's range is \`${from}..${head}\`: \`git log --oneline ${from}..${head}\` lists its commits, \`git diff ${from}..${head}\` its changes.`,
+    ...rangeLines(params.range, head),
     "- The worktree is a fresh checkout without the ticket session's virtualenv, `node_modules` or build output. Before the proof, set up what its commands need with the install command the repository's AGENTS.md names (a `.venv`, for example). A local environment you can create is never a reason for `error`.",
     "- Ticket sessions build on this node while you verify. Where a proof command names a build cache outside this worktree (such as `xcodebuild -derivedDataPath <dir>`), use `<dir>-verify` instead: the shared one is locked by their builds, and yours stays warm across verifications.",
     `- Where a proof command runs on a named simulator (such as \`xcodebuild -destination 'platform=iOS Simulator,name=<device>'\`), ticket sessions test on that simulator too, and a test run on it while theirs runs gets killed or stalls. Create your own instead: \`xcrun simctl create ${verificationName(card, round)} "<device>"\` prints its udid; boot it with \`xcrun simctl boot <udid>\` and \`xcrun simctl bootstatus <udid> -b\`, and use \`id=<udid>\` in place of \`name=<device>\`. Run \`xcrun simctl delete <udid>\` before your reply, also when the proof failed, so its caches go with it.`,
@@ -408,13 +459,14 @@ async function createVerificationSession(params: {
   runtime: WorkboardNodeTicketRuntime;
   card: WorkboardCard;
   round: ImportedReviewRound;
+  range: VerificationRange;
   agentId: string;
   models: readonly string[];
   key: string;
   verifyPath: string;
   projectEnv: Record<string, string> | undefined;
 }): Promise<{ sessionKey: string; model: string; refusals: WorkboardVerificationModelFailure[] }> {
-  const { card, round, models, key, verifyPath, projectEnv } = params;
+  const { card, round, range, models, key, verifyPath, projectEnv } = params;
   const create = (model: string) =>
     params.runtime.request(
       "sessions.create",
@@ -427,7 +479,7 @@ async function createVerificationSession(params: {
         cwd: verifyPath,
         displayName: `Verify ${card.title}`.slice(0, 120),
         category: VERIFICATION_SESSION_GROUP,
-        message: verificationMessage({ card, round, verifyPath, projectEnv }),
+        message: verificationMessage({ card, round, range, verifyPath, projectEnv }),
       },
       { scopes: ["operator.admin"] },
     );
@@ -679,6 +731,7 @@ async function startNodeVerification(
         runtime: params.runtime,
         card,
         round,
+        range: await verificationRange(params.runtime, round),
         agentId: verifier.agentId,
         models,
         key,
