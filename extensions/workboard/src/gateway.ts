@@ -746,10 +746,14 @@ export function registerWorkboardGatewayMethods(params: {
   };
   register("workboard.starts.hold", ADMIN_SCOPE, async ({ params: input }) => {
     const { until } = z.object({ until: z.number().int() }).parse(input);
-    return { startHold: await requireStartHolds().hold(until) };
+    const startHold = await requireStartHolds().hold(until);
+    store.announceChangeEpoch();
+    return { startHold };
   });
   register("workboard.starts.release", ADMIN_SCOPE, async () => {
-    return { released: await requireStartHolds().release() };
+    const released = await requireStartHolds().release();
+    store.announceChangeEpoch();
+    return { released };
   });
   register("workboard.health", READ_SCOPE, () => {
     if (!params.health) {

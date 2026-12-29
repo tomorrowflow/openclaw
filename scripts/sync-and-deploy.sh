@@ -117,7 +117,7 @@ STAGE="startup"
 GATEWAY_TOUCHED=0
 
 # Set to 1 while this run holds node-ticket starts on the Workboard; the
-# cutover and the EXIT trap release the hold.
+# release after the satellites' builds and the EXIT trap clear it.
 STARTS_HELD=0
 
 # Send an alert as the openclaw user.
@@ -240,7 +240,8 @@ check_running_node_tickets() {
   exit 1
 }
 
-# Holds node-ticket starts from the launch check through the cutover. The
+# Holds node-ticket starts and new verifiers from the launch check until the
+# cutover is done and the satellites' source builds have ended. The
 # check alone cannot stop a ticket that starts during the ~15 min build:
 # GLB-4.08 started 35 s after it (2026-12-29), the build starved its session,
 # and it settled without a report. Taken before the check, so no start slips
@@ -248,7 +249,7 @@ check_running_node_tickets() {
 hold_starts() {
   if hold_node_ticket_starts; then
     STARTS_HELD=1
-    echo "  ✓ node-ticket starts on hold until the cutover (2 h at most)"
+    echo "  ✓ node-ticket starts on hold until the deploy finishes (2 h at most)"
   else
     echo "  ! could not hold node-ticket starts (Gateway down or workboard plugin absent) — a ticket may start during the build"
   fi
@@ -256,9 +257,9 @@ hold_starts() {
 
 release_starts() {
   [ "$STARTS_HELD" -eq 1 ] || return 0
-  STARTS_HELD=0
   if release_node_ticket_starts; then
-    echo "  ✓ node-ticket starts released; queued tickets start within a minute"
+    STARTS_HELD=0
+    echo "  ✓ node-ticket starts released; queued tickets and verifiers start within a minute"
   else
     echo "  ! could not release the node-ticket start hold — it expires by itself within 2 h"
   fi
@@ -785,8 +786,6 @@ STAGE="deploy: post-cutover smoke"
 echo ""
 echo "  Post-cutover smoke (settling 45s)..."
 sleep 45
-# The new Gateway has settled with its plugins loaded; the hold has done its job.
-release_starts
 
 SMOKE_PROBLEMS=""
 
@@ -874,12 +873,16 @@ fi
 # is offline or fails keeps its old build and gets a Signal warning naming it.
 step "Satellites"
 # Activate runs even after a partial prepare: each satellite stands alone, and
-# one without a staged build just fails its own activate. Cards started since
-# the cutover hold are safe: activate waits per node for its running tickets.
+# one without a staged build just fails its own activate.
 SATELLITE_PROBLEMS=""
 wait "$SATELLITES_SRC_PID" || SATELLITE_PROBLEMS="prepare"
 wait "$SATELLITES_PREP_PID" || SATELLITE_PROBLEMS="prepare"
 SATELLITES_SRC_PID="" SATELLITES_PREP_PID=""
+# The hold lasts until the satellites' source builds end, so no Mac ticket
+# starts into its node's build. Cards started from here are safe: activate
+# waits per node for its running tickets. A failed release leaves STARTS_HELD
+# set, and the EXIT trap tries again.
+release_starts
 cat "$SATELLITES_SRC_LOG" "$SATELLITES_PREP_LOG"
 # The node profile (Claude settings, skills) is independent of the build;
 # A WARNING line means it applied but a node lacks a tool the profile checks

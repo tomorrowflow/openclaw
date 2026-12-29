@@ -8,7 +8,14 @@ import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runt
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
-import { createNodeGateway, NODE_TARGET } from "./node-ticket.test-support.js";
+import {
+  createNodeGateway,
+  finishNodeTicket,
+  memoryStartHolds,
+  NODE_TARGET,
+  questionsReport,
+  removeTempRoots,
+} from "./node-ticket.test-support.js";
 import { createWorkboardStartHolds, type WorkboardStartHold } from "./start-hold.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
@@ -17,15 +24,6 @@ const NOW = Date.parse("2026-12-29T13:44:00Z");
 const UNTIL = Date.parse("2026-12-29T15:44:00Z");
 const ON_HOLD =
   "Starts are on hold while OpenClaw deploys (until 15:44 UTC). The card stays queued and starts when the deploy finishes.";
-
-function memoryHolds() {
-  const rows = new Map<string, WorkboardStartHold>();
-  return createWorkboardStartHolds(() => ({
-    register: async (key, value) => void rows.set(key, value),
-    lookup: async (key) => rows.get(key),
-    delete: async (key) => rows.delete(key),
-  }));
-}
 
 describe("deploy start hold", () => {
   beforeEach(() => {
@@ -38,7 +36,7 @@ describe("deploy start hold", () => {
   async function board() {
     const store = createWorkboardSqliteTestStore();
     store.nodeTicketConcurrency = 4;
-    store.startHolds = memoryHolds();
+    store.startHolds = memoryStartHolds();
     await store.upsertBoard({
       id: "glovebox",
       orchestration: {
@@ -123,6 +121,44 @@ describe("deploy start hold", () => {
     await holds.release();
     await handoffs.resume(vi.fn());
     expect((await store.get(card.id))?.status).toBe("running");
+  });
+});
+
+describe("deploy start hold on a reopen", () => {
+  afterEach(() => {
+    removeTempRoots();
+  });
+
+  it("keeps an answered ticket queued while held and resumes it with the answers after the release", async () => {
+    const { store, card, handoffs, warn, gateway } = await finishNodeTicket({
+      messages: questionsReport,
+    });
+    await handoffs.resume(warn);
+    store.startHolds = memoryStartHolds();
+    await store.startHolds.hold(Date.now() + 60 * 60 * 1000);
+    const launches = () =>
+      gateway.respond.mock.calls.filter(([method]) => method === "sessions.create").length;
+    const launched = launches();
+
+    await store.addComment(card.id, { body: "Return []; the CLI treats it as no-op." });
+    await store.move(card.id, "todo", undefined);
+    await handoffs.resume(warn);
+    await handoffs.resume(warn);
+
+    const queued = await store.get(card.id);
+    expect(queued?.status).toBe("todo");
+    expect(queued?.startRequest).toBeDefined();
+    expect(launches()).toBe(launched);
+
+    await store.startHolds.release();
+    await handoffs.resume(warn);
+
+    expect(warn).not.toHaveBeenCalled();
+    expect((await store.get(card.id))?.status).toBe("running");
+    const [, launch] =
+      gateway.respond.mock.calls.findLast(([method]) => method === "sessions.create") ?? [];
+    expect(launch?.message).toContain("## Answers to your questions");
+    expect(launch?.message).toContain("Return []; the CLI treats it as no-op.");
   });
 });
 

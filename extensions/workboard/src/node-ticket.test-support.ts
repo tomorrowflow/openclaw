@@ -20,6 +20,7 @@ import { nodeTicketTarget, type WorkboardNodeTicketRuntime } from "./node-ticket
 import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { type PublishedReviewRound, publishedRoundDecisions } from "./review-decisions.js";
 import { REVIEW_READINESS_DEADLINE_MS } from "./review-readiness.js";
+import { createWorkboardStartHolds, type WorkboardStartHold } from "./start-hold.js";
 import type { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
@@ -90,6 +91,16 @@ function sessionsCreateReply(params: Record<string, unknown> | undefined, runId:
     runStarted: true,
     resolved: { modelProvider: "anthropic", model: "claude-sonnet-5-5" },
   };
+}
+
+/** Start holds kept in memory, in place of the plugin state the entry opens. */
+export function memoryStartHolds() {
+  const rows = new Map<string, WorkboardStartHold>();
+  return createWorkboardStartHolds(() => ({
+    register: async (key, value) => void rows.set(key, value),
+    lookup: async (key) => rows.get(key),
+    delete: async (key) => rows.delete(key),
+  }));
 }
 
 export function git(cwd: string, ...args: string[]): string {

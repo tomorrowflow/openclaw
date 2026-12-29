@@ -2019,7 +2019,10 @@ edited while its queued start reads it stays queued and is tried again on the
 next change. A queued start refused for another reason
 blocks the card with that reason.
 
-While a deploy holds starts, no node ticket starts at all.
+While a deploy holds starts, no node ticket starts at all, and no new
+verification starts either: a card that reaches `review` waits for its
+verifier until the hold ends, while a verification already running keeps
+running and settles as usual.
 `workboard.starts.hold {until}` (`operator.admin`, `until` in ms, at most 4
 hours ahead) sets the hold and `workboard.starts.release` (`operator.admin`)
 ends it; it also ends by itself at `until`, so a deploy that dies cannot keep
@@ -2031,11 +2034,15 @@ or answered reopen queues the same way, queued cards stay queued, and a
 scheduled pass leaves `ready` tickets in `ready`. The operator's own **Start**
 is held too: a ticket started into the deploy's build would be starved the
 same way, and `workboard.starts.release` ends the hold early. The Overview page
-names the hold and its end. The hold lives in Workboard's plugin state, not in
+names the hold and its end, and updates as soon as the hold is set or
+released. The hold lives in Workboard's plugin state, not in
 memory, so it outlasts a Gateway restart. Within a minute after the release or
-the expiry the lifecycle sweep starts the queue again. `scripts/sync-and-deploy.sh`
-holds starts for two hours before its running node ticket check and releases
-them once the restarted Gateway has settled.
+the expiry the lifecycle sweep starts the queue and the waiting verifications.
+`scripts/sync-and-deploy.sh` holds starts for two hours before its running node
+ticket check and releases them once the restarted Gateway is up and the
+satellites' source builds have ended, so no Mac ticket starts into its node's
+build. It tries the release three times, 10 seconds apart, and again on exit
+when those fail.
 
 A node ticket whose run fails because the node's model login hit its
 provider's usage or rate limit (for example `You've hit your session limit ·

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createWorkboardChangeEventService } from "./change-events.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
+import { memoryStartHolds } from "./node-ticket.test-support.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
@@ -258,5 +260,29 @@ describe("workboard gateway method registry", () => {
       expect.objectContaining({ body: "route it", source: "operator" }),
       expect.objectContaining({ body: "stale session", source: "operator" }),
     ]);
+  });
+
+  it("names the deploy's start hold in the overview and announces the hold and its release", async () => {
+    const { api, invoke } = createGatewayMethodCapture();
+    const store = createWorkboardSqliteTestStore();
+    store.startHolds = memoryStartHolds();
+    registerWorkboardGatewayMethods({ api, store });
+    const emit = vi.fn();
+    await createWorkboardChangeEventService(store).start({ gatewayEvents: { emit } } as never);
+    emit.mockClear();
+    const until = Date.now() + 60 * 60 * 1000;
+
+    await invoke("workboard.starts.hold", { until });
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenLastCalledWith("changed", expect.any(Object), {
+      scope: "operator.read",
+    });
+    const held = await invoke("workboard.overview", {});
+    expect(held.mock.calls[0]?.[1]).toMatchObject({ startHold: { until } });
+
+    await invoke("workboard.starts.release", {});
+    expect(emit).toHaveBeenCalledTimes(2);
+    const released = await invoke("workboard.overview", {});
+    expect(released.mock.calls[0]?.[1]).not.toHaveProperty("startHold");
   });
 });

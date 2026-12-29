@@ -302,10 +302,11 @@ Stop the running gateway, install from the local repo globally, and restart.
 > old build and the satellite warning names it. `--allow-running-tickets`
 > deploys anyway. If the card list cannot be read (Gateway down, no workboard
 > plugin), the script warns and continues. Before each check the script holds
-> Workboard node-ticket starts (`workboard.starts.hold`, two hours at most), so
-> no ticket starts into the build; starts queue and run once the script
-> releases the hold after the cutover settles, or on any exit. A hold the
-> Gateway cannot take only warns.
+> Workboard node-ticket starts and new verifications (`workboard.starts.hold`,
+> two hours at most), so no ticket starts into the build; starts queue and run
+> once the script releases the hold after the cutover and the satellites'
+> source builds, or on any exit. The release tries three times, 10 seconds
+> apart; a hold the Gateway cannot take only warns.
 >
 > **Two-user model.** The `frogger` user holds the source repo at
 > `/home/frogger/openclaw/` and runs build/test/push. The `openclaw` user

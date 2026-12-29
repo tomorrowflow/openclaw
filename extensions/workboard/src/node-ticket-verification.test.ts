@@ -13,6 +13,7 @@ import {
   endedSession,
   finishNodeTicket,
   git,
+  memoryStartHolds,
   moveDoneAfterReviewDeadline,
   postVerdict,
   removeTempRoots,
@@ -291,6 +292,28 @@ describe("node ticket verification", () => {
     expect(onReview).toHaveBeenCalledTimes(2);
     await expect(store.dropNodeVerification(card.id)).resolves.toMatchObject({ id: card.id });
     await expect(ticket.verificationOf()).resolves.toBeUndefined();
+  });
+
+  it("starts no verifier while the deploy holds starts, and starts it on the sweep after the release", async () => {
+    const ticket = await verifiedTicket();
+    const { store, card, handoffs, warn, onReview, verifier, verificationOf } = ticket;
+    store.startHolds = memoryStartHolds();
+    await store.startHolds.hold(Date.now() + 60 * 60 * 1000);
+
+    await handoffs.resume(warn);
+    expect((await store.get(card.id))?.status).toBe("review");
+    await handoffs.resume(warn);
+    expect(verifier.creates).toEqual([]);
+    expect(await verificationOf()).toBeUndefined();
+    expect(onReview).not.toHaveBeenCalled();
+
+    await store.startHolds.release();
+    await handoffs.resume(warn);
+    expect(verifier.creates).toEqual([
+      expect.objectContaining({ key: `agent:verifier:verify-${card.id.slice(0, 8)}-r0-v0` }),
+    ]);
+    expect(await verificationOf()).toMatchObject({ phase: "running" });
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("cross-verifies a rung c round after its verification passed, before waking the board automation", async () => {

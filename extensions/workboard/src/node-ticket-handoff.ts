@@ -571,6 +571,9 @@ export function createNodeTicketHandoffs(params: {
       step && current;
       step = current ? await nodeVerificationStep(current, readVerifiers) : undefined
     ) {
+      if (step.kind === "start" && (await params.store.startHolds?.current())) {
+        return;
+      }
       const ran = await runNodeVerification(
         {
           store: params.store,

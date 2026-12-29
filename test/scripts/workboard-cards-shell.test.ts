@@ -102,9 +102,12 @@ describe("select_busy_node_tickets", () => {
 });
 
 // The stub prints each `openclaw gateway call` the helper makes on fd 3, past
-// the helper's own silencing, and fails when told to.
-function startHold(command: string, fail = false) {
-  const stub = `oc_openclaw() { echo "$*" >&3; return ${fail ? 1 : 0}; }`;
+// the helper's own silencing, and fails its first `failures` calls. `sleep`
+// prints its delay instead of waiting.
+function startHold(command: string, failures = 0) {
+  const stub = `calls=0
+    oc_openclaw() { echo "$*" >&3; calls=$((calls + 1)); [ "$calls" -gt ${failures} ]; }
+    sleep() { echo "sleep $*" >&3; }`;
   return spawnSync("bash", ["-c", `${stub}; source "$HELPER"; ${command} 3>&1`], {
     encoding: "utf8",
     env: { ...process.env, HELPER },
@@ -123,11 +126,32 @@ describe("node-ticket start hold", () => {
 
     const released = startHold("release_node_ticket_starts");
     expect(released.status).toBe(0);
-    expect(released.stdout).toContain("gateway call workboard.starts.release --json --params {}");
+    expect(released.stdout.trim()).toBe("gateway call workboard.starts.release --json --params {}");
+  });
+
+  it("retries the release up to three times, ten seconds apart", () => {
+    const release = "gateway call workboard.starts.release --json --params {}";
+    const recovered = startHold("release_node_ticket_starts", 2);
+    expect(recovered.status).toBe(0);
+    expect(recovered.stdout.trim().split("\n")).toEqual([
+      release,
+      "sleep 10",
+      release,
+      "sleep 10",
+      release,
+    ]);
+
+    const down = startHold("release_node_ticket_starts", 3);
+    expect(down.status).not.toBe(0);
+    expect(
+      down.stdout
+        .trim()
+        .split("\n")
+        .filter((line) => line === release),
+    ).toHaveLength(3);
   });
 
   it("fails when the Gateway does not answer", () => {
-    expect(startHold("hold_node_ticket_starts", true).status).not.toBe(0);
-    expect(startHold("release_node_ticket_starts", true).status).not.toBe(0);
+    expect(startHold("hold_node_ticket_starts", 1).status).not.toBe(0);
   });
 });
