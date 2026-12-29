@@ -302,8 +302,8 @@ export async function syncPullRequestStates(params: {
  * Runs {@link syncPullRequestStates}, then {@link runAutoMergeQueue} and
  * {@link watchMergeRegressions}, at most once per interval from the handoff
  * pass, which already runs on card changes and every lifecycle sweep with the
- * plugin's scope for the token read. The first run comes one interval after
- * the Gateway starts.
+ * plugin's scope for the token read. The first pass after the Gateway starts
+ * runs it, so a merge made while the Gateway was down is recorded at once.
  */
 export function createPullRequestStateSync(params: {
   store: WorkboardStore;
@@ -313,7 +313,7 @@ export function createPullRequestStateSync(params: {
   now: () => number;
 }) {
   const approveMerge = gatewayMergeApproval(params.runtime);
-  let lastRunAt = params.now();
+  let lastRunAt = Number.NEGATIVE_INFINITY;
   let running = false;
   return async (warn: (message: string) => void): Promise<void> => {
     if (running || params.now() - lastRunAt < PULL_REQUEST_SYNC_INTERVAL_MS) {

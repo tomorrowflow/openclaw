@@ -277,6 +277,25 @@ describe("node ticket PR state sync", () => {
     }
   });
 
+  it("records a merge on the first pass after a Gateway restart", async () => {
+    const ticket = await publishedTicket();
+    ticket.github.closedPulls.push({ html_url: PR, sha: "0".repeat(40), merged: true });
+
+    await createNodeTicketHandoffs({
+      store: ticket.store,
+      runtime: ticket.gateway,
+      config: () => ({}),
+      github: ticket.github.access,
+      start: async () => ({ startFailures: [] }),
+      now: ticket.now,
+    }).resume(ticket.warn);
+
+    expect(ticket.listCalls()).toHaveLength(1);
+    expect(await ticket.pullRequest()).toMatchObject({
+      pullRequest: { state: "merged", checkedAt: ticket.now() },
+    });
+  });
+
   it("records a PR closed without merging and a draft marked ready", async () => {
     const ticket = await publishedTicket();
     ticket.github.openPulls.push(PR);

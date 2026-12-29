@@ -1396,7 +1396,8 @@ published PR not yet seen merged or closed (at most 10 pages of 100). The REST
 list is not used: its pages carry every PR body and outgrow the 1 MiB response
 cap. It records only a changed state, so `checkedAt` is the read that saw the
 current state, and a PR seen merged or closed is never read again. The first
-read comes 10 minutes after the Gateway starts. The repository and token come
+handoff pass after the Gateway starts reads at once, so a merge made across a
+restart is not held back another 10 minutes. The repository and token come
 from the host clone's origin, as for the publish. A missing token, a GitHub
 error such as a rate limit, or a network failure keeps the last known state and
 logs a warning; the next read catches up. A merge is a GitHub fact, not the
