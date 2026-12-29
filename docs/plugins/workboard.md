@@ -532,7 +532,10 @@ in to the same Control UI.
 
 An agent's accept is refused for a pull request that adds, changes, or removes
 a file under `docs/flows/`, in any of its rounds: flow reports are the
-operator's to decide at every rung (see **Agent acceptance at rung b**).
+operator's to decide at every rung (see **Agent acceptance at rung b**). Once
+the operator accepted a round, a later round (such as a conflict round) whose
+flow reports match that round's head byte for byte no longer needs the
+operator for them.
 
 All three tabs show a card's own files plus those of the cards it links with a
 `relates_to` link, each labeled "From <card title>" with its round. Only the
@@ -1281,7 +1284,14 @@ model on its own, so a verdict always comes from a model the board names
    review."). The check covers everything on the ticket's branch since it left
    the default branch, so a flow report from an earlier round still counts
    after a rework round that left it alone; a pull request that cannot be
-   checked is refused the same way. An accept of a rework round that added no
+   checked is refused the same way. A flow report the operator already
+   accepted is left out: when the operator's own accept (not a delegate's)
+   decided an earlier round, a report whose bytes at the new head match that
+   round's imported head counts as accepted, whatever base merges came
+   between. Any added, changed, or removed report still needs the operator.
+   The accept's comment (or the delegate's notice) names the carried reports
+   and the round and head they were accepted at ("The flow reports (…) are
+   unchanged since the operator accepted round 1 at ab8f3c94c2dc."). An accept of a rework round that added no
    commit to a PR head that conflicted with its base when the round started
    (`rework.baseConflict`) is refused too ("This round added no commit to its
    PR head, which conflicts with its base branch. …"); its import already
