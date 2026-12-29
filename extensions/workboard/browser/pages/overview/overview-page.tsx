@@ -468,6 +468,18 @@ export function createOverviewPage(workboard: WorkboardCapability): ControlUiVie
               </label>
             </Show>
           </header>
+          <Show when={read(() => result?.startHold)}>
+            {(hold) => (
+              <p class="workboard-overview__empty" role="status">
+                {t("workboard.overviewStartHold", {
+                  time: new Date(hold().until).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                })}
+              </p>
+            )}
+          </Show>
           <Show when={read(() => error)}>
             {(message) => (
               <p class="workboard-overview__empty" role="status">

@@ -734,7 +734,27 @@ export function registerWorkboardGatewayMethods(params: {
     const { since } = mergeDigestParamsSchema.parse(input);
     return store.mergeDigest({ boardId: input.boardId, ...(since === undefined ? {} : { since }) });
   });
-  register("workboard.overview", READ_SCOPE, ({ params: input }) => store.overview(input.boardId));
+  register("workboard.overview", READ_SCOPE, async ({ params: input }) => {
+    const startHold = await store.startHolds?.current();
+    return { ...(await store.overview(input.boardId)), ...(startHold ? { startHold } : {}) };
+  });
+  const requireStartHolds = () => {
+    if (!store.startHolds) {
+      throw new Error("Workboard start holds are unavailable.");
+    }
+    return store.startHolds;
+  };
+  register("workboard.starts.hold", ADMIN_SCOPE, async ({ params: input }) => {
+    const { until } = z.object({ until: z.number().int() }).parse(input);
+    const startHold = await requireStartHolds().hold(until);
+    store.announceChangeEpoch();
+    return { startHold };
+  });
+  register("workboard.starts.release", ADMIN_SCOPE, async () => {
+    const released = await requireStartHolds().release();
+    store.announceChangeEpoch();
+    return { released };
+  });
   register("workboard.health", READ_SCOPE, () => {
     if (!params.health) {
       throw new Error("Workboard health is unavailable.");

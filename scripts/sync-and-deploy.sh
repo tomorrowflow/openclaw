@@ -116,6 +116,10 @@ STAGE="startup"
 # and needs no restore. After cutover the EXIT trap uses this to bring it back.
 GATEWAY_TOUCHED=0
 
+# Set to 1 while this run holds node-ticket starts on the Workboard; the
+# release after the satellites' builds and the EXIT trap clear it.
+STARTS_HELD=0
+
 # Send an alert as the openclaw user.
 #
 # The gateway is the canonical send path, but it is also the thing most likely
@@ -181,8 +185,9 @@ on_exit() {
   # Always undo the temporary workspace->file: dependency rewrite so a failed
   # deploy never leaves the committed package.json mutated on disk (idempotent).
   node "$REPO_DIR/scripts/prepare-global-install-package-json.mjs" --restore 2>/dev/null || true
-  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne 0 ] || { release_starts; return 0; }
   restore_gateway_if_down
+  release_starts
   notify_failure "$rc"
 }
 trap on_exit EXIT
@@ -235,11 +240,36 @@ check_running_node_tickets() {
   exit 1
 }
 
-# The launch-time check cannot see tickets that start during the ~15 min
-# build: FTR-04 started from "ready" and a reworked FTR-05 began between the
-# check and the restart (2026-10-25/26), and the restart aborts them. The build
-# is installed by now, so wait for them rather than fail and force a rebuild.
-# A ticket starting in the seconds between this check and the stop is accepted.
+# Holds node-ticket starts and new verifiers from the launch check until the
+# cutover is done and the satellites' source builds have ended. The
+# check alone cannot stop a ticket that starts during the ~15 min build:
+# GLB-4.08 started 35 s after it (2026-12-29), the build starved its session,
+# and it settled without a report. Taken before the check, so no start slips
+# in between. An unreachable Gateway only warns, like the check itself.
+hold_starts() {
+  if hold_node_ticket_starts; then
+    STARTS_HELD=1
+    echo "  ✓ node-ticket starts on hold until the deploy finishes (2 h at most)"
+  else
+    echo "  ! could not hold node-ticket starts (Gateway down or workboard plugin absent) — a ticket may start during the build"
+  fi
+}
+
+release_starts() {
+  [ "$STARTS_HELD" -eq 1 ] || return 0
+  if release_node_ticket_starts; then
+    STARTS_HELD=0
+    echo "  ✓ node-ticket starts released; queued tickets and verifiers start within a minute"
+  else
+    echo "  ! could not release the node-ticket start hold — it expires by itself within 2 h"
+  fi
+}
+
+# The start hold keeps new tickets out, but a hold the Gateway did not take,
+# or one that expired during a long sync, lets them start during the build
+# (FTR-04 and a reworked FTR-05 did, 2026-10-25/26), and the restart aborts
+# them. The build is installed by now, so wait for them rather than fail and
+# force a rebuild.
 wait_for_idle_node_tickets() {
   [ "$ALLOW_RUNNING_TICKETS" -eq 0 ] || return 0
   local busy shown="" deadline=$((SECONDS + 3600))
@@ -278,6 +308,7 @@ echo "    log  : $LOG_FILE"
 # Exits 1 on non-success, with main back on origin/main.
 if [ "$RUN_SYNC" -eq 1 ]; then
   STAGE="sync: running node ticket guard (nothing changed yet)"
+  hold_starts
   check_running_node_tickets "$0${SYNC_TARGET_RELEASE:+ --target $SYNC_TARGET_RELEASE}"
   STAGE="sync (Codex agent, steps 1–7)"
   step "1/2  Sync (Codex agent — steps 1–7)"
@@ -370,6 +401,7 @@ node scripts/check-fork-features.mjs
 # Checked again here: the sync stage can run long enough for a ticket to start.
 # The sync already pushed main by now, so the rerun is a deploy only.
 STAGE="deploy: running node ticket guard (nothing installed yet)"
+hold_starts
 check_running_node_tickets "$0 --deploy-only"
 
 # Source satellites (macOS) build this commit themselves, in parallel with ours.
@@ -841,12 +873,16 @@ fi
 # is offline or fails keeps its old build and gets a Signal warning naming it.
 step "Satellites"
 # Activate runs even after a partial prepare: each satellite stands alone, and
-# one without a staged build just fails its own activate. Cards started since
-# the cutover hold are safe: activate waits per node for its running tickets.
+# one without a staged build just fails its own activate.
 SATELLITE_PROBLEMS=""
 wait "$SATELLITES_SRC_PID" || SATELLITE_PROBLEMS="prepare"
 wait "$SATELLITES_PREP_PID" || SATELLITE_PROBLEMS="prepare"
 SATELLITES_SRC_PID="" SATELLITES_PREP_PID=""
+# The hold lasts until the satellites' source builds end, so no Mac ticket
+# starts into its node's build. Cards started from here are safe: activate
+# waits per node for its running tickets. A failed release leaves STARTS_HELD
+# set, and the EXIT trap tries again.
+release_starts
 cat "$SATELLITES_SRC_LOG" "$SATELLITES_PREP_LOG"
 # The node profile (Claude settings, skills) is independent of the build;
 # A WARNING line means it applied but a node lacks a tool the profile checks
