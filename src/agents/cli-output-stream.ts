@@ -738,15 +738,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const handleJsonlLine = (rawLine: string) => {
     if (parseErrorText) {
-      return;
+      return undefined;
     }
     const line = rawLine.trim();
     if (!line && !claudeStreamJson) {
-      return;
+      return undefined;
     }
     rawLines += 1;
     if (!line) {
-      return;
+      return undefined;
     }
     const customArrayFrame =
       claudeStreamJson && line.startsWith("[") && Array.isArray(safeParseJson(line));
@@ -754,7 +754,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (customArrayFrame && decodedRecords) {
       const accepted = decodedRecords.filter(acceptsTaskResult);
       if (accepted.length === decodedRecords.length && handleCustomJsonlLine(line)) {
-        return;
+        return undefined;
       }
       for (const parsed of accepted) {
         if (parseErrorText) {
@@ -763,7 +763,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         normalizeClaudeCliStreamJsonRecord(parsed);
         handleParsedRecord(parsed);
       }
-      return;
+      return undefined;
     }
     if (decodedRecords && decodedRecords.length > 1) {
       for (const parsed of decodedRecords) {
@@ -778,17 +778,32 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           handleParsedRecord(parsed);
         }
       }
-      return;
+      return undefined;
     }
     const acceptedRecords = decodedRecords?.filter(acceptsTaskResult);
     if (acceptedRecords?.length === decodedRecords?.length && handleCustomJsonlLine(line)) {
-      return;
+      return undefined;
     }
-    for (const parsed of acceptedRecords ?? decodeCliRecords(line)) {
-      if (claudeStreamJson) {
+    const parsedRecords = acceptedRecords ?? decodeCliRecords(line);
+    if (claudeStreamJson) {
+      for (const parsed of parsedRecords) {
         normalizeClaudeCliStreamJsonRecord(parsed);
       }
+    }
+    for (const parsed of parsedRecords) {
       handleParsedRecord(parsed);
+    }
+    if (!claudeStreamJson) {
+      return rawLine;
+    }
+    const record = parsedRecords.length === 1 ? parsedRecords[0] : undefined;
+    if (record?.type !== "user") {
+      return record ? rawLine : undefined;
+    }
+    try {
+      return JSON.stringify(record);
+    } catch {
+      return undefined;
     }
   };
 
@@ -806,6 +821,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parseErrorText = streamJsonOutputLimitErrorText("line", outputLimits.maxPendingLineChars);
       }
     },
+    pushRecord: claudeStreamJson ? handleJsonlLine : undefined,
     finish() {
       try {
         if (parseErrorText) {

@@ -15,11 +15,13 @@ import {
   buildProviderReplayFamilyHooks,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
+  resolveOpenAICompatibleBodyOverrides,
   resolveOpenAICompatibleEffortTiers,
   retainOpenAICompatibleReasoningOptions,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -161,11 +163,13 @@ function wrapMiMoStream({
     // An explicit switch can enable replay on an off turn. It does not
     // authorize generating an effort the user never selected.
     const replayEnabled = configuredSwitch ?? (configuredType === "enabled" || enabled);
+    const normalizeReplay = (payload: Record<string, unknown>) =>
+      normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =
       hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       streamFn,
       model,
       context,
@@ -174,7 +178,7 @@ function wrapMiMoStream({
         if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
           payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
-        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
+        normalizeReplay(payload);
         const selected = override && payload.reasoning_effort === override ? override : generated;
         if (selected) {
           payload.reasoning_effort = selected;
@@ -188,7 +192,10 @@ function wrapMiMoStream({
           applySwitch(payload, replayEnabled);
         }
       },
-      (payload, restore) => {
+      (payload, restore, source) => {
+        if (source === "copy") {
+          normalizeReplay(payload);
+        }
         if (
           !enabled ||
           (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
@@ -202,6 +209,49 @@ function wrapMiMoStream({
   };
 }
 
+function wrapMiMoSimpleCompletion({
+  streamFn,
+  extraParams,
+}: ProviderWrapStreamFnContext): ProviderWrapStreamFnContext["streamFn"] {
+  const { body } = resolveOpenAICompatibleBodyOverrides(extraParams);
+  if (!streamFn || body?.reasoning_effort !== "max") {
+    return undefined;
+  }
+  return (model, context, options) => {
+    const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+    const highOnly = efforts?.length === 1 && efforts[0] === "high";
+    if (
+      model.api !== "openai-completions" ||
+      !isMiMoRoute(model.provider, model.id) ||
+      (!highOnly && efforts?.length !== 0)
+    ) {
+      return streamFn(model, context, options);
+    }
+    let encodedHigh = false;
+    return streamFn(model, context, {
+      ...options,
+      onPayload: wrapProviderPayloadHook(
+        options?.onPayload,
+        (original, result) => {
+          const payload = result === undefined ? original : result;
+          if (isRecord(payload) && payload.reasoning_effort === "max") {
+            if (encodedHigh) {
+              payload.reasoning_effort = "high";
+            } else {
+              delete payload.reasoning_effort;
+            }
+          }
+          return result;
+        },
+        (payload) => {
+          encodedHigh = highOnly && isRecord(payload) && payload.reasoning_effort === "high";
+        },
+        true,
+      ),
+    });
+  };
+}
+
 const XIAOMI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({
     family: "openai-compatible",
@@ -209,6 +259,7 @@ const XIAOMI_PROVIDER_HOOKS = {
   }),
   normalizeResolvedModel: normalizeMiMoModel,
   wrapStreamFn: wrapMiMoStream,
+  wrapSimpleCompletionStreamFn: wrapMiMoSimpleCompletion,
   resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
     const modelId = ctx.modelId.toLowerCase();
     if (!MIMO_REASONING_MODEL_IDS.has(modelId)) {

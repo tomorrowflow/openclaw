@@ -223,12 +223,14 @@ export async function finalizeCompletedCronRunOutcomes(
                   activeJobMarker.onceNonTimingEdit?.retryReplacement && completed.status !== "ok"
                     ? (true as const)
                     : activeJobMarker.scheduleMutated,
+                oneShotMoved: activeJobMarker.oneShotMoved,
                 triggerMutated: activeJobMarker.triggerMutated,
               },
               request: request && {
                 preserveCadence: request.preserveCadence,
                 onExitWatcherCompletion: request.onExitWatcherCompletion,
                 scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
+                releasedRetryAtMs: request.releasedRetryAtMs,
                 runId: request.runId,
               },
             }),
