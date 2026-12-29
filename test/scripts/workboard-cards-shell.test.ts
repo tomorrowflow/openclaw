@@ -100,3 +100,34 @@ describe("select_busy_node_tickets", () => {
     expect(result.stdout.trim()).toBe("here  here");
   });
 });
+
+// The stub prints each `openclaw gateway call` the helper makes on fd 3, past
+// the helper's own silencing, and fails when told to.
+function startHold(command: string, fail = false) {
+  const stub = `oc_openclaw() { echo "$*" >&3; return ${fail ? 1 : 0}; }`;
+  return spawnSync("bash", ["-c", `${stub}; source "$HELPER"; ${command} 3>&1`], {
+    encoding: "utf8",
+    env: { ...process.env, HELPER },
+  });
+}
+
+describe("node-ticket start hold", () => {
+  it("holds starts for two hours and releases them", () => {
+    const before = Date.now();
+    const held = startHold("hold_node_ticket_starts");
+    expect(held.status).toBe(0);
+    const [, until] = /--params \{"until":(\d+)\}/.exec(held.stdout) ?? [];
+    expect(held.stdout).toContain("gateway call workboard.starts.hold --json");
+    expect(Number(until) - before).toBeGreaterThan(7_190_000);
+    expect(Number(until) - before).toBeLessThan(7_210_000);
+
+    const released = startHold("release_node_ticket_starts");
+    expect(released.status).toBe(0);
+    expect(released.stdout).toContain("gateway call workboard.starts.release --json --params {}");
+  });
+
+  it("fails when the Gateway does not answer", () => {
+    expect(startHold("hold_node_ticket_starts", true).status).not.toBe(0);
+    expect(startHold("release_node_ticket_starts", true).status).not.toBe(0);
+  });
+});

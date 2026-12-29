@@ -1115,6 +1115,8 @@ export type WorkboardOverviewResult = {
   open: Partial<Record<WorkboardStatus, number>>;
   /** The current week of the trust KPIs (`workboard.cards.trust`). */
   week: WorkboardTrustWeek;
+  /** Set while a deploy holds node-ticket starts (`workboard.starts.hold`); `until` in ms. */
+  startHold?: { until: number };
 };
 
 /** `workboard.transcriptViewer`: the transcript viewer's loopback port on the Gateway host, or null when unset. */

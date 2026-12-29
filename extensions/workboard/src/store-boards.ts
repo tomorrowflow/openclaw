@@ -34,6 +34,7 @@ import type {
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
 import { sessionReferenceKeys, type SessionReferenceEdits } from "./sessions-board-references.js";
+import type { WorkboardStartHolds } from "./start-hold.js";
 import { changesBoardSecrets } from "./store-board-links.js";
 import { changesPreviewSecrets, normalizeBoardMetadata } from "./store-board-normalizers.js";
 import { compareCards } from "./store-card-helpers.js";
@@ -76,6 +77,8 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   private readonly sessionsBoardStore: WorkboardSessionsBoardStore;
   /** Installed by the plugin entry; tests without model policy leave it unset. */
   checkTargetModel?: WorkboardTargetModelCheck;
+  /** Installed by the plugin entry; without it nothing holds starts. */
+  startHolds?: WorkboardStartHolds;
 
   constructor(
     store: WorkboardCardStore,

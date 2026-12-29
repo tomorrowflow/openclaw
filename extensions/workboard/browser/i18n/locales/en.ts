@@ -249,6 +249,8 @@ export default {
     overviewTitle: "Factory overview",
     overviewLoading: "Loading the overview…",
     overviewUnavailable: "The overview could not load: {error}",
+    overviewStartHold:
+      "Node-ticket starts are on hold while OpenClaw deploys, until {time}. Queued cards start when the deploy finishes.",
     transcriptsTitle: "Transcripts",
     transcriptsDescription:
       "The transcript viewer shows each card's Claude sessions. It opens in a new tab.",

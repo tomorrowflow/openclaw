@@ -301,8 +301,12 @@ Stop the running gateway, install from the local repo globally, and restart.
 > the ticket or verifier working on it; a node still busy after that keeps its
 > old build and the satellite warning names it. `--allow-running-tickets`
 > deploys anyway. If the card list cannot be read (Gateway down, no workboard
-> plugin), the script warns and continues.
-
+> plugin), the script warns and continues. Before each check the script holds
+> Workboard node-ticket starts (`workboard.starts.hold`, two hours at most), so
+> no ticket starts into the build; starts queue and run once the script
+> releases the hold after the cutover settles, or on any exit. A hold the
+> Gateway cannot take only warns.
+>
 > **Two-user model.** The `frogger` user holds the source repo at
 > `/home/frogger/openclaw/` and runs build/test/push. The `openclaw` user
 > (UID 1001) runs the gateway service and owns its runtime config at
@@ -310,7 +314,7 @@ Stop the running gateway, install from the local repo globally, and restart.
 > `$(npm root -g)/openclaw/` (typically `/usr/lib/node_modules/openclaw/`)
 > is the bridge: `frogger` writes to it via `sudo npm i -g`, and `openclaw`
 > reads from it at runtime.
-
+>
 > **Global install must be a real copy, not a symlink.**
 > npm 7+ defaults to symlinking local installs (`install-links=false`), which
 > breaks when the gateway runs as a different user (e.g. `openclaw`) that cannot
@@ -319,7 +323,7 @@ Stop the running gateway, install from the local repo globally, and restart.
 > gateway will keep running old code until you also run the install command
 > below. Skipping this step is the most common cause of "fix is in the code but
 > gateway still uses the old behavior".
-
+>
 > **Cross-user systemctl:** The gateway runs as the `openclaw` user via a
 > user-level systemd service. When deploying from `frogger`, all
 > `systemctl --user` and `journalctl --user` commands must be prefixed with
@@ -329,14 +333,14 @@ Stop the running gateway, install from the local repo globally, and restart.
 > Similarly, `openclaw config validate`, `openclaw doctor --fix`, and
 > `openclaw gateway restart` must run as the `openclaw` user to read/write
 > the correct `~/.openclaw/` config directory.
-
+>
 > **Optional bundled extensions.** The build step **must** use
 > `OPENCLAW_INCLUDE_OPTIONAL_BUNDLED=1`. Without it, upstream's
 > `optionalBundledClusters` skips building multi-file extensions (googlechat,
 > matrix, memory-lancedb, msteams, whatsapp, etc.). The global install will
 > have `dist/extensions/<name>/` directories containing only manifests and no
 > `index.js`, causing the plugin discovery security check to reject them.
-
+>
 > **Externalized plugins (`!dist/extensions/<id>/**`exclusions).** Upstream
 > excludes a growing set of plugins from`package.json#files`because their
 > intended distribution is one separate npm package per plugin (each plugin's`openclaw.install.npmSpec`, e.g. `@openclaw/memory-lancedb`). This fork

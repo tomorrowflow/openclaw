@@ -39,3 +39,17 @@ select_busy_node_tickets() {
           or any(.sessions[]?; .state == "running" and .role != "grill"))
       | "    \(.id)  \(.title)"] | join("\n")'
 }
+
+# Holds node-ticket starts on the Workboard for two hours, or releases the
+# hold. While it lasts every start queues instead of running, so no ticket
+# starts into the build or the cutover restart; it expires by itself if the
+# deploy dies without releasing it. Fails when the Gateway does not answer.
+hold_node_ticket_starts() {
+  local until=$((($(date +%s) + 7200) * 1000))
+  oc_openclaw gateway call workboard.starts.hold --json --params "{\"until\":$until}" \
+    </dev/null >/dev/null 2>&1
+}
+
+release_node_ticket_starts() {
+  oc_openclaw gateway call workboard.starts.release --json --params '{}' </dev/null >/dev/null 2>&1
+}

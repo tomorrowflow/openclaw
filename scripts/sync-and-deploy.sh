@@ -116,6 +116,10 @@ STAGE="startup"
 # and needs no restore. After cutover the EXIT trap uses this to bring it back.
 GATEWAY_TOUCHED=0
 
+# Set to 1 while this run holds node-ticket starts on the Workboard; the
+# cutover and the EXIT trap release the hold.
+STARTS_HELD=0
+
 # Send an alert as the openclaw user.
 #
 # The gateway is the canonical send path, but it is also the thing most likely
@@ -181,8 +185,9 @@ on_exit() {
   # Always undo the temporary workspace->file: dependency rewrite so a failed
   # deploy never leaves the committed package.json mutated on disk (idempotent).
   node "$REPO_DIR/scripts/prepare-global-install-package-json.mjs" --restore 2>/dev/null || true
-  [ "$rc" -ne 0 ] || return 0
+  [ "$rc" -ne 0 ] || { release_starts; return 0; }
   restore_gateway_if_down
+  release_starts
   notify_failure "$rc"
 }
 trap on_exit EXIT
@@ -235,11 +240,35 @@ check_running_node_tickets() {
   exit 1
 }
 
-# The launch-time check cannot see tickets that start during the ~15 min
-# build: FTR-04 started from "ready" and a reworked FTR-05 began between the
-# check and the restart (2026-10-25/26), and the restart aborts them. The build
-# is installed by now, so wait for them rather than fail and force a rebuild.
-# A ticket starting in the seconds between this check and the stop is accepted.
+# Holds node-ticket starts from the launch check through the cutover. The
+# check alone cannot stop a ticket that starts during the ~15 min build:
+# GLB-4.08 started 35 s after it (2026-12-29), the build starved its session,
+# and it settled without a report. Taken before the check, so no start slips
+# in between. An unreachable Gateway only warns, like the check itself.
+hold_starts() {
+  if hold_node_ticket_starts; then
+    STARTS_HELD=1
+    echo "  ✓ node-ticket starts on hold until the cutover (2 h at most)"
+  else
+    echo "  ! could not hold node-ticket starts (Gateway down or workboard plugin absent) — a ticket may start during the build"
+  fi
+}
+
+release_starts() {
+  [ "$STARTS_HELD" -eq 1 ] || return 0
+  STARTS_HELD=0
+  if release_node_ticket_starts; then
+    echo "  ✓ node-ticket starts released; queued tickets start within a minute"
+  else
+    echo "  ! could not release the node-ticket start hold — it expires by itself within 2 h"
+  fi
+}
+
+# The start hold keeps new tickets out, but a hold the Gateway did not take,
+# or one that expired during a long sync, lets them start during the build
+# (FTR-04 and a reworked FTR-05 did, 2026-10-25/26), and the restart aborts
+# them. The build is installed by now, so wait for them rather than fail and
+# force a rebuild.
 wait_for_idle_node_tickets() {
   [ "$ALLOW_RUNNING_TICKETS" -eq 0 ] || return 0
   local busy shown="" deadline=$((SECONDS + 3600))
@@ -278,6 +307,7 @@ echo "    log  : $LOG_FILE"
 # Exits 1 on non-success, with main back on origin/main.
 if [ "$RUN_SYNC" -eq 1 ]; then
   STAGE="sync: running node ticket guard (nothing changed yet)"
+  hold_starts
   check_running_node_tickets "$0${SYNC_TARGET_RELEASE:+ --target $SYNC_TARGET_RELEASE}"
   STAGE="sync (Codex agent, steps 1–7)"
   step "1/2  Sync (Codex agent — steps 1–7)"
@@ -370,6 +400,7 @@ node scripts/check-fork-features.mjs
 # Checked again here: the sync stage can run long enough for a ticket to start.
 # The sync already pushed main by now, so the rerun is a deploy only.
 STAGE="deploy: running node ticket guard (nothing installed yet)"
+hold_starts
 check_running_node_tickets "$0 --deploy-only"
 
 # Source satellites (macOS) build this commit themselves, in parallel with ours.
@@ -754,6 +785,8 @@ STAGE="deploy: post-cutover smoke"
 echo ""
 echo "  Post-cutover smoke (settling 45s)..."
 sleep 45
+# The new Gateway has settled with its plugins loaded; the hold has done its job.
+release_starts
 
 SMOKE_PROBLEMS=""
 

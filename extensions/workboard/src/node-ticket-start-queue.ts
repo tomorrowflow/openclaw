@@ -5,6 +5,7 @@ import type {
 } from "@openclaw/workboard-contract";
 import type { NodeUsageLimitHold } from "./node-ticket-accounts.js";
 import { nodeTicketReopen, nodeTicketReopenSubject, nodeTicketTarget } from "./node-ticket.js";
+import { startHoldRefusal, type WorkboardStartHold } from "./start-hold.js";
 import { appendComment, cardParentIds, workboardClaimRefusal } from "./store-card-helpers.js";
 import {
   type WorkboardNodeTicketSlot,
@@ -21,12 +22,14 @@ import type { WorkboardStore } from "./store.js";
  * Why an exact node-ticket start queues instead of refusing: its parents are
  * not done or their PRs are not merged, or an open ticket touches the same
  * paths, with the refusal a start without the queue gets; its agent's Claude
- * accounts are not free for its model; or its slot is full.
+ * accounts are not free for its model; starts are on hold for a deploy; or
+ * its slot is full.
  */
 export type NodeTicketStartWait =
   | { kind: "dependencies"; refusal: string }
   | { kind: "touches"; tickets: OverlappingTicket[] }
   | ({ kind: "usage_limit" } & NodeUsageLimitHold)
+  | { kind: "start_hold"; hold: WorkboardStartHold }
   | { kind: "slot"; slot: WorkboardNodeTicketSlot; full: WorkboardSlotFull };
 
 /**
@@ -188,6 +191,8 @@ export function nodeTicketStartWaitRefusal(wait: NodeTicketStartWait): string {
       const { state, start } = accountsHold(wait);
       return `The Claude accounts of agent ${wait.agentId} ${state}; the ticket starts ${start}.`;
     }
+    case "start_hold":
+      return startHoldRefusal(wait.hold);
     default:
       return workboardSlotBusyMessage(wait.slot, wait.full);
   }
@@ -297,6 +302,9 @@ export function nodeTicketStartWaitNotice(
   cards: readonly WorkboardCard[],
   now: number,
 ): string {
+  if (wait.kind === "start_hold") {
+    return startHoldRefusal(wait.hold);
+  }
   const reopen = nodeTicketReopen(card, now);
   const what = reopen ? nodeTicketReopenSubject(reopen) : "This ticket";
   if (wait.kind === "touches") {

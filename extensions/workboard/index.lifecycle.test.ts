@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { assert, expect, it, vi } from "vitest";
@@ -51,8 +52,22 @@ function registerGeneration(
   let gatewayStart: Parameters<typeof captured.api.on<"gateway_start">>[1] = () => {};
   let agentEnd: Parameters<typeof captured.api.on<"agent_end">>[1] = () => {};
   let gatewayStop: Parameters<typeof captured.api.on<"gateway_stop">>[1] = () => {};
+  // The captured runtime leaves plugin state to the runtime proxy; the start hold reads it.
+  const runtime = new Proxy(captured.api.runtime, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      return property === "state"
+        ? {
+            ...value,
+            openKeyedStoreV2: (options: Parameters<typeof value.openKeyedStoreV2>[0]) =>
+              createPluginStateKeyedStoreV2ForTests("workboard", options, { assertCurrent() {} }),
+          }
+        : value;
+    },
+  });
   register({
     ...captured.api,
+    runtime,
     runtimeSource,
     registerService,
     registerTool,

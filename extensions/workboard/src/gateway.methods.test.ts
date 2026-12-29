@@ -67,6 +67,8 @@ describe("workboard gateway method registry", () => {
       "workboard.cards.trust",
       "workboard.cards.mergeDigest",
       "workboard.overview",
+      "workboard.starts.hold",
+      "workboard.starts.release",
       "workboard.health",
       "workboard.transcriptViewer",
       "workboard.officeViewer",
@@ -144,7 +146,7 @@ describe("workboard gateway method registry", () => {
           "notifications.advance",
         ],
       ],
-      ["operator.admin", ["cards.probe", "boards.revealSecret"]],
+      ["operator.admin", ["cards.probe", "boards.revealSecret", "starts.hold", "starts.release"]],
     ] as const) {
       for (const name of names) {
         expect(methods.get(`workboard.${name}`)?.opts).toEqual({ scope });

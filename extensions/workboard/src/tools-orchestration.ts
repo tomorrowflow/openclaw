@@ -17,6 +17,7 @@ import {
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
 import { resolveSessionsBoardToolReader } from "./sessions-board-visibility.js";
+import { startHoldRefusal } from "./start-hold.js";
 import type { WorkboardAgentActor } from "./store-inputs.js";
 import type { WorkboardStore } from "./store.js";
 import {
@@ -552,7 +553,11 @@ export function createWorkboardOrchestrationTools(params: {
           throw new Error("workboard_start needs an agent session.");
         }
         const card = await store.requestAgentNodeTicketStart(id, params.agentId);
-        return jsonResult({ card: summarizeCard(card) });
+        const hold = await store.startHolds?.current();
+        return jsonResult({
+          card: summarizeCard(card),
+          ...(hold ? { onHold: startHoldRefusal(hold) } : {}),
+        });
       },
     },
     {

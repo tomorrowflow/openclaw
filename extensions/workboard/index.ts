@@ -30,6 +30,7 @@ import {
 import { resolveSessionsBoardToolReader } from "./src/sessions-board-visibility.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
+import { createWorkboardStartHolds, type WorkboardStartHold } from "./src/start-hold.js";
 import { registerWorkboardStoreLifecycle } from "./src/store-lifecycle.js";
 import { createWorkboardTargetModelCheck } from "./src/target-model-policy.js";
 import { strictObject } from "./src/tools-card-mutations.js";
@@ -148,6 +149,12 @@ export default definePluginEntry({
       store.nodeTicketConcurrency = nodeTickets.maxConcurrent;
     }
     store.checkTargetModel = createWorkboardTargetModelCheck(api.runtime);
+    store.startHolds = createWorkboardStartHolds(() =>
+      api.runtime.state.openKeyedStoreV2<WorkboardStartHold>({
+        namespace: "start-hold",
+        maxEntries: 1,
+      }),
+    );
     const resourceServices: Array<{ stop(): void | Promise<void> }> = [];
     registerWorkboardStoreLifecycle(api, store, async () => {
       await Promise.all(resourceServices.map(async (service) => await service.stop()));

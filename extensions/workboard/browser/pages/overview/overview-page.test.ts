@@ -188,6 +188,16 @@ describe("Factory overview page", () => {
     });
   });
 
+  it("says while a deploy holds node-ticket starts", async () => {
+    const until = new Date(2026, 11, 29, 15, 44).getTime();
+    const { container } = mountOverview(async () => overview({ startHold: { until } }));
+
+    await waitForFast(() => expect(container.textContent).toContain("starts are on hold"));
+    expect(container.textContent).toContain(
+      `Node-ticket starts are on hold while OpenClaw deploys, until ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`,
+    );
+  });
+
   it("keeps the last overview on screen when a reload fails", async () => {
     let fail = false;
     const { fixture, container, reads } = mountOverview(async () => {

@@ -2001,8 +2001,8 @@ that change one file then land one by one instead of conflicting on each
 merge. The comment names each ticket and the shared path. Archiving the other
 ticket releases the wait, and a rework round never waits.
 Only unfinished parents, unmerged parent PRs, open tickets on the same paths,
-an agent whose Claude accounts are not free for the ticket's model, and a full
-slot queue a start: a
+an agent whose Claude accounts are not free for the ticket's model, a deploy's
+start hold, and a full slot queue a start: a
 blocked card, one
 scheduled for later, or one out of retries is refused with that reason and not
 queued. Queued is not the `scheduled` status, which holds a card until its
@@ -2018,6 +2018,24 @@ one found full, and the change that freed it starts the next pass. A card
 edited while its queued start reads it stays queued and is tried again on the
 next change. A queued start refused for another reason
 blocks the card with that reason.
+
+While a deploy holds starts, no node ticket starts at all.
+`workboard.starts.hold {until}` (`operator.admin`, `until` in ms, at most 4
+hours ahead) sets the hold and `workboard.starts.release` (`operator.admin`)
+ends it; it also ends by itself at `until`, so a deploy that dies cannot keep
+the board from starting. Every start path queues instead of starting: the
+operator's **Start** and an agent's `workboard_start` queue the card with the
+comment or result `Starts are on hold while OpenClaw deploys (until HH:MM
+UTC). The card stays queued and starts when the deploy finishes.`, a reworked
+or answered reopen queues the same way, queued cards stay queued, and a
+scheduled pass leaves `ready` tickets in `ready`. The operator's own **Start**
+is held too: a ticket started into the deploy's build would be starved the
+same way, and `workboard.starts.release` ends the hold early. The Overview page
+names the hold and its end. The hold lives in Workboard's plugin state, not in
+memory, so it outlasts a Gateway restart. Within a minute after the release or
+the expiry the lifecycle sweep starts the queue again. `scripts/sync-and-deploy.sh`
+holds starts for two hours before its running node ticket check and releases
+them once the restarted Gateway has settled.
 
 A node ticket whose run fails because the node's model login hit its
 provider's usage or rate limit (for example `You've hit your session limit ·
@@ -2312,8 +2330,9 @@ each `plugin.workboard.changed` event. The method projects the same cached
 operator read as `workboard.cards.list`, so it stores nothing and adds no card
 read of its own. It returns `needsYou`, `inFlight`, `shipped`, and `insights`
 rows (`cardId`, `boardId`, `title`, `summary`, `stage`, plus the band's fields),
-`open` counts per status (`done` excluded), and the current trust KPI `week`.
-Without `boardId` it covers every board, and `boardId` reports as `all`.
+`open` counts per status (`done` excluded), the current trust KPI `week`, and
+`startHold {until}` while a deploy [holds starts](#queued-starts), which the
+header names until its end. Without `boardId` it covers every board, and `boardId` reports as `all`.
 
 **Health:** `workboard.health` (`operator.read`; `workboard_stats {health: true}`
 for agents) projects the factory's operational state for the unarchived boards,

@@ -43,6 +43,7 @@ import {
   type WorkboardNodeTicketRuntime,
 } from "./node-ticket.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
+import type { WorkboardStartHold } from "./start-hold.js";
 import { cardBoardId, workboardClaimRefusal } from "./store-card-helpers.js";
 import {
   isWorkboardNodeTicket,
@@ -173,6 +174,7 @@ function selectStartableCards(
   mode: "scheduled" | "exact",
   nodeTicketSlots: ReadonlyMap<string, WorkboardNodeTicketSlot>,
   usageLimits: ReadonlyMap<string, NodeUsageLimitHold>,
+  startHold: WorkboardStartHold | undefined,
   ownerSlots: {
     active: ReadonlyMap<string, number>;
     limit: (card: WorkboardCard) => number;
@@ -227,11 +229,13 @@ function selectStartableCards(
       cardRefusal !== undefined
         ? undefined
         : (parentsWait ??
-          (usageLimit
-            ? { kind: "usage_limit", ...usageLimit }
-            : nodeTicketSlot && nodeTicketFull
-              ? { kind: "slot", slot: nodeTicketSlot, full: nodeTicketFull }
-              : undefined));
+          (nodeTicketSlot && startHold
+            ? { kind: "start_hold", hold: startHold }
+            : usageLimit
+              ? { kind: "usage_limit", ...usageLimit }
+              : nodeTicketSlot && nodeTicketFull
+                ? { kind: "slot", slot: nodeTicketSlot, full: nodeTicketFull }
+                : undefined));
     const rejection =
       cardRefusal ??
       (wait
@@ -374,6 +378,7 @@ async function runWorkboardDispatch(
     directCardId ? "exact" : "scheduled",
     nodeTicketSlots,
     usageLimits,
+    nodeTicketCandidates.length > 0 ? await params.store.startHolds?.current(now) : undefined,
     { active: activeByOwner, limit: ownerSlotLimit },
   );
   if (probe) {
