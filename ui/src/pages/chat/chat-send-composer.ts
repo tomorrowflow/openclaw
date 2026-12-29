@@ -42,9 +42,21 @@ export function chatSubmitKey(
   ]);
 }
 
-export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
+export type ChatComposerRetention =
+  | "none"
+  | "references"
+  | "annotations"
+  | "all"
+  | "draft"
+  | { sentIds: ReadonlySet<string> };
 
 function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+  if (typeof retention === "object") {
+    return !retention.sentIds.has(attachment.id) && !isPastedTextAttachment(attachment);
+  }
+  if (retention === "draft") {
+    return true;
+  }
   return retention === "all"
     ? !isPastedTextAttachment(attachment)
     : retention === "annotations"
@@ -85,7 +97,8 @@ export function clearSubmittedComposerState(
   if (!previousRecall || sentReplyTarget) {
     host.chatReplyTarget = null;
   }
-  const consumed = host.chatAttachments.filter(isPastedTextAttachment);
+  const consumed =
+    retainAttachments === "draft" ? [] : host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );
