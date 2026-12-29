@@ -82,7 +82,11 @@ async function unmarkedComments(ticket: Awaited<ReturnType<typeof finishNodeTick
 
 /** Publishes a node ticket's draft PR through the handoff pass on a clock the test moves. */
 async function publishedTicket(
-  params: Parameters<typeof finishNodeTicket>[0] & { dateNow?: boolean } = {},
+  params: Parameters<typeof finishNodeTicket>[0] & {
+    dateNow?: boolean;
+    /** Accepts the imported round in place of the operator's move to done. */
+    accept?: (ticket: Awaited<ReturnType<typeof finishNodeTicket>>) => Promise<unknown>;
+  } = {},
 ) {
   const clock = testClock(params.dateNow ?? false);
   const ticket = await finishNodeTicket({ ...params, now: clock.now });
@@ -90,7 +94,7 @@ async function publishedTicket(
   await postVerdict(ticket.store, ticket.card.id);
   git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
   ticket.github.tokens.set("acme/app", "token-app");
-  await ticket.store.move(ticket.card.id, "done", undefined);
+  await (params.accept?.(ticket) ?? ticket.store.move(ticket.card.id, "done", undefined));
   await ticket.handoffs.resume(ticket.warn);
   const pullRequest = async () =>
     (await ticket.store.get(ticket.card.id))?.metadata?.automation?.target?.worktree?.handoff;
@@ -1002,47 +1006,78 @@ describe("node ticket base merge check at the accept", () => {
 
 describe("node ticket flow reports the operator accepted", () => {
   const FLOW = "docs/flows/dictation.html";
+  const MAIN_FLOW = "docs/flows/onboarding.html";
   const CHEF = { agentId: "chef", automationJobId: "job-chef" };
+  type Ticket = Awaited<ReturnType<typeof finishNodeTicket>>;
+
+  function writeFiles(root: string, files: Record<string, string>) {
+    for (const [name, body] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+      writeFileSync(path.join(root, name), body);
+    }
+  }
+
+  function commitOnMain(origin: string, files: Record<string, string>) {
+    writeFiles(origin, files);
+    git(origin, "add", "-A");
+    git(origin, "commit", "-q", "-m", "main changes");
+  }
+
+  function commitAll(worktree: string, message: string) {
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-q", "-m", message);
+  }
+
+  /** Merges origin's main into the round; `resolve` edits the merge before it commits. */
+  function mergeMain(worktree: string, resolve?: () => void) {
+    git(worktree, "fetch", "-q", "origin");
+    git(worktree, "merge", "-q", "--no-ff", "--no-commit", "origin/main");
+    resolve?.();
+    commitAll(worktree, "merge main");
+  }
+
+  /** Round 0 commits `files` on a main that already holds `main`'s files. */
+  function round0(files: Record<string, string>, main: Record<string, string> = {}) {
+    return {
+      files,
+      beforeCommit: (worktree: string, repos: { origin: string }) => {
+        if (Object.keys(main).length > 0) {
+          commitOnMain(repos.origin, main);
+          git(worktree, "pull", "-q", "--no-rebase", "origin", "main");
+        }
+        mkdirSync(path.join(worktree, "docs/flows"), { recursive: true });
+      },
+    };
+  }
+
+  function delegateMove(ticket: Ticket) {
+    return expectDefined(
+      createWorkboardTools({ store: ticket.store, context: { agentId: "chef" } }).find(
+        (tool) => tool.name === "workboard_move",
+      ),
+      "workboard_move",
+    );
+  }
+
+  /** The published PR conflicts, so the sync reopens the card for a conflict round. */
+  async function conflicts(ticket: Awaited<ReturnType<typeof publishedTicket>>) {
+    ticket.github.openPulls.push(PR);
+    ticket.github.conflictingPulls.add(PR);
+    await ticket.syncPass();
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("todo");
+  }
 
   /**
-   * Round 0 commits a flow report; the operator accepts it (and the PR then
-   * conflicts) or sends it back. Round 1 commits `files` and is imported, and
-   * the board delegates rung a decisions to chef.
+   * Starts the next round, lets `work` commit in its worktree, ends and
+   * imports it, and posts its verdict. Returns the head the round started at.
    */
-  async function nextRound(decision: "accept" | "rework", files: Record<string, string>) {
-    const round0 = {
-      files: { [FLOW]: "<p>flow</p>", "parser.py": "ok\n" },
-      beforeCommit: (worktree: string) =>
-        mkdirSync(path.join(worktree, "docs/flows"), { recursive: true }),
-    };
-    let ticket: Awaited<ReturnType<typeof finishNodeTicket>>;
-    if (decision === "accept") {
-      const published = await publishedTicket({ ...round0, dateNow: true });
-      published.github.openPulls.push(PR);
-      published.github.conflictingPulls.add(PR);
-      await published.syncPass();
-      ticket = published;
-    } else {
-      ticket = await finishNodeTicket(round0);
-      await ticket.handoffs.resume(ticket.warn);
-      await postVerdict(ticket.store, ticket.card.id);
-      git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
-      ticket.github.tokens.set("acme/app", "token-app");
-      await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
-      await ticket.store.move(ticket.card.id, "todo", undefined);
-      // The first pass publishes the draft PR the rework session starts from.
-      await ticket.handoffs.resume(ticket.warn);
-    }
+  async function runRound(ticket: Ticket, round: number, work: (worktree: string) => void) {
     await ticket.handoffs.resume(ticket.warn);
     const running = expectDefined(await ticket.store.get(ticket.card.id), "running card");
     expect(running.status).toBe("running");
     const worktree = expectDefined(nodeTicketTarget(running)?.worktree, "worktree");
-    expect(worktree.rework?.round).toBe(1);
-    for (const [name, body] of Object.entries(files)) {
-      writeFileSync(path.join(worktree.path, name), body);
-    }
-    git(worktree.path, "add", "-A");
-    git(worktree.path, "commit", "-q", "-m", "round 1");
+    expect(worktree.rework?.round).toBe(round);
+    work(worktree.path);
     await syncWorkboardAgentEnded({
       store: ticket.store,
       event: { runId: running.runId, success: true, messages: doneReport },
@@ -1052,22 +1087,39 @@ describe("node ticket flow reports the operator accepted", () => {
     await ticket.handoffs.resume(ticket.warn);
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
     await postVerdict(ticket.store, ticket.card.id);
-    await ticket.store.upsertBoard({ id: "default", orchestration: { operatorDelegate: CHEF } });
-    const move = expectDefined(
-      createWorkboardTools({ store: ticket.store, context: { agentId: "chef" } }).find(
-        (tool) => tool.name === "workboard_move",
-      ),
-      "workboard_move",
+    return worktree.rework?.startCommit ?? "";
+  }
+
+  /** The operator accepts round 0 and its PR conflicts; round 1 runs `work`, and chef decides for the operator. */
+  async function acceptedThenConflict(
+    first: ReturnType<typeof round0>,
+    work: (worktree: string, origin: string) => void,
+  ) {
+    const ticket = await publishedTicket({ ...first, dateNow: true });
+    await conflicts(ticket);
+    const acceptedHead = await runRound(ticket, 1, (worktree) =>
+      work(worktree, ticket.repos.origin),
     );
+    await ticket.store.upsertBoard({ id: "default", orchestration: { operatorDelegate: CHEF } });
     return {
       ...ticket,
-      acceptedHead: worktree.rework?.startCommit ?? "",
-      delegateAccept: () => move.execute("accept", { id: ticket.card.id, status: "done" }),
+      acceptedHead,
+      delegateAccept: () =>
+        delegateMove(ticket).execute("accept", { id: ticket.card.id, status: "done" }),
     };
   }
 
-  it("lets the delegate accept a conflict round that left the accepted flow reports byte for byte", async () => {
-    const ticket = await nextRound("accept", { "AGENTS.md": "merged\n" });
+  const refusal = (file: string) =>
+    `This pull request changes a flow report (${file}), so the operator decides it.`;
+
+  it("lets the delegate accept a conflict round that merged main and left the accepted flow reports byte for byte", async () => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }),
+      (worktree, origin) => {
+        commitOnMain(origin, { "AGENTS.md": "main moved\n" });
+        mergeMain(worktree);
+      },
+    );
 
     await ticket.delegateAccept();
 
@@ -1079,20 +1131,134 @@ describe("node ticket flow reports the operator accepted", () => {
   });
 
   it("leaves a round that changes an accepted flow report to the operator", async () => {
-    const ticket = await nextRound("accept", { [FLOW]: "<p>flow, changed</p>" });
-
-    await expect(ticket.delegateAccept()).rejects.toThrow(
-      `This pull request changes a flow report (${FLOW}), so the operator decides it.`,
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }),
+      (worktree) => {
+        writeFiles(worktree, { [FLOW]: "<p>flow, changed</p>" });
+        commitAll(worktree, "round 1");
+      },
     );
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal(FLOW));
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
   });
 
-  it("leaves an unchanged flow report to the operator when no earlier round was accepted", async () => {
-    const ticket = await nextRound("rework", { "AGENTS.md": "fixed\n" });
-
-    await expect(ticket.delegateAccept()).rejects.toThrow(
-      `This pull request changes a flow report (${FLOW}), so the operator decides it.`,
+  it("leaves a merge that keeps a flow report main changed, which the PR did not touch, to the operator", async () => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }, { [MAIN_FLOW]: "<p>v1</p>" }),
+      (worktree, origin) => {
+        commitOnMain(origin, { [MAIN_FLOW]: "<p>v2</p>" });
+        mergeMain(worktree, () => git(worktree, "checkout", "HEAD", "--", MAIN_FLOW));
+      },
     );
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal(MAIN_FLOW));
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
+
+  it("names only the new flow report when the accepted one is unchanged", async () => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }),
+      (worktree, origin) => {
+        commitOnMain(origin, { "AGENTS.md": "main moved\n" });
+        mergeMain(worktree, () => writeFiles(worktree, { "docs/flows/new.html": "<p>new</p>" }));
+      },
+    );
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal("docs/flows/new.html"));
+  });
+
+  it.each([
+    {
+      name: "renamed",
+      main: {},
+      work: (worktree: string) => {
+        git(worktree, "mv", FLOW, "docs/flows/renamed.html");
+        commitAll(worktree, "round 1");
+      },
+      named: "docs/flows/renamed.html",
+    },
+    {
+      name: "deleted",
+      main: { [FLOW]: "<p>main</p>" },
+      work: (worktree: string) => {
+        git(worktree, "rm", "-q", FLOW);
+        commitAll(worktree, "round 1");
+      },
+      named: FLOW,
+    },
+  ])("leaves an accepted flow report $name at the new head to the operator", async (row) => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }, row.main),
+      row.work,
+    );
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal(row.named));
+  });
+
+  it("leaves an unchanged flow report to the operator when the operator sent a later round back", async () => {
+    const ticket = await acceptedThenConflict(
+      round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }),
+      (worktree, origin) => {
+        commitOnMain(origin, { "AGENTS.md": "main moved\n" });
+        mergeMain(worktree);
+      },
+    );
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    // The first pass publishes the round the rework session starts from.
+    await ticket.handoffs.resume(ticket.warn);
+    await runRound(ticket, 2, (worktree) => {
+      writeFiles(worktree, { "parser.py": "tighter\n" });
+      commitAll(worktree, "round 2");
+    });
+
+    await expect(ticket.delegateAccept()).rejects.toThrow(refusal(FLOW));
+    expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
+  });
+
+  it("leaves a flow report to the operator when only the delegate accepted an earlier round", async () => {
+    const ticket = await publishedTicket({
+      ...round0({ "parser.py": "ok\n" }),
+      dateNow: true,
+      accept: async (published) => {
+        await published.store.upsertBoard({
+          id: "default",
+          orchestration: { operatorDelegate: CHEF },
+        });
+        await delegateMove(published).execute("accept", { id: published.card.id, status: "done" });
+      },
+    });
+    await conflicts(ticket);
+    await runRound(ticket, 1, (worktree) => {
+      commitOnMain(ticket.repos.origin, { "AGENTS.md": "main moved\n" });
+      mergeMain(worktree, () => writeFiles(worktree, { [FLOW]: "<p>flow</p>" }));
+    });
+
+    await expect(
+      delegateMove(ticket).execute("accept", { id: ticket.card.id, status: "done" }),
+    ).rejects.toThrow(refusal(FLOW));
+  });
+
+  it("leaves an unchanged flow report to the operator when no earlier round was accepted", async () => {
+    const ticket = await finishNodeTicket(round0({ [FLOW]: "<p>flow</p>", "parser.py": "ok\n" }));
+    await ticket.handoffs.resume(ticket.warn);
+    await postVerdict(ticket.store, ticket.card.id);
+    git(ticket.repos.hostRepo, "remote", "set-url", "origin", "git@github.com:acme/app.git");
+    ticket.github.tokens.set("acme/app", "token-app");
+    await ticket.store.addComment(ticket.card.id, { body: "Tighten the timeout test." });
+    await ticket.store.move(ticket.card.id, "todo", undefined);
+    // The first pass publishes the draft PR the rework session starts from.
+    await ticket.handoffs.resume(ticket.warn);
+    await runRound(ticket, 1, (worktree) => {
+      writeFiles(worktree, { "AGENTS.md": "fixed\n" });
+      commitAll(worktree, "round 1");
+    });
+    await ticket.store.upsertBoard({ id: "default", orchestration: { operatorDelegate: CHEF } });
+
+    await expect(
+      delegateMove(ticket).execute("accept", { id: ticket.card.id, status: "done" }),
+    ).rejects.toThrow(refusal(FLOW));
     expect((await ticket.store.get(ticket.card.id))?.status).toBe("review");
   });
 });

@@ -139,10 +139,14 @@ function namedFlowReports(files: string[]): string {
   return `${files.slice(0, MAX_NAMED_FLOW_REPORTS).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
-/** How an accepted head merges into its base branch, checked on the Gateway host at the accept. */
+/**
+ * How an accepted head merges into its base branch, checked on the Gateway
+ * host at the accept. `ref` is the ref the check merged into: the freshly
+ * fetched base branch, or the last fetched one.
+ */
 type BaseMerge =
-  | { kind: "merges"; base: string; staleBecause?: string }
-  | { kind: "conflicts"; base: string; files: string[]; staleBecause?: string }
+  | { kind: "merges"; base: string; ref: string; staleBecause?: string }
+  | { kind: "conflicts"; base: string; ref: string; files: string[]; staleBecause?: string }
   | { kind: "unchecked"; base: string; reason: string };
 
 function gitFailure(result: PluginCommandRunResult): string {
@@ -204,10 +208,10 @@ async function baseMerge(
   const [tree = "", ...files] = merge.stdout.split("\n").filter(Boolean);
   const stale = staleBecause ? { staleBecause } : {};
   if (merge.code === 0) {
-    return { kind: "merges", base, ...stale };
+    return { kind: "merges", base, ref: mergeRef, ...stale };
   }
   if (merge.code === 1 && COMMIT_ID.test(tree)) {
-    return { kind: "conflicts", base, files: [...new Set(files)], ...stale };
+    return { kind: "conflicts", base, ref: mergeRef, files: [...new Set(files)], ...stale };
   }
   return { kind: "unchecked", base, reason: gitFailure(merge) };
 }
@@ -237,33 +241,37 @@ export async function importedAcceptBaseCheck(
 /** The operator's own accept of an earlier round, and the head that round imported. */
 type AcceptedRound = { round: number; head: string };
 
+/** The operator's own newest decision on an earlier round, when it accepted that round. */
 function operatorAcceptedRound(
   card: WorkboardCard,
   worktree: WorkboardNodeWorktree,
 ): AcceptedRound | undefined {
   const current = worktree.rework?.round ?? 0;
-  const accept = card.reviewDecisions?.findLast(
+  const decision = card.reviewDecisions?.findLast(
     (row) =>
       row.kind === "operator_decision" &&
-      row.outcome === "accept" &&
       row.actor === "operator" &&
       row.delegate === undefined &&
       row.round < current,
   );
-  const head =
-    accept && worktree.rounds?.findLast((entry) => entry.round === accept.round)?.changes?.to;
-  return accept && head && COMMIT_ID.test(head) ? { round: accept.round, head } : undefined;
+  if (decision?.kind !== "operator_decision" || decision.outcome !== "accept") {
+    return undefined;
+  }
+  const head = worktree.rounds?.findLast((entry) => entry.round === decision.round)?.changes?.to;
+  return head && COMMIT_ID.test(head) ? { round: decision.round, head } : undefined;
 }
 
 /**
  * The `docs/flows/` files the ticket's pull request adds, changes, or removes:
  * everything on its branch since it left the default branch, so a flow report
  * from an earlier round still counts after a rework round that left it alone.
- * Read from the host clone, which needs no recorded round. Accepted edge case:
- * a branch that merged a default branch newer than the host clone's also lists
- * that merge's flow reports, a refusal the operator's accept clears. With
- * `accepted`, a report whose bytes match the head the operator accepted is
- * left out of `pending`.
+ * Read from the host clone, which needs no recorded round, against `baseRef`,
+ * the base branch the accept's merge check fetched. Accepted edge case: when
+ * that fetch failed, a branch that merged a default branch newer than the host
+ * clone's also lists that merge's flow reports, a refusal the operator's
+ * accept clears. With `accepted`, a report that the pull request also changed
+ * at the accepted head, and whose bytes match that head, is left out of
+ * `pending`.
  */
 async function pullRequestFlowReports(
   hostRepoPath: string,
@@ -275,38 +283,42 @@ async function pullRequestFlowReports(
   if (!COMMIT_ID.test(headCommit)) {
     throw new Error(`the imported head ${headCommit} is not a commit id`);
   }
-  const leftMain = await hostGit(hostRepoPath, [
-    "merge-base",
-    "--end-of-options",
-    baseRef,
-    headCommit,
-  ]);
-  const mergeBase = leftMain.stdout.trim();
-  // Without a default-branch ref the whole ticket is checked, from the commit its branch started at.
-  const from = leftMain.code === 0 && COMMIT_ID.test(mergeBase) ? mergeBase : worktree.baseCommit;
-  const flowsChangedSince = async (commit: string) =>
-    (
-      await requireHostGit(hostRepoPath, [
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "--end-of-options",
-        commit,
-        headCommit,
-        "--",
-        "docs/flows",
-      ])
-    )
-      .split("\n")
-      .filter(Boolean);
-  const reports = await flowsChangedSince(from);
+  const flowsChanged = async (from: string, to: string) =>
+    new Set(
+      (
+        await requireHostGit(hostRepoPath, [
+          "diff",
+          "--name-only",
+          "--no-renames",
+          "--end-of-options",
+          from,
+          to,
+          "--",
+          "docs/flows",
+        ])
+      )
+        .split("\n")
+        .filter(Boolean),
+    );
+  const pullRequestFlows = async (head: string) => {
+    const leftMain = await hostGit(hostRepoPath, ["merge-base", "--end-of-options", baseRef, head]);
+    const mergeBase = leftMain.stdout.trim();
+    // Without a default-branch ref the whole ticket is checked, from the commit its branch started at.
+    const from = leftMain.code === 0 && COMMIT_ID.test(mergeBase) ? mergeBase : worktree.baseCommit;
+    return await flowsChanged(from, head);
+  };
+  const reports = [...(await pullRequestFlows(headCommit))];
   if (!accepted || reports.length === 0) {
     return { pending: reports, carried: [] };
   }
-  const changed = new Set(await flowsChangedSince(accepted.head));
+  const [changed, acceptedReports] = await Promise.all([
+    flowsChanged(accepted.head, headCommit),
+    pullRequestFlows(accepted.head),
+  ]);
+  const isCarried = (file: string) => !changed.has(file) && acceptedReports.has(file);
   return {
-    pending: reports.filter((file) => changed.has(file)),
-    carried: reports.filter((file) => !changed.has(file)),
+    pending: reports.filter((file) => !isCarried(file)),
+    carried: reports.filter(isCarried),
   };
 }
 
@@ -432,7 +444,7 @@ export async function withImportedNodeTicketMove(params: {
     const acceptedRound = operatorAcceptedRound(next, worktree);
     const flowReports = await pullRequestFlowReports(
       target.hostRepoPath,
-      nodeTicketBaseRef(target),
+      merge.kind === "unchecked" ? nodeTicketBaseRef(target) : merge.ref,
       worktree,
       handoff.headCommit,
       acceptedRound,
