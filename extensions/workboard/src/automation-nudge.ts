@@ -98,8 +98,8 @@ function isCronOriginSession(sessionKey: string | undefined): boolean {
  * Every other node ticket turn end (a running round, a verdict awaiting the
  * operator) would only wake a review job that finds nothing to do.
  */
-function nodeTicketNeedsAutomation(card: WorkboardCard): boolean {
-  const stage = workboardCardStage(card);
+function nodeTicketNeedsAutomation(card: WorkboardCard, startHeld: boolean): boolean {
+  const stage = workboardCardStage(card, Date.now(), startHeld);
   switch (stage?.kind) {
     case "questions":
       return stage.escalatedAt === undefined;
@@ -112,9 +112,14 @@ function nodeTicketNeedsAutomation(card: WorkboardCard): boolean {
   }
 }
 
+async function boardNeedsAutomation(store: WorkboardStore, boardId: string): Promise<boolean> {
+  const [cards, startHeld] = await Promise.all([store.list({ boardId }), store.startHeld()]);
+  return cards.some((card) => nodeTicketNeedsAutomation(card, startHeld));
+}
+
 /** Whether a node ticket's round waits for the operator's decision, which the board's delegate may make. */
-function roundWaitsOnDelegate(board: NudgeBoard, card: WorkboardCard): boolean {
-  const stage = workboardCardStage(card)?.kind;
+function roundWaitsOnDelegate(board: NudgeBoard, card: WorkboardCard, startHeld: boolean): boolean {
+  const stage = workboardCardStage(card, Date.now(), startHeld)?.kind;
   const worktree = nodeTicketTarget(card)?.worktree;
   return (
     (stage === "awaiting_review" || stage === "review_incomplete") &&
@@ -191,7 +196,7 @@ export function createWorkboardAutomationNudgeService(params: {
       }
       // Read the board now, not the event's card: lifecycle hooks pass the card
       // as it was before their write.
-      if (gated && !(await params.store.list({ boardId })).some(nodeTicketNeedsAutomation)) {
+      if (gated && !(await boardNeedsAutomation(params.store, boardId))) {
         // Debug: the hourly sweep finds most boards idle.
         owner.logger.debug?.(
           `workboard automation nudge skipped for board ${boardId}: no node ticket waits on job ${jobId}`,
@@ -275,6 +280,7 @@ export function createWorkboardAutomationNudgeService(params: {
   ) => {
     try {
       const boards = new Map((await params.store.listBoards()).boards.map((b) => [b.id, b]));
+      const startHeld = await params.store.startHeld();
       await Promise.all(
         cards.flatMap((card) => {
           const board = boards.get(cardBoardId(card));
@@ -282,7 +288,7 @@ export function createWorkboardAutomationNudgeService(params: {
           return board &&
             delegate?.automationJobId &&
             verdictBy !== `agent:${delegate.agentId}` &&
-            roundWaitsOnDelegate(board, card)
+            roundWaitsOnDelegate(board, card, startHeld)
             ? [nudgeBoard(board.id, "delegate", delegate.automationJobId, owner, 0, false)]
             : [];
         }),

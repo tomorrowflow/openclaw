@@ -7,6 +7,7 @@ import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugi
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
 import {
   createNodeGateway,
@@ -17,6 +18,7 @@ import {
   removeTempRoots,
 } from "./node-ticket.test-support.js";
 import { createWorkboardStartHolds, type WorkboardStartHold } from "./start-hold.js";
+import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 
@@ -72,7 +74,7 @@ describe("deploy start hold", () => {
       );
       return (await tool.execute("call", { id })).details as { onHold?: string };
     };
-    return { store, start, handoffs, create, chefStart };
+    return { store, gateway, start, handoffs, create, chefStart };
   }
 
   it("queues a chef start while held and starts it after the release", async () => {
@@ -105,22 +107,44 @@ describe("deploy start hold", () => {
     expect((await start()).started.map((run) => run.cardId)).toEqual([card.id]);
   });
 
-  it("queues the operator's start with the hold as its notice", async () => {
-    const { store, start, handoffs, create } = await board();
-    const holds = expectDefined(store.startHolds, "start holds");
-    await holds.hold(UNTIL);
+  it("runs the operator's Start while held", async () => {
+    const { store, gateway, create } = await board();
+    await expectDefined(store.startHolds, "start holds").hold(UNTIL);
+    const { api, invoke } = createGatewayMethodCapture();
+    Object.assign(api.runtime, { gateway, subagent: { run: vi.fn() } });
+    registerWorkboardGatewayMethods({ api, store });
     const card = await create("Fix the latch");
 
-    const result = await start(card.id, "request");
-    expect(result.started).toEqual([]);
-    expect(result.startFailures[0]?.error).toBe(ON_HOLD);
-    const queued = await store.get(card.id);
-    expect(queued?.startRequest?.source).toBe("operator");
-    expect(queued?.metadata?.comments?.at(-1)?.body).toBe(ON_HOLD);
+    const respond = await invoke("workboard.cards.start", { id: card.id });
 
-    await holds.release();
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1]).not.toHaveProperty("queued");
+    const started = await store.get(card.id);
+    expect(started?.status).toBe("running");
+    expect(started?.metadata?.comments ?? []).toEqual([]);
+  });
+
+  it("drains the operator's Start queued for its parents while held, not chef's", async () => {
+    const { store, start, handoffs, create, chefStart } = await board();
+    await expectDefined(store.startHolds, "start holds").hold(UNTIL);
+    const parent = await store.create({ title: "Design the latch", boardId: "glovebox" });
+    const operatorCard = await store.create({
+      title: "Fix the latch",
+      boardId: "glovebox",
+      status: "todo",
+      labels: ["class:server-fix"],
+      parents: [parent.id],
+    });
+    const chefCard = await create("Fix the hinge");
+
+    const queued = await start(operatorCard.id, "request");
+    expect(queued.queued?.startRequest?.source).toBe("operator");
+    expect((await chefStart(chefCard.id)).onHold).toBe(ON_HOLD);
+    await store.move(parent.id, "done", undefined);
     await handoffs.resume(vi.fn());
-    expect((await store.get(card.id))?.status).toBe("running");
+
+    expect((await store.get(operatorCard.id))?.status).toBe("running");
+    expect((await store.get(chefCard.id))?.status).toBe("todo");
   });
 });
 

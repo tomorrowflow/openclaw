@@ -2022,18 +2022,22 @@ blocks the card with that reason.
 While a deploy holds starts, no node ticket starts at all, and no new
 verification starts either: a card that reaches `review` waits for its
 verifier until the hold ends, while a verification already running keeps
-running and settles as usual.
+running and settles as usual. The round's readiness deadline does not run out
+while the hold keeps its verifier from starting: the round stays `verifying`
+instead of turning `review_incomplete`, so it does not reach **Needs you**,
+wake the board automation or the operator delegate, or take an unverified
+decision. Once the hold ends, the deadline counts from the import again.
 `workboard.starts.hold {until}` (`operator.admin`, `until` in ms, at most 4
 hours ahead) sets the hold and `workboard.starts.release` (`operator.admin`)
 ends it; it also ends by itself at `until`, so a deploy that dies cannot keep
-the board from starting. Every start path queues instead of starting: the
-operator's **Start** and an agent's `workboard_start` queue the card with the
-comment or result `Starts are on hold while OpenClaw deploys (until HH:MM
-UTC). The card stays queued and starts when the deploy finishes.`, a reworked
-or answered reopen queues the same way, queued cards stay queued, and a
-scheduled pass leaves `ready` tickets in `ready`. The operator's own **Start**
-is held too: a ticket started into the deploy's build would be starved the
-same way, and `workboard.starts.release` ends the hold early. The Overview page
+the board from starting. Every start path but the operator's own queues
+instead of starting: an agent's `workboard_start` queues the card with the
+result `Starts are on hold while OpenClaw deploys (until HH:MM UTC). The card
+stays queued and starts when the deploy finishes.`, a reworked or answered
+reopen queues the same way with that comment, a retry and every other queued
+card stay queued, and a scheduled pass leaves `ready` tickets in `ready`. The
+operator's **Start** runs through the hold, and a Start the operator queued for
+another wait starts when that wait ends, hold or not. The Overview page
 names the hold and its end, and updates as soon as the hold is set or
 released. The hold lives in Workboard's plugin state, not in
 memory, so it outlasts a Gateway restart. Within a minute after the release or

@@ -550,6 +550,7 @@ export class WorkboardCoreStore extends WorkboardBoardChangelogStore {
       actor: options.actor,
       baseCheck: options.baseCheck,
       now,
+      startHeld: async () => await this.startHeld(now),
       board: async () => await this.boardOrchestration(cardBoardId(moved)),
     });
     next.events = appendEvent(

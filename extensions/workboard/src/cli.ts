@@ -67,7 +67,7 @@ function formatCardLine(card: WorkboardCard): string {
 
 function writeCards(cards: WorkboardCard[], options: JsonOptions): void {
   if (options.json) {
-    writeJson({ cards: cards.map(redactOperatorCard) });
+    writeJson({ cards: cards.map((card) => redactOperatorCard(card)) });
     return;
   }
   for (const card of cards) {

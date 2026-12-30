@@ -362,6 +362,7 @@ export async function withImportedNodeTicketMove(params: {
   actor?: WorkboardAgentActor;
   baseCheck?: ImportedAcceptBaseCheck;
   now: number;
+  startHeld: () => Promise<boolean>;
   board: () => Promise<
     | Pick<
         WorkboardOrchestrationSettings,
@@ -403,7 +404,10 @@ export async function withImportedNodeTicketMove(params: {
   const readiness =
     actor || next.metadata?.automation?.probe
       ? undefined
-      : nodeReviewReadiness(next, worktree, worktree.handoff, params.now, delegatedTo);
+      : nodeReviewReadiness(next, worktree, worktree.handoff, params.now, {
+          startHeld: await params.startHeld(),
+          excludedSource: delegatedTo,
+        });
   if (readiness?.kind === "verifying") {
     throw new Error(
       "This round's verification is still running; wait for its comment before deciding.",

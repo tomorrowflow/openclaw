@@ -48,10 +48,12 @@ export function workboardCardPullRequest(
  * and its node ticket handoff. Pure, so list reads and the board overview
  * derive the same answer. Reads comments only for whether a verdict exists,
  * never its content, which stays hidden until the operator decides.
+ * `startHeld` says the deploy's start hold is on (see `nodeReviewReadiness`).
  */
 export function workboardCardStage(
   card: WorkboardCard,
   now = Date.now(),
+  startHeld = false,
 ): WorkboardCardStage | undefined {
   if (card.metadata?.archivedAt) {
     return undefined;
@@ -102,7 +104,7 @@ export function workboardCardStage(
         // A probe is never reviewed, so it has no verdict to wait for.
         const readiness =
           worktree && !card.metadata?.automation?.probe
-            ? nodeReviewReadiness(card, worktree, handoff, now)
+            ? nodeReviewReadiness(card, worktree, handoff, now, { startHeld })
             : { kind: "ready" as const, since: handoff.importedAt };
         switch (readiness.kind) {
           case "verifying":

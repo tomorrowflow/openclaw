@@ -365,6 +365,7 @@ export function createWorkboardTools(params: {
         const boardId = typeof record.boardId === "string" ? record.boardId : undefined;
         const limit = resolveIntegerOption(record.limit, 50, { min: 1, max: 200 });
         const updatedSince = typeof record.updatedSince === "number" ? record.updatedSince : 0;
+        const startHeld = await store.startHeld();
         const cards = (await store.list({ boardId }))
           .filter((card) => record.includeArchived === true || !card.metadata?.archivedAt)
           .filter((card) => !status || card.status === status)
@@ -375,7 +376,7 @@ export function createWorkboardTools(params: {
             (card) => record.operatorCommentUnanswered !== true || operatorCommentUnanswered(card),
           )
           .slice(0, limit)
-          .map(summarizeCard);
+          .map((card) => summarizeCard(card, startHeld));
         return jsonResult({ cards });
       },
     },
@@ -438,7 +439,10 @@ export function createWorkboardTools(params: {
           { type: "relates_to", targetCardId, title: target.title },
           scope,
         );
-        return jsonResult({ card: summarizeCard(card), references: relatedCardIds(card) });
+        return jsonResult({
+          card: summarizeCard(card, await store.startHeld()),
+          references: relatedCardIds(card),
+        });
       },
     },
     {
@@ -477,7 +481,7 @@ export function createWorkboardTools(params: {
         const { card, workerContext } = await store.readWithWorkerContext(id, {
           allowPrefix: true,
         });
-        return jsonResult(agentReadPayload(card, workerContext));
+        return jsonResult(agentReadPayload(card, workerContext, await store.startHeld()));
       },
     },
     {
@@ -706,7 +710,8 @@ export function createWorkboardTools(params: {
             "workboard_stop works only in the card's own chat thread, when the operator asks to stop the round; the operator can also stop it in the Control UI.",
           );
         }
-        return jsonResult({ card: summarizeCard(await stopNodeTicket(store, params.gateway, id)) });
+        const stopped = await stopNodeTicket(store, params.gateway, id);
+        return jsonResult({ card: summarizeCard(stopped, await store.startHeld()) });
       },
     },
     {
@@ -724,7 +729,7 @@ export function createWorkboardTools(params: {
           sessionKey: params.context?.sessionKey,
           result: handoff,
         });
-        return jsonResult({ card: summarizeCard(card) });
+        return jsonResult({ card: summarizeCard(card, await store.startHeld()) });
       },
     },
     ...createWorkboardOrchestrationTools({

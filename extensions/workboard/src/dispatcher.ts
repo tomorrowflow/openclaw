@@ -97,6 +97,8 @@ type WorkboardDispatchStartOptions = {
    * `probe` only reports what a queued card still waits for, changing nothing.
    */
   queue?: "request" | "drain" | "probe";
+  /** The operator's own Start, which runs through the deploy's start hold. */
+  ignoreStartHold?: boolean;
 };
 
 type WorkboardStartedRun = {
@@ -315,6 +317,9 @@ async function runWorkboardDispatch(
       ? await params.store.previewStart(directCardId, now)
       : await params.store.prepareStart(directCardId, now, assertOwnerCurrent);
   const queue = directCard ? params.options?.queue : undefined;
+  // A Start the operator queued for another wait drains through the hold too.
+  const operatorStart =
+    params.options?.ignoreStartHold === true || directCard?.startRequest?.source === "operator";
   if ((queue === "drain" || probe) && !directCard?.startRequest) {
     // The operator moved the card away, or another start took it, meanwhile.
     return {
@@ -378,7 +383,9 @@ async function runWorkboardDispatch(
     directCardId ? "exact" : "scheduled",
     nodeTicketSlots,
     usageLimits,
-    nodeTicketCandidates.length > 0 ? await params.store.startHolds?.current(now) : undefined,
+    nodeTicketCandidates.length > 0 && !operatorStart
+      ? await params.store.startHolds?.current(now)
+      : undefined,
     { active: activeByOwner, limit: ownerSlotLimit },
   );
   if (probe) {

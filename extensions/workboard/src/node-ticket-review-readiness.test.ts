@@ -7,7 +7,12 @@ import type { WorkboardCard, WorkboardNodeVerification } from "@openclaw/workboa
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { redactOperatorCard } from "./card-redaction.js";
 import { nodeTicketTarget } from "./node-ticket.js";
-import { createHostRepo, postVerdict, startNodeCard } from "./node-ticket.test-support.js";
+import {
+  createHostRepo,
+  memoryStartHolds,
+  postVerdict,
+  startNodeCard,
+} from "./node-ticket.test-support.js";
 import { nodeReviewReadiness, REVIEW_READINESS_DEADLINE_MS } from "./review-readiness.js";
 import type { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
@@ -148,6 +153,41 @@ describe("imported round readiness", () => {
 
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + REVIEW_READINESS_DEADLINE_MS });
     await expect(store.move(card.id, "done", undefined)).resolves.toMatchObject({ status: "done" });
+  });
+
+  it("keeps a round whose verifier the deploy holds verifying past the deadline", async () => {
+    const { store, card } = await importedTicket({ verify: true });
+    await store.upsertBoard({
+      id: "default",
+      orchestration: {
+        classRungs: { docs: { rung: "a" } },
+        operatorDelegate: { agentId: "chef" },
+      },
+    });
+    store.startHolds = memoryStartHolds();
+    await store.startHolds.hold(Date.now() + 2 * REVIEW_READINESS_DEADLINE_MS);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + REVIEW_READINESS_DEADLINE_MS });
+    const chefMove = createWorkboardTools({ store, context: { agentId: "chef" } }).find(
+      (tool) => tool.name === "workboard_move",
+    );
+
+    const held = await store.overview("default");
+    expect(held.needsYou).toEqual([]);
+    expect(held.inFlight).toEqual([
+      expect.objectContaining({
+        cardId: card.id,
+        stage: expect.objectContaining({ kind: "verifying" }),
+      }),
+    ]);
+    await expect(store.move(card.id, "done", undefined)).rejects.toThrow(VERIFYING);
+    await expect(
+      expectDefined(chefMove, "workboard_move").execute("move", { id: card.id, status: "done" }),
+    ).rejects.toThrow(VERIFYING);
+
+    await store.startHolds.release();
+    expect((await store.overview("default")).needsYou).toEqual([
+      expect.objectContaining({ cardId: card.id, reason: "decide" }),
+    ]);
   });
 
   it("starts the operator's wait when the later of the verification and the verdict arrives", async () => {

@@ -80,6 +80,11 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   /** Installed by the plugin entry; without it nothing holds starts. */
   startHolds?: WorkboardStartHolds;
 
+  /** Whether the deploy's start hold is on, which pauses an unstarted verifier's readiness clock. */
+  async startHeld(now = Date.now()): Promise<boolean> {
+    return (await this.startHolds?.current(now)) !== undefined;
+  }
+
   constructor(
     store: WorkboardCardStore,
     stores: {
@@ -169,12 +174,13 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       const pending: ReturnType<WorkboardBoardStore["listCards"]> = Promise.all([
         this.store.entries({ kind: "page", boardId, sessionKey, after, limit: 101 }),
         this.listBoards(),
+        this.startHeld(),
       ])
-        .then(([entries, { boards }]) => {
+        .then(([entries, { boards }, startHeld]) => {
           const cards = entries.slice(0, 100).map(({ value }) => value.card);
           const last = cards.at(-1);
           const result = {
-            cards: cards.toSorted(compareCards).map(redactOperatorCard),
+            cards: cards.toSorted(compareCards).map((card) => redactOperatorCard(card, startHeld)),
             ...(entries.length > 100 && last
               ? { nextCursor: { position: last.position, createdAt: last.createdAt, id: last.id } }
               : {}),
@@ -320,9 +326,13 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
    */
   async overview(board: unknown, now = Date.now()): Promise<WorkboardOverviewResult> {
     const boardId = normalizeBoardId(board);
-    const [cards, { boards }] = await Promise.all([this.list({ boardId }), this.listBoards()]);
+    const [cards, { boards }, startHeld] = await Promise.all([
+      this.list({ boardId }),
+      this.listBoards(),
+      this.startHeld(now),
+    ]);
     return projectWorkboardOverview(
-      cards.toSorted(compareCards).map(redactOperatorCard),
+      cards.toSorted(compareCards).map((card) => redactOperatorCard(card, startHeld)),
       boards,
       boardId ?? "all",
       now,
