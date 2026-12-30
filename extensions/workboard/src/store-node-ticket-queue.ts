@@ -1,6 +1,10 @@
 import type { WorkboardCard, WorkboardStartRequestSource } from "@openclaw/workboard-contract";
 import { formatUsageLimitReset, nodeTicketStartRequestPatch } from "./node-ticket-start-queue.js";
-import { nodeTicketReopen, nodeTicketTarget } from "./node-ticket.js";
+import {
+  NODE_TICKET_SETTLED_WITHOUT_REPORT,
+  nodeTicketReopen,
+  nodeTicketTarget,
+} from "./node-ticket.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import { workboardClassRung } from "./store-constants.js";
 import { WorkboardWorkflowStore } from "./store-workflow.js";
@@ -46,8 +50,8 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   }
 
   /**
-   * Queues an agent's start of a node ticket's first round, or a retry of a
-   * first round that ended before it handed anything off, within its board's
+   * Queues an agent's start of a node ticket's first round, or a restart of a
+   * first round whose session settled without any report, within its board's
    * `agentStarts` grant: the agent it names, a class at one of its rungs, and
    * at most `perDay` starts in any 24 hours. The queue starts it like the
    * operator's queued Start; `agentStart` stays on the card so the trust KPIs
@@ -79,9 +83,29 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
         throw new Error("Only node tickets start through the start queue.");
       }
       const worktree = target.worktree;
-      if (worktree && (worktree.handoff || worktree.rework || worktree.feedback)) {
+      if (worktree?.stopRequestedAt !== undefined) {
+        throw new Error("The operator stopped this round; only the operator restarts it.");
+      }
+      if (
+        worktree &&
+        (worktree.handoff ||
+          worktree.rework ||
+          worktree.feedback ||
+          worktree.questions ||
+          worktree.grill ||
+          worktree.rounds?.length)
+      ) {
         throw new Error(
-          "This ticket handed off a round; its next round starts from the review decision, not a start.",
+          "This ticket's round reported; its next round starts from the review decision, not a start.",
+        );
+      }
+      // Only the idle sweep's block marks a round that ended without any report, as a Gateway restart leaves it.
+      if (
+        worktree &&
+        card.metadata?.attempts?.at(-1)?.error !== NODE_TICKET_SETTLED_WITHOUT_REPORT
+      ) {
+        throw new Error(
+          "This ticket's round ended with a report or a run error; only the operator restarts it.",
         );
       }
       const rung = workboardClassRung(orchestration, card.labels)?.rung ?? "a";
@@ -91,10 +115,20 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
         );
       }
       const since = now - AGENT_START_WINDOW_MS;
+      // A restart replaces the card's agentStart, so its earlier starts count by their notices.
+      const notice = `Started by ${agentId} (agent start `;
       const recent = (await this.list({ boardId }))
         .flatMap((entry) => {
           const start = entry.metadata?.automation?.agentStart;
-          return start?.agentId === agentId && start.requestedAt > since ? [start.requestedAt] : [];
+          const times = new Set(
+            (entry.metadata?.comments ?? []).flatMap((comment) =>
+              !comment.source && comment.body.startsWith(notice) ? [comment.createdAt] : [],
+            ),
+          );
+          if (start?.agentId === agentId) {
+            times.add(start.requestedAt);
+          }
+          return [...times].filter((at) => at > since);
         })
         .toSorted((a, b) => a - b);
       const oldest = recent[0];

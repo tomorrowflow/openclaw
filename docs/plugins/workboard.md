@@ -762,8 +762,8 @@ agent start the board's node tickets with `workboard_start`:
 ```
 
 The agent starts only a node ticket's first round, or restarts a first round
-that ended before it reported (such as one a Gateway restart cancelled) in the
-worktree it left, only of a class at one of
+whose session settled without any report (such as one a Gateway restart
+cancelled) in the worktree it left, only of a class at one of
 `rungs` (a class without a rung is at a), and at most `perDay` (1 to 50)
 times in any 24 hours on the board. Its start joins the
 [start queue](#queued-starts) the way your **Start** does: the card waits for
@@ -771,12 +771,14 @@ its parents' PRs and a free slot, and starts oldest request first. The start
 adds a Workboard comment such as "Started by chef (agent start 1 of 2 in 24
 hours)", and the card keeps `agentStart` (the agent and when it asked), which
 a raw metadata patch cannot set. A refusal names the limit: another agent, a
-class at another rung, a ticket whose round was handed off or reviewed (its
-next round starts from the review decision), or the ceiling, with the time the
-next start is possible. A start request that was cancelled, for example by moving the card
-to backlog, still counts toward the ceiling. A start whose node went away
-before the round reported is [queued again once](#queued-starts) by the
-board, and the retry takes no slot of its own. Saving refuses an `agentId`
+class at another rung, a ticket whose round reported (its next round starts
+from the review decision), a round that ended with a run error or that you
+stopped (only you restart it), or the ceiling, with the time the next start is
+possible. A restart counts toward the ceiling like a start, and so does a
+start request that was cancelled, for example by moving the card to backlog. A
+start whose node went away before the round reported is
+[queued again once](#queued-starts) by the board, and the retry takes no slot
+of its own. Saving refuses an `agentId`
 that is not a canonical agent id. `agentStarts: null` takes the grant back.
 `rungs` reads the board's class rungs and the card's `class:` label, so it
 binds only an agent that cannot change them: leave `workboard_class_rung` out
@@ -1408,9 +1410,8 @@ model on its own, so a verdict always comes from a model the board names
    while one is in flight returns the card as is. **Restart** on a node ticket
    in `todo` or `ready` that keeps its session link starts it again in the
    same worktree, keeping uncommitted edits. Move a `blocked` node ticket to
-   `todo` first; a published or questions card then resumes on its own, and
-   any other card waits for **Restart** (or an agent's `workboard_start`). A
-   node ticket moved out of `running` mid-run, such as by an agent moving it to
+   `todo` first; a published or questions card then resumes on its own. A node
+   ticket moved out of `running` mid-run, such as by an agent moving it to
    `review`, keeps its claim until that run ends, so a restart is refused
    while the old session still runs; the run's end then releases the claim.
 
