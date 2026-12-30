@@ -52,8 +52,8 @@ export function workboardCardPullRequest(
  */
 export function workboardCardStage(
   card: WorkboardCard,
-  now = Date.now(),
-  startHeld = false,
+  now: number,
+  startHeld: boolean,
 ): WorkboardCardStage | undefined {
   if (card.metadata?.archivedAt) {
     return undefined;

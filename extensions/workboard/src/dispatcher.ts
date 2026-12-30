@@ -761,7 +761,14 @@ async function runWorkboardDispatch(
 
   const queued =
     directCard && queue && wait && started.length === 0
-      ? await queueNodeTicketStart(params.store, directCard.id, wait, now, "operator")
+      ? await queueNodeTicketStart(
+          params.store,
+          directCard.id,
+          wait,
+          now,
+          "operator",
+          params.options?.ignoreStartHold === true,
+        )
       : undefined;
   return {
     ...dispatch,

@@ -350,7 +350,8 @@ async function pullRequestFlowReports(
  * applies to the next move. The operator's move to done waits for the
  * round's verification and verdict (see `nodeReviewReadiness`), as does its
  * move to todo or ready (rework), which the handoff publishes first because
- * the rework session starts from the PR branch. Agents rework via done. An
+ * the rework session starts from the PR branch, unless the deploy's start
+ * hold defers the round's verifier. Agents rework via done. An
  * agent's accept of a pull request that changes a flow report is refused: the
  * operator decides those at every rung. The board's operator delegate moves a
  * round the operator decides as the operator, and the decision says so in a
@@ -408,7 +409,13 @@ export async function withImportedNodeTicketMove(params: {
           startHeld: await params.startHeld(),
           excludedSource: delegatedTo,
         });
-  if (readiness?.kind === "verifying") {
+  // Reworking a round whose verifier the hold defers needs no verification.
+  if (readiness?.kind === "verifying" && readiness.held && !rework) {
+    throw new Error(
+      "This round's verifier waits for the deploy's start hold to end; decide once its comment arrives.",
+    );
+  }
+  if (readiness?.kind === "verifying" && !readiness.held) {
     throw new Error(
       "This round's verification is still running; wait for its comment before deciding.",
     );

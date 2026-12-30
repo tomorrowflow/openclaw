@@ -85,7 +85,20 @@ async function importedTicket(params: { verify?: boolean; hostRepo?: boolean } =
     };
     await store.setNodeVerification(card.id, { worktreePath: worktree.path, verification });
   };
-  return { store, card, settleVerification };
+  const startVerification = async (startedAt = Date.now()) => {
+    await store.setNodeVerification(card.id, {
+      worktreePath: worktree.path,
+      verification: {
+        phase: "running",
+        round: 0,
+        headCommit,
+        startedAt,
+        sessionKey: "agent:verifier:verify-r0-v0",
+        path: path.join(worktree.path, "verify"),
+      },
+    });
+  };
+  return { store, card, settleVerification, startVerification };
 }
 
 function agentMove(store: WorkboardStore, id: string) {
@@ -97,6 +110,8 @@ function agentMove(store: WorkboardStore, id: string) {
 }
 
 const VERIFYING = "verification is still running";
+const HELD =
+  "This round's verifier waits for the deploy's start hold to end; decide once its comment arrives.";
 const NO_VERDICT = "hasn't posted its verdict";
 
 describe("imported round readiness", () => {
@@ -155,8 +170,8 @@ describe("imported round readiness", () => {
     await expect(store.move(card.id, "done", undefined)).resolves.toMatchObject({ status: "done" });
   });
 
-  it("keeps a round whose verifier the deploy holds verifying past the deadline", async () => {
-    const { store, card } = await importedTicket({ verify: true });
+  it("keeps a round whose verifier the deploy holds verifying until the deadline after its verification starts", async () => {
+    const { store, card, startVerification } = await importedTicket({ verify: true });
     await store.upsertBoard({
       id: "default",
       orchestration: {
@@ -170,24 +185,46 @@ describe("imported round readiness", () => {
     const chefMove = createWorkboardTools({ store, context: { agentId: "chef" } }).find(
       (tool) => tool.name === "workboard_move",
     );
+    const verifying = async () => {
+      const overview = await store.overview("default");
+      expect(overview.needsYou).toEqual([]);
+      expect(overview.inFlight).toEqual([
+        expect.objectContaining({
+          cardId: card.id,
+          stage: expect.objectContaining({ kind: "verifying" }),
+        }),
+      ]);
+    };
 
-    const held = await store.overview("default");
-    expect(held.needsYou).toEqual([]);
-    expect(held.inFlight).toEqual([
-      expect.objectContaining({
-        cardId: card.id,
-        stage: expect.objectContaining({ kind: "verifying" }),
-      }),
-    ]);
-    await expect(store.move(card.id, "done", undefined)).rejects.toThrow(VERIFYING);
+    await verifying();
+    await expect(store.move(card.id, "done", undefined)).rejects.toThrow(HELD);
     await expect(
       expectDefined(chefMove, "workboard_move").execute("move", { id: card.id, status: "done" }),
-    ).rejects.toThrow(VERIFYING);
+    ).rejects.toThrow(HELD);
 
     await store.startHolds.release();
+    const startedAt = Date.now();
+    await startVerification(startedAt);
+    await verifying();
+    await expect(store.move(card.id, "todo", undefined)).rejects.toThrow(VERIFYING);
+    vi.setSystemTime(startedAt + REVIEW_READINESS_DEADLINE_MS - 1);
+    await verifying();
+
+    vi.setSystemTime(startedAt + REVIEW_READINESS_DEADLINE_MS);
     expect((await store.overview("default")).needsYou).toEqual([
       expect.objectContaining({ cardId: card.id, reason: "decide" }),
     ]);
+  });
+
+  it("lets the operator rework a round whose verifier the deploy holds", async () => {
+    const { store, card } = await importedTicket({ verify: true });
+    store.startHolds = memoryStartHolds();
+    await store.startHolds.hold(Date.now() + REVIEW_READINESS_DEADLINE_MS);
+
+    await expect(store.move(card.id, "done", undefined)).rejects.toThrow(HELD);
+    await expect(store.move(card.id, "todo", undefined)).resolves.toMatchObject({
+      status: "todo",
+    });
   });
 
   it("starts the operator's wait when the later of the verification and the verdict arrives", async () => {
@@ -195,7 +232,7 @@ describe("imported round readiness", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: importedAt });
     const { store, card, settleVerification } = await importedTicket({ verify: true });
     const operatorView = async () =>
-      redactOperatorCard(expectDefined(await store.get(card.id), "card"));
+      redactOperatorCard(expectDefined(await store.get(card.id), "card"), false);
 
     vi.setSystemTime(importedAt + 6 * 60_000);
     await settleVerification("pass", importedAt + 60_000);
@@ -258,10 +295,31 @@ describe("rung c readiness", () => {
     expect(readiness({ verification: done("pass", 120) })).toEqual({
       kind: "verifying",
       since: 100,
+      held: false,
     });
     expect(
       readiness({ verification: done("pass", 120), crossVerification: done("pass", 180) }),
     ).toEqual({ kind: "ready", since: 180 });
     expect(readiness({ verification: done("fail", 120) })).toEqual({ kind: "ready", since: 150 });
+    const crossStartedAt = 100 + REVIEW_READINESS_DEADLINE_MS - 1;
+    expect(
+      nodeReviewReadiness(
+        card,
+        {
+          ...worktree,
+          verification: done("pass", 120),
+          crossVerification: {
+            phase: "running",
+            round: 0,
+            headCommit: "h",
+            startedAt: crossStartedAt,
+            sessionKey: "agent:verifier-claude:x",
+            path: "/x",
+          },
+        },
+        handoff,
+        100 + REVIEW_READINESS_DEADLINE_MS,
+      ),
+    ).toMatchObject({ kind: "incomplete", missing: ["verification"] });
   });
 });

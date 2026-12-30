@@ -146,6 +146,44 @@ describe("deploy start hold", () => {
     expect((await store.get(operatorCard.id))?.status).toBe("running");
     expect((await store.get(chefCard.id))?.status).toBe("todo");
   });
+
+  it("runs chef's queued card through the hold once the operator presses Start", async () => {
+    const { store, gateway, handoffs, chefStart } = await board();
+    await expectDefined(store.startHolds, "start holds").hold(UNTIL);
+    const { api, invoke } = createGatewayMethodCapture();
+    Object.assign(api.runtime, { gateway, subagent: { run: vi.fn() } });
+    registerWorkboardGatewayMethods({ api, store });
+    const parent = await store.create({ title: "Design the latch", boardId: "glovebox" });
+    const card = await store.create({
+      title: "Fix the latch",
+      boardId: "glovebox",
+      status: "todo",
+      labels: ["class:server-fix"],
+      parents: [parent.id],
+    });
+    expect((await chefStart(card.id)).onHold).toBe(ON_HOLD);
+    const requestedAt = (await store.get(card.id))?.startRequest?.requestedAt;
+
+    await invoke("workboard.cards.start", { id: card.id });
+    expect((await store.get(card.id))?.startRequest).toEqual({ requestedAt, source: "operator" });
+    await store.move(parent.id, "done", undefined);
+    await handoffs.resume(vi.fn());
+
+    expect((await store.get(card.id))?.status).toBe("running");
+  });
+
+  it("wakes the handoff owner when the hold is released", async () => {
+    const { store } = await board();
+    await expectDefined(store.startHolds, "start holds").hold(UNTIL);
+    const { api, invoke } = createGatewayMethodCapture();
+    registerWorkboardGatewayMethods({ api, store });
+    const changed = vi.fn();
+    store.subscribeChanges(changed);
+
+    await invoke("workboard.starts.release", {});
+
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("deploy start hold on a reopen", () => {

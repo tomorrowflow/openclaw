@@ -65,9 +65,12 @@ function formatCardLine(card: WorkboardCard): string {
   return terminalText`${card.id.slice(0, 8)}  ${card.status.padEnd(8)}  ${card.priority.padEnd(6)}  ${boardId}${agent}  ${card.title}${archived}`;
 }
 
+// The deploy's start hold lives in the Gateway's plugin state, which the CLI does not read.
+const CLI_START_HELD = false;
+
 function writeCards(cards: WorkboardCard[], options: JsonOptions): void {
   if (options.json) {
-    writeJson({ cards: cards.map((card) => redactOperatorCard(card)) });
+    writeJson({ cards: cards.map((card) => redactOperatorCard(card, CLI_START_HELD)) });
     return;
   }
   for (const card of cards) {
@@ -77,7 +80,7 @@ function writeCards(cards: WorkboardCard[], options: JsonOptions): void {
 
 function writeCard(card: WorkboardCard, options: JsonOptions): void {
   if (options.json) {
-    writeJson({ card: redactOperatorCard(card) });
+    writeJson({ card: redactOperatorCard(card, CLI_START_HELD) });
   } else {
     writeLine(formatCardLine(card));
   }

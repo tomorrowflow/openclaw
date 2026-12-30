@@ -60,7 +60,7 @@ class WorkboardUploadsDisabledError extends Error {
   }
 }
 
-export function respondError(respond: GatewayRespond, error: unknown) {
+export function respondError(respond: GatewayRespond, error: unknown, startHeld: boolean) {
   if (error instanceof WorkboardUploadsDisabledError) {
     respond(
       false,
@@ -75,7 +75,7 @@ export function respondError(respond: GatewayRespond, error: unknown) {
       message: error.message,
       details: {
         type: "workboard_card_conflict",
-        card: redactOperatorCard(error.current),
+        card: redactOperatorCard(error.current, startHeld),
       },
     });
     return;
@@ -364,7 +364,11 @@ export function registerWorkboardGatewayMethods(params: {
           request.respond(true, await handler(request));
         });
       } catch (error) {
-        respondError(request.respond, error);
+        respondError(
+          request.respond,
+          error,
+          error instanceof WorkboardCardConflictError && (await store.startHeld()),
+        );
       }
     };
     api.registerGatewayMethod(method, requestHandler, { scope });

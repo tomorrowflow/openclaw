@@ -231,7 +231,7 @@ describe("node ticket PR state sync", () => {
     expect(merged?.metadata?.automation?.target?.worktree?.handoff).toMatchObject({
       pullRequest: { state: "merged", checkedAt: ticket.now() },
     });
-    expect(merged && workboardCardStage(merged)).toMatchObject({
+    expect(merged && workboardCardStage(merged, Date.now(), false)).toMatchObject({
       kind: "published",
       pullRequestUrl: PR,
       pullRequestState: "merged",
@@ -870,7 +870,9 @@ describe("node ticket PR state sync", () => {
     // "second" starts. Had "second" waited too, the pass could start neither.
     expect((await dispatch()).started.map(({ cardId }) => cardId)).toEqual([second.id]);
     const queued = await ticket.store.get(first.id);
-    expect(queued && workboardCardStage(queued)).toMatchObject({ kind: "queued" });
+    expect(queued && workboardCardStage(queued, Date.now(), false)).toMatchObject({
+      kind: "queued",
+    });
     expect(queued?.metadata?.comments?.at(-1)?.body).toContain(
       `waits for open tickets touching the same paths: ${ticket.card.title} (App)`,
     );
@@ -908,7 +910,9 @@ describe("node ticket PR state sync", () => {
     expect((await dispatch()).started).toEqual([]);
     const queued = await ticket.store.get(child.id);
     expect(queued?.status).toBe("ready");
-    expect(queued && workboardCardStage(queued)).toMatchObject({ kind: "queued" });
+    expect(queued && workboardCardStage(queued, Date.now(), false)).toMatchObject({
+      kind: "queued",
+    });
     expect(queued?.metadata?.comments?.at(-1)?.body).toContain(
       `waits for its parents' PRs to merge: ${PR}.`,
     );

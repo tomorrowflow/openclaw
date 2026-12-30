@@ -48,7 +48,7 @@ it("records a reworked round and its accepted rework as four ordered rows with t
   const reworkComment = await verdict("Verdict: rework: the flag name is wrong", "agent:dev:r0");
   // The operator's decision is blind to the verdict, and so is its row.
   expect(
-    redactOperatorCard(expectDefined(await store.get(card.id), "card")).reviewDecisions,
+    redactOperatorCard(expectDefined(await store.get(card.id), "card"), false).reviewDecisions,
   ).toEqual([]);
   await store.addComment(card.id, { body: "Rename the flag to --strict." });
   await store.move(card.id, "todo", undefined);

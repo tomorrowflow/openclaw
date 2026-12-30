@@ -164,7 +164,7 @@ describe("rung c auto-merge", () => {
     };
     expect(
       projectWorkboardOverview(
-        [redactOperatorCard(sampled)],
+        [redactOperatorCard(sampled, false)],
         [{ id: "default" }],
         "default",
         ticket.now(),
@@ -750,7 +750,7 @@ describe("rung c auto-merge held paths", () => {
     const card = expectDefined(await ticket.store.get(ticket.card.id), "card");
     const boards = (await ticket.store.listBoards()).boards;
     expect(
-      projectWorkboardOverview([redactOperatorCard(card)], boards, "default", ticket.now())
+      projectWorkboardOverview([redactOperatorCard(card, false)], boards, "default", ticket.now())
         .needsYou,
     ).toEqual([
       expect.objectContaining({

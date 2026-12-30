@@ -47,7 +47,7 @@ it("records the session that posted the verdict, hidden from the operator until 
   );
   await comment.execute("verdict", { id: card.id, body: "Verdict: accept" });
 
-  const undecided = redactOperatorCard(expectDefined(await store.get(card.id), "card"));
+  const undecided = redactOperatorCard(expectDefined(await store.get(card.id), "card"), false);
   expect(JSON.stringify(undecided)).not.toContain(reviewSession);
   expect(undecided.sessions).toContainEqual({
     role: "verdict",
@@ -62,7 +62,7 @@ it("records the session that posted the verdict, hidden from the operator until 
   expect(publishedReviewRounds(published)).toEqual([
     expect.objectContaining({ verdict: "accept", verdictSessionKey: reviewSession }),
   ]);
-  expect(redactOperatorCard(published).sessions).toContainEqual({
+  expect(redactOperatorCard(published, false).sessions).toContainEqual({
     role: "verdict",
     round: 0,
     state: "finished",

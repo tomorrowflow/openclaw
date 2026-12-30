@@ -203,7 +203,7 @@ describe("node ticket review previews", () => {
     });
     const stored = expectDefined(await store.get(card.id), "card");
     expect(stored.status).toBe("review");
-    expect(redactOperatorCard(stored).preview).toEqual(await previewOf(store, card.id));
+    expect(redactOperatorCard(stored, false).preview).toEqual(await previewOf(store, card.id));
 
     node.calls.length = 0;
     await sync(warn);

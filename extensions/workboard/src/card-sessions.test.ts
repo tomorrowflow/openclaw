@@ -101,7 +101,7 @@ function reworkedCard(
   };
 }
 
-const sessionsOf = (card: WorkboardCard) => redactOperatorCard(card).sessions;
+const sessionsOf = (card: WorkboardCard) => redactOperatorCard(card, false).sessions;
 
 describe("workboardCardSessions", () => {
   it("lists each round's sessions and keeps the undecided round's reviewers blind", () => {
@@ -115,7 +115,7 @@ describe("workboardCardSessions", () => {
       { role: "verifier", round: 1, state: "finished", blind: true },
       { role: "verdict", round: 1, state: "finished", blind: true },
     ]);
-    const json = JSON.stringify(redactOperatorCard(card));
+    const json = JSON.stringify(redactOperatorCard(card, false));
     for (const hidden of [VERIFIER_R1, VERDICT_R1]) {
       expect(json).not.toContain(hidden);
     }
@@ -133,7 +133,7 @@ describe("workboardCardSessions", () => {
       { role: "cross_verifier", round: 1, state: "finished", blind: true },
       { role: "verdict", round: 1, state: "finished", blind: true },
     ]);
-    const operator = redactOperatorCard(card);
+    const operator = redactOperatorCard(card, false);
     const json = JSON.stringify(operator);
     for (const hidden of [VERIFIER_R1, CROSS_R1, VERDICT_R1]) {
       expect(json).not.toContain(hidden);
@@ -171,7 +171,7 @@ describe("workboardCardSessions", () => {
       { role: "grill", round: 1, state: "running", sessionKey: GRILL },
       { role: "verifier", round: 1, state: "running", blind: true },
     ]);
-    expect(JSON.stringify(redactOperatorCard(card))).not.toContain(VERIFIER_R1);
+    expect(JSON.stringify(redactOperatorCard(card, false))).not.toContain(VERIFIER_R1);
   });
 
   it("lists a plain card's linked session as its implementer", () => {

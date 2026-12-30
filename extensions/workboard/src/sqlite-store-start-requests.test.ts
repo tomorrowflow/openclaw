@@ -96,6 +96,7 @@ describe("start request rows", () => {
     await harness.store.requestNodeTicketStart(card.id, {
       source: "operator",
       notice: () => "Queued.",
+      operatorStart: true,
     });
     await harness.store.close();
     const { dbPath } = harness;
@@ -178,7 +179,11 @@ describe("start request rows", () => {
         metadata: { automation: { target: NODE_TARGET } },
       });
       const queue = () =>
-        store.requestNodeTicketStart(card.id, { source: "operator", notice: () => "Queued." });
+        store.requestNodeTicketStart(card.id, {
+          source: "operator",
+          notice: () => "Queued.",
+          operatorStart: true,
+        });
 
       const first = (await queue()).card.startRequest?.requestedAt;
       const moved = await store.move(card.id, "backlog", undefined);

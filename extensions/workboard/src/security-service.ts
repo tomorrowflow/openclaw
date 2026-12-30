@@ -231,7 +231,8 @@ export function registerWorkboardSecurityMethods(options: {
             request.respond(true, await handler(request.params ?? {})),
           );
         } catch (error) {
-          respondError(request.respond, error);
+          // Security reads return no card, so no conflict names one.
+          respondError(request.respond, error, false);
         }
       },
       { scope: "operator.read" },

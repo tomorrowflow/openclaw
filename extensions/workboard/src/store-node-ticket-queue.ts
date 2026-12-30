@@ -6,12 +6,18 @@ import { workboardClassRung } from "./store-constants.js";
 import { WorkboardWorkflowStore } from "./store-workflow.js";
 
 const AGENT_START_WINDOW_MS = 24 * 60 * 60 * 1000;
+const OPERATOR_TAKES_OVER: ReadonlySet<WorkboardStartRequestSource> = new Set([
+  "agent",
+  "merge_wait",
+]);
 
 export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   /**
    * Queues a node ticket's start that has to wait, with the notice that
    * says what it waits for, in one write. A queued card keeps its first
-   * request so its place in line holds. Queueing a backlog card moves it to
+   * request so its place in line holds; the operator's Start takes over an
+   * agent's or a merge wait's request, so the card then runs through the
+   * deploy's start hold. Queueing a backlog card moves it to
    * todo in the same write, so moving it back to backlog stays the way to
    * cancel. A reopened ticket's request names the reopen as its source,
    * whoever asked for the start.
@@ -21,6 +27,8 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
     input: {
       source: Extract<WorkboardStartRequestSource, "operator" | "merge_wait">;
       notice: (card: WorkboardCard) => string;
+      /** The operator pressed Start, which takes over an agent's or a merge wait's request. */
+      operatorStart: boolean;
     },
   ): Promise<{ card: WorkboardCard; queued: boolean }> {
     return await this.enqueueMutation(async () => {
@@ -29,7 +37,12 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
         id,
         (card) =>
           card.startRequest
-            ? undefined
+            ? input.operatorStart && OPERATOR_TAKES_OVER.has(card.startRequest.source)
+              ? {
+                  status: card.status,
+                  ownedStartRequest: { ...card.startRequest, source: "operator" },
+                }
+              : undefined
             : nodeTicketStartRequestPatch(
                 card.status === "backlog" ? { ...card, status: "todo" } : card,
                 { requestedAt: now, source: nodeTicketReopen(card, now) ? "reopen" : input.source },

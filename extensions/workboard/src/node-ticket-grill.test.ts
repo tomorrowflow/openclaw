@@ -311,7 +311,7 @@ describe("node ticket grilling handoff", () => {
     const opened = await store.get(card.id);
     expect(opened?.status).toBe("review");
     expect(worktreeOf(opened)?.grill).toMatchObject({ status: "open", sessionKey: key });
-    expect(redactOperatorCard(opened!)).toMatchObject({
+    expect(redactOperatorCard(opened!, false)).toMatchObject({
       stage: { kind: "grilling", round: 1 },
       grill: { status: "open", rounds: 1, sessionKey: key },
     });
