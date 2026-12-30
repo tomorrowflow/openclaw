@@ -46,7 +46,8 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   }
 
   /**
-   * Queues an agent's start of a node ticket's first round within its board's
+   * Queues an agent's start of a node ticket's first round, or a retry of a
+   * first round that ended before it handed anything off, within its board's
    * `agentStarts` grant: the agent it names, a class at one of its rungs, and
    * at most `perDay` starts in any 24 hours. The queue starts it like the
    * operator's queued Start; `agentStart` stays on the card so the trust KPIs
@@ -77,9 +78,10 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
       if (!target) {
         throw new Error("Only node tickets start through the start queue.");
       }
-      if (target.worktree) {
+      const worktree = target.worktree;
+      if (worktree && (worktree.handoff || worktree.rework || worktree.feedback)) {
         throw new Error(
-          "This ticket already ran; its next round starts from the review decision, not a start.",
+          "This ticket handed off a round; its next round starts from the review decision, not a start.",
         );
       }
       const rung = workboardClassRung(orchestration, card.labels)?.rung ?? "a";

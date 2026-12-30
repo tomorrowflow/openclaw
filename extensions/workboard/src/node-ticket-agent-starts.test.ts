@@ -15,7 +15,7 @@ import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
 
 describe("agent starts", () => {
-  async function board() {
+  async function board(gatewayOptions: { failGit?: string; existingBranch?: string } = {}) {
     const store = createWorkboardSqliteTestStore();
     store.nodeTicketConcurrency = 4;
     await store.upsertBoard({
@@ -30,7 +30,7 @@ describe("agent starts", () => {
         agentStarts: { agentId: "chef", perDay: 2, rungs: ["c"] },
       },
     });
-    const gateway = createNodeGateway();
+    const gateway = createNodeGateway(gatewayOptions);
     const handoffs = createNodeTicketHandoffs({
       store,
       runtime: gateway,
@@ -239,6 +239,59 @@ describe("agent starts", () => {
       feedback: { kind: "answer" },
       questions: { rounds: 1, operatorAnswers: 1 },
     });
+  });
+
+  it("restarts a first round that ended without a report in the worktree it left", async () => {
+    const gatewayOptions: { failGit?: string; existingBranch?: string } = {};
+    const { store, handoffs, create, startAs, failRun } = await board(gatewayOptions);
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    expect((await failRun(card.id, "run aborted: gateway restarting")).status).toBe("blocked");
+    await store.move(card.id, "todo", undefined);
+    gatewayOptions.failGit = "worktree";
+    gatewayOptions.existingBranch = `factory/${card.id}`;
+
+    await startAs("chef", card.id);
+    expect((await store.get(card.id))?.startRequest?.source).toBe("agent");
+    await handoffs.resume(vi.fn());
+
+    const retried = await store.get(card.id);
+    expect(retried?.status).toBe("running");
+    expect(retried?.metadata?.automation?.target?.worktree?.reusedFrom).toMatchObject({
+      commitsSinceBase: 0,
+    });
+  });
+
+  it("refuses to start a ticket whose round was handed off", async () => {
+    const { store, handoffs, create, startAs, endRun } = await board();
+    const asked = await create("Fix the upload retry");
+    await startAs("chef", asked.id);
+    await handoffs.resume(vi.fn());
+    expect((await endRun(asked.id, { messages: questionsReport })).status).toBe("review");
+    await store.move(asked.id, "todo", undefined);
+
+    await expect(startAs("chef", asked.id)).rejects.toThrow(
+      "its next round starts from the review decision",
+    );
+    const worktree = expectDefined(
+      (await store.get(asked.id))?.metadata?.automation?.target?.worktree,
+      "node worktree",
+    );
+    await store.setNodeHandoff(asked.id, {
+      worktreePath: worktree.path,
+      handoff: {
+        phase: "published",
+        headCommit: "b".repeat(40),
+        importedAt: Date.now(),
+        publishedAt: Date.now(),
+        pullRequestUrl: "https://github.com/acme/app/pull/7",
+      },
+    });
+    await expect(startAs("chef", asked.id)).rejects.toThrow(
+      "its next round starts from the review decision",
+    );
+    expect((await store.get(asked.id))?.startRequest).toBeUndefined();
   });
 
   it("counts a start whose run failed on its own without a round", async () => {

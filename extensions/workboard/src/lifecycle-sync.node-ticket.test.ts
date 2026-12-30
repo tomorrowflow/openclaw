@@ -835,7 +835,7 @@ describe("Workboard node ticket lifecycle", () => {
     const stored = await store.get(card.id);
     expect(stored?.status).toBe("blocked");
     expect(stored?.metadata?.comments?.at(-1)?.body).toBe(
-      "The ticket session settled without a workboard-report block and nothing resumed it. The run was aborted or failed, or its report never reached the board. Check the node, then comment what to do next and move the card to todo to restart; the next run reuses the worktree.",
+      "The ticket session settled without a workboard-report block and nothing resumed it. The run was aborted or failed, or its report never reached the board. Check the node, then comment what to do next, move the card to todo, and start it again with Restart or workboard_start; the next run reuses the worktree.",
     );
     expect(stored?.metadata?.attempts?.at(-1)).toMatchObject({
       runId,

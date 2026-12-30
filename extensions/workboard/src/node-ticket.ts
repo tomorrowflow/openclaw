@@ -719,7 +719,7 @@ export async function applyNodeTicketReport(params: {
     );
     if (!handed) {
       await block(
-        "Handed off a grilling, but the card's node worktree changed before it could be recorded, so no grill session started. Read the handoff in the ticket session, then comment what to do and move the card to todo to restart; the next run reuses the worktree.",
+        "Handed off a grilling, but the card's node worktree changed before it could be recorded, so no grill session started. Read the handoff in the ticket session, then comment what to do, move the card to todo, and start it again with Restart or workboard_start; the next run reuses the worktree.",
       );
       return;
     }
@@ -808,7 +808,7 @@ export async function applyNodeTicketReport(params: {
 }
 
 export const NODE_TICKET_SETTLED_WITHOUT_REPORT =
-  "The ticket session settled without a workboard-report block and nothing resumed it. The run was aborted or failed, or its report never reached the board. Check the node, then comment what to do next and move the card to todo to restart; the next run reuses the worktree.";
+  "The ticket session settled without a workboard-report block and nothing resumed it. The run was aborted or failed, or its report never reached the board. Check the node, then comment what to do next, move the card to todo, and start it again with Restart or workboard_start; the next run reuses the worktree.";
 
 /**
  * What a sweep that found the session idle does with a running node ticket.
