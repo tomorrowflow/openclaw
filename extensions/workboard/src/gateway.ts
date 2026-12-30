@@ -60,7 +60,7 @@ class WorkboardUploadsDisabledError extends Error {
   }
 }
 
-export function respondError(respond: GatewayRespond, error: unknown) {
+export function respondError(respond: GatewayRespond, error: unknown, startHeld: boolean) {
   if (error instanceof WorkboardUploadsDisabledError) {
     respond(
       false,
@@ -75,7 +75,7 @@ export function respondError(respond: GatewayRespond, error: unknown) {
       message: error.message,
       details: {
         type: "workboard_card_conflict",
-        card: redactOperatorCard(error.current),
+        card: redactOperatorCard(error.current, startHeld),
       },
     });
     return;
@@ -270,18 +270,17 @@ function sessionsBoardCaller(
   };
 }
 
-function redactDiagnosticsRows(result: Awaited<ReturnType<WorkboardStore["diagnostics"]>>) {
+function redactDiagnosticsRows(
+  result: Awaited<ReturnType<WorkboardStore["diagnostics"]>>,
+  startHeld: boolean,
+) {
   return {
     ...result,
     diagnostics: result.diagnostics.map((row) => ({
       ...row,
-      card: redactOperatorCard(row.card),
+      card: redactOperatorCard(row.card, startHeld),
     })),
   };
-}
-
-async function redactCardResult(card: Promise<WorkboardCard>) {
-  return { card: redactOperatorCard(await card) };
 }
 
 export function registerWorkboardGatewayMethods(params: {
@@ -312,6 +311,15 @@ export function registerWorkboardGatewayMethods(params: {
   if (!params.store) {
     registerWorkboardStoreLifecycle(api, store);
   }
+  const operatorCards = async (cards: readonly WorkboardCard[]) => {
+    const startHeld = await store.startHeld();
+    return cards.map((card) => redactOperatorCard(card, startHeld));
+  };
+  const operatorCard = async (card: WorkboardCard) =>
+    redactOperatorCard(card, await store.startHeld());
+  const redactCardResult = async (card: Promise<WorkboardCard>) => ({
+    card: await operatorCard(await card),
+  });
   const register = (
     method: string,
     scope: typeof READ_SCOPE | typeof WRITE_SCOPE | typeof ADMIN_SCOPE,
@@ -356,7 +364,12 @@ export function registerWorkboardGatewayMethods(params: {
           request.respond(true, await handler(request));
         });
       } catch (error) {
-        respondError(request.respond, error);
+        respondError(
+          request.respond,
+          error,
+          error instanceof WorkboardCardConflictError &&
+            (await store.startHeld().catch(() => false)),
+        );
       }
     };
     api.registerGatewayMethod(method, requestHandler, { scope });
@@ -423,8 +436,11 @@ export function registerWorkboardGatewayMethods(params: {
       worktrees: api.runtime.worktrees,
       nodeTickets: api.runtime.gateway,
       options: {
-        // The operator's Start queues a node ticket whose slot is full.
-        ...(cardId ? { cardId, maxStarts: 1, queue: "request" as const } : {}),
+        // The operator's Start queues a node ticket whose slot is full, and
+        // runs while the deploy holds other starts.
+        ...(cardId
+          ? { cardId, maxStarts: 1, queue: "request" as const, ignoreStartHold: true }
+          : {}),
         boardId: typeof boardId === "string" ? boardId : undefined,
         ...(maxStarts !== undefined ? { maxStarts } : {}),
         ...(provider ? { provider } : {}),
@@ -456,13 +472,13 @@ export function registerWorkboardGatewayMethods(params: {
     });
     if (cardId) {
       if (result.queued) {
-        return { queued: true, card: redactOperatorCard(result.queued) };
+        return { queued: true, card: await operatorCard(result.queued) };
       }
       const started = result.started[0];
       if (!started?.card) {
         throw new Error(result.startFailures[0]?.error ?? "Workboard card did not start.");
       }
-      return { ...started, card: redactOperatorCard(started.card) };
+      return { ...started, card: await operatorCard(started.card) };
     }
     return redactDispatchResult(result);
   };
@@ -519,7 +535,7 @@ export function registerWorkboardGatewayMethods(params: {
   );
   // chat.abort needs operator.write, the scope this method already requires.
   register("workboard.cards.stop", WRITE_SCOPE, async ({ params: input }) => ({
-    card: redactOperatorCard(
+    card: await operatorCard(
       await stopNodeTicket(store, api.runtime.gateway, readId(input), readExpectedUpdatedAt(input)),
     ),
   }));
@@ -569,7 +585,7 @@ export function registerWorkboardGatewayMethods(params: {
       ...(note ? { note } : {}),
     });
     if (input.start !== true || card.status !== "todo" || card.startRequest) {
-      return { card: redactOperatorCard(card), created };
+      return { card: await operatorCard(card), created };
     }
     // The operator's Start: queued while the node-ticket slots are full.
     const started = await dispatchCards(
@@ -622,7 +638,7 @@ export function registerWorkboardGatewayMethods(params: {
       sessionKey: client?.internal?.agentRuntimeIdentity?.sessionKey,
       operatorComment: true,
     });
-    return { card: redactOperatorCard(card) };
+    return { card: await operatorCard(card) };
   });
   cardMutation("link", (id, input) => store.addLink(id, input));
   register("workboard.cards.linkDependency", WRITE_SCOPE, ({ params: input }) => {
@@ -636,7 +652,7 @@ export function registerWorkboardGatewayMethods(params: {
   cardMutation("artifact", (id, input) => store.addArtifact(id, input));
   register("workboard.cards.claim", WRITE_SCOPE, async ({ params: input }) => {
     const claimed = await store.claim(readId(input), input);
-    return { ...claimed, card: redactOperatorCard(claimed.card) };
+    return { ...claimed, card: await operatorCard(claimed.card) };
   });
   cardMutation("heartbeat", (id, input) => store.heartbeat(id, input));
   cardMutation("release", (id, input) => store.releaseClaim(id, input));
@@ -652,13 +668,13 @@ export function registerWorkboardGatewayMethods(params: {
       ...input,
       patch: await prepareWorkspaceInput(request, readPatch(request.params), "patch"),
     });
-    return { cards: result.cards.map(redactOperatorCard) };
+    return { cards: await operatorCards(result.cards) };
   });
   register("workboard.cards.diagnostics", READ_SCOPE, async () =>
-    redactDiagnosticsRows(await store.diagnostics()),
+    redactDiagnosticsRows(await store.diagnostics(), await store.startHeld()),
   );
   register("workboard.cards.diagnostics.refresh", WRITE_SCOPE, async () =>
-    redactDiagnosticsRows(await store.refreshDiagnostics()),
+    redactDiagnosticsRows(await store.refreshDiagnostics(), await store.startHeld()),
   );
   register("workboard.cards.dispatch", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: false }),
@@ -766,7 +782,7 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.architectureViewer", READ_SCOPE, () => ({ port: architectureViewerPort }));
   register("workboard.cards.runs", READ_SCOPE, async ({ params: input }) => {
     const result = await store.runs(readId(input));
-    return { ...result, card: redactOperatorCard(result.card) };
+    return { ...result, card: await operatorCard(result.card) };
   });
   register("workboard.cards.specify", WRITE_SCOPE, async (request) => {
     return redactCardResult(
@@ -784,8 +800,8 @@ export function registerWorkboardGatewayMethods(params: {
       null,
     );
     return {
-      parent: redactOperatorCard(result.parent),
-      children: result.children.map(redactOperatorCard),
+      parent: await operatorCard(result.parent),
+      children: await operatorCards(result.children),
     };
   });
   register("workboard.notifications.subscribe", WRITE_SCOPE, async ({ params: input }) => ({
@@ -806,7 +822,7 @@ export function registerWorkboardGatewayMethods(params: {
   );
   register("workboard.cards.attachments.list", READ_SCOPE, async ({ params: input }) => {
     const result = await store.listAttachments(readId(input));
-    return { ...result, card: redactOperatorCard(result.card) };
+    return { ...result, card: await operatorCard(result.card) };
   });
   register("workboard.cards.attachments.get", READ_SCOPE, async ({ params: input }) => {
     const attachment = await store.getAttachment(readId(input));
@@ -852,6 +868,6 @@ export function registerWorkboardGatewayMethods(params: {
   );
   register("workboard.cards.export", READ_SCOPE, async () => {
     const exported = await store.exportCards();
-    return { ...exported, cards: exported.cards.map(redactOperatorCard) };
+    return { ...exported, cards: await operatorCards(exported.cards) };
   });
 }

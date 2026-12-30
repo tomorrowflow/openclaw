@@ -76,8 +76,8 @@ function withoutUncheckedVisualRead(card: WorkboardCard): WorkboardAutomation | 
  * Agent tools read the card through `redactCard` only, so `dev` still sees
  * that it already left a verdict.
  */
-export function redactOperatorCard(card: WorkboardCard): WorkboardOperatorCard {
-  const stage = workboardCardStage(card);
+export function redactOperatorCard(card: WorkboardCard, startHeld: boolean): WorkboardOperatorCard {
+  const stage = workboardCardStage(card, Date.now(), startHeld);
   const sessions = workboardCardSessions(card);
   const worktree = nodeTicketTarget(card)?.worktree;
   const rounds = worktree?.rounds;

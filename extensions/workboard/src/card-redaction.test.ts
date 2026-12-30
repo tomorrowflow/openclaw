@@ -158,7 +158,7 @@ describe("redactOperatorCard", () => {
     };
 
     const hidden = HIDDEN_VERDICT_NOTICE;
-    expect(redactOperatorCard(card).metadata?.comments?.map((entry) => entry.body)).toEqual([
+    expect(redactOperatorCard(card, false).metadata?.comments?.map((entry) => entry.body)).toEqual([
       hidden,
       hidden,
       hidden,
@@ -216,13 +216,13 @@ describe("redactOperatorCard", () => {
       status: "review",
     };
 
-    const operatorCard = redactOperatorCard(card);
+    const operatorCard = redactOperatorCard(card, false);
 
     expect(operatorCard.rounds).toEqual(rounds);
     expect(operatorCard.metadata?.comments).toEqual([
       { id: "verdict", body: HIDDEN_VERDICT_NOTICE, createdAt: 20, source: "agent:dev" },
     ]);
-    expect(redactOperatorCard(createCard())).not.toHaveProperty("rounds");
+    expect(redactOperatorCard(createCard(), false)).not.toHaveProperty("rounds");
   });
 
   it("names a node ticket's draft PR once published and keeps it through a rework round", () => {
@@ -252,11 +252,11 @@ describe("redactOperatorCard", () => {
     });
     const imported = { phase: "imported", headCommit: "b".repeat(40), importedAt: 10 } as const;
 
-    expect(redactOperatorCard(nodeCard("review", { handoff: imported }))).not.toHaveProperty(
+    expect(redactOperatorCard(nodeCard("review", { handoff: imported }), false)).not.toHaveProperty(
       "pullRequestUrl",
     );
     const pullRequest = (card: WorkboardCard) => {
-      const { pullRequestUrl: url, publishedRound } = redactOperatorCard(card);
+      const { pullRequestUrl: url, publishedRound } = redactOperatorCard(card, false);
       return { url, publishedRound };
     };
     expect(
@@ -322,7 +322,7 @@ describe("redactOperatorCard", () => {
       ...(events ? { events } : {}),
     });
     const bodies = (card: WorkboardCard) =>
-      redactOperatorCard(card).metadata?.comments?.map((entry) => entry.body);
+      redactOperatorCard(card, false).metadata?.comments?.map((entry) => entry.body);
 
     expect(bodies(reviewCard("review"))).toEqual(["Verdict: rework", HIDDEN_VERDICT_NOTICE]);
     expect(bodies(reviewCard("done"))).toEqual(["Verdict: rework", "Verdict: accept"]);
@@ -392,7 +392,7 @@ describe("redactOperatorCard", () => {
       status: options.status ?? "review",
     });
     const view = (card: WorkboardCard) => {
-      const redacted = redactOperatorCard(card);
+      const redacted = redactOperatorCard(card, false);
       return {
         bodies: redacted.metadata?.comments?.map((entry) => entry.body),
         verification: redacted.metadata?.automation?.target?.worktree?.verification,
@@ -457,7 +457,7 @@ describe("redactOperatorCard", () => {
       };
     };
     const view = (card: WorkboardCard) => {
-      const redacted = redactOperatorCard(card);
+      const redacted = redactOperatorCard(card, false);
       return {
         bodies: redacted.metadata?.comments?.map((entry) => entry.body),
         verification: redacted.metadata?.automation?.target?.worktree?.verification,
@@ -481,13 +481,16 @@ describe("redactOperatorCard", () => {
     const summary = "Verification did not run: openai/gpt-6-sol: 429 weekly usage limit.";
     const card = visualCard({ verdict: "error", summary, notRun: true });
     const body = `**Verification:** error (openai/gpt-6-sol)\n\n${summary}`;
-    const redacted = redactOperatorCard({
-      ...card,
-      metadata: {
-        ...card.metadata,
-        comments: [{ id: "v", body, createdAt: 12, source: "agent:verifier" }],
+    const redacted = redactOperatorCard(
+      {
+        ...card,
+        metadata: {
+          ...card.metadata,
+          comments: [{ id: "v", body, createdAt: 12, source: "agent:verifier" }],
+        },
       },
-    });
+      false,
+    );
 
     expect(redacted.metadata?.comments?.map((comment) => comment.body)).toEqual([body]);
     expect(redacted.metadata?.automation?.target?.worktree?.verification).toMatchObject({
@@ -501,13 +504,16 @@ describe("redactOperatorCard", () => {
     const summary = "Verifier proof is missing: no valid report after one retry.";
     const card = visualCard({ verdict: "error", summary, reportMissing: true });
     const body = `**Verification:** error\n\n${summary}`;
-    const redacted = redactOperatorCard({
-      ...card,
-      metadata: {
-        ...card.metadata,
-        comments: [{ id: "v", body, createdAt: 12, source: "agent:verifier" }],
+    const redacted = redactOperatorCard(
+      {
+        ...card,
+        metadata: {
+          ...card.metadata,
+          comments: [{ id: "v", body, createdAt: 12, source: "agent:verifier" }],
+        },
       },
-    });
+      false,
+    );
 
     expect(redacted.metadata?.comments?.map((comment) => comment.body)).toEqual([body]);
     expect(redacted.metadata?.automation?.target?.worktree?.verification).toMatchObject({
@@ -521,7 +527,7 @@ describe("redactOperatorCard", () => {
     const visual = { verdict: "looks_right" as const, screenshots: [] };
     const check = { verdict: "problem" as const, note: "Record button grey in dark mode", at: 30 };
     const view = (card: WorkboardCard) => {
-      const redacted = redactOperatorCard(card);
+      const redacted = redactOperatorCard(card, false);
       return {
         visualCheck: redacted.visualCheck,
         verification: redacted.metadata?.automation?.target?.worktree?.verification,
@@ -553,7 +559,7 @@ describe("redactOperatorCard", () => {
     );
     // A stale record, of another round, has no visual check to record.
     expect(view(visualCard({ round: 1, visual })).visualCheck).toBeUndefined();
-    expect(redactOperatorCard(createCard())).not.toHaveProperty("visualCheck");
+    expect(redactOperatorCard(createCard(), false)).not.toHaveProperty("visualCheck");
   });
 
   it("keeps only the operator's part of a visual check comment until a rung-a round is decided", () => {
@@ -572,7 +578,8 @@ describe("redactOperatorCard", () => {
       };
       return { ...card, metadata: { ...card.metadata, comments: [comment] } };
     };
-    const bodyOf = (card: WorkboardCard) => redactOperatorCard(card).metadata?.comments?.[0]?.body;
+    const bodyOf = (card: WorkboardCard) =>
+      redactOperatorCard(card, false).metadata?.comments?.[0]?.body;
     const full = visualCheckComment(visual, check);
 
     expect(bodyOf(withComment())).toBe(

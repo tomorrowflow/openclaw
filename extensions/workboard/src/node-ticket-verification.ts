@@ -697,6 +697,26 @@ async function startNodeVerification(
     refusals?: WorkboardVerificationModelFailure[];
   };
   let prepared = false;
+  // Recorded before the node work so the round's readiness clock runs from this start.
+  const starting = await params.store.setNodeVerification(card.id, {
+    worktreePath: round.worktree.path,
+    slot,
+    verification: {
+      phase: "running",
+      ...facts,
+      sessionKey: key,
+      path: verifyPath,
+      model: models[0] ?? verifier.model,
+      ...(failedModels.length > 0 ? { failedModels } : {}),
+      ...(reportRetry ? { reportRetry: true as const } : {}),
+    },
+  });
+  if (!starting) {
+    params.warn(
+      `workboard: verification of card ${card.id} round ${round.round} did not start; the card's worktree changed meanwhile`,
+    );
+    return "running";
+  }
   try {
     const existing = params.readSessions
       ? (await params.readSessions({ sessionKey: key })).sessions[0]

@@ -201,7 +201,7 @@ export const REVIEW_READINESS_DEADLINE_MS = 30 * 60_000;
  * later of the two, so the operator's wait starts at zero.
  */
 export type NodeReviewReadiness =
-  | { kind: "verifying"; since: number }
+  | { kind: "verifying"; since: number; held: boolean }
   | { kind: "reviewing"; since: number }
   | { kind: "ready"; since: number }
   | { kind: "incomplete"; since: number; missing: ReadonlyArray<"verification" | "verdict"> };
@@ -230,29 +230,56 @@ function nodeVerifiedAt(
   return cross?.phase === "done" ? cross.endedAt : undefined;
 }
 
+/** Whether the verification the round waits on next has not started yet. */
+function nodeVerificationUnstarted(
+  worktree: WorkboardNodeWorktree,
+  handoff: ImportedHandoff,
+): boolean {
+  const verification = currentNodeVerification(worktree, handoff);
+  if (!verification) {
+    return true;
+  }
+  return (
+    handoff.crossVerify === true &&
+    verification.phase === "done" &&
+    verification.verdict === "pass" &&
+    !currentNodeVerification(worktree, handoff, "crossVerification")
+  );
+}
+
 /**
  * Whether an imported round has what its decision needs: its verifications
  * (see `nodeVerifiedAt`) and the board automation's verdict comment. Past the
  * deadline a round still missing either is `incomplete`, and the operator may
- * decide it anyway. Reads comments only for whether a verdict exists. A
- * verdict by `excludedSource`, the operator delegate deciding the round, does
- * not count: the delegate cannot clear its own wait.
+ * decide it anyway. The deadline runs from the import or, when later, the
+ * start of the round's first verification, which the deploy's start hold
+ * can defer. While `startHeld` keeps the verification the round waits on from
+ * starting, the round stays `verifying` with `held`. Reads comments only for
+ * whether a verdict exists. A verdict by `excludedSource`, the operator
+ * delegate deciding the round, does not count: the delegate cannot clear its
+ * own wait.
  */
 export function nodeReviewReadiness(
   card: WorkboardCard,
   worktree: WorkboardNodeWorktree,
   handoff: ImportedHandoff,
   now: number,
-  excludedSource?: WorkboardComment["source"],
+  options: { startHeld?: boolean; excludedSource?: WorkboardComment["source"] } = {},
 ): NodeReviewReadiness {
   const verifiedAt = nodeVerifiedAt(worktree, handoff);
   const noVerification = verifiedAt === undefined;
-  const verdictAt = firstVerdictAt(card, handoff.importedAt, undefined, excludedSource);
+  const verdictAt = firstVerdictAt(card, handoff.importedAt, undefined, options.excludedSource);
   const noVerdict = verdictAt === undefined;
   if (!noVerification && !noVerdict) {
     return { kind: "ready", since: Math.max(verifiedAt, verdictAt) };
   }
-  if (now - handoff.importedAt >= REVIEW_READINESS_DEADLINE_MS) {
+  const held =
+    options.startHeld === true && noVerification && nodeVerificationUnstarted(worktree, handoff);
+  const clockStart = Math.max(
+    handoff.importedAt,
+    currentNodeVerification(worktree, handoff)?.startedAt ?? handoff.importedAt,
+  );
+  if (!held && now - clockStart >= REVIEW_READINESS_DEADLINE_MS) {
     return {
       kind: "incomplete",
       since: handoff.importedAt,
@@ -263,6 +290,6 @@ export function nodeReviewReadiness(
     };
   }
   return noVerification
-    ? { kind: "verifying", since: handoff.importedAt }
+    ? { kind: "verifying", since: handoff.importedAt, held }
     : { kind: "reviewing", since: verifiedAt ?? handoff.importedAt };
 }

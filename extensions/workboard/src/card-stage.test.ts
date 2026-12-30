@@ -290,6 +290,6 @@ describe("workboardCardStage", () => {
       stage: { kind: "review" },
     },
   ])("derives $name", ({ card: input, stage, now }) => {
-    expect(workboardCardStage(input, now ?? 100)).toEqual(stage);
+    expect(workboardCardStage(input, now ?? 100, false)).toEqual(stage);
   });
 });

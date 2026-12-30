@@ -238,10 +238,12 @@ export async function queueNodeTicketStart(
   wait: NodeTicketStartWait,
   now: number,
   source: Extract<WorkboardStartRequestSource, "operator" | "merge_wait">,
+  operatorStart: boolean,
 ): Promise<WorkboardCard | undefined> {
   const cards = wait.kind === "dependencies" ? await store.list() : [];
   const request = await store.requestNodeTicketStart(cardId, {
     source,
+    operatorStart,
     notice: (card) => nodeTicketStartWaitNotice(card, wait, cards, now),
   });
   return request.queued ? request.card : undefined;
@@ -290,7 +292,7 @@ export async function queueMergeWaits(
           (usageLimit ? { kind: "usage_limit" as const, ...usageLimit } : undefined))
         : undefined;
     if (wait) {
-      await queueNodeTicketStart(store, card.id, wait, now, "merge_wait");
+      await queueNodeTicketStart(store, card.id, wait, now, "merge_wait", false);
     }
   }
 }

@@ -8,7 +8,8 @@ export function operatorCommentUnanswered(card: WorkboardCard): boolean {
   return card.metadata?.comments?.at(-1)?.source === "operator";
 }
 
-export function summarizeCard(card: WorkboardCard) {
+/** `startHeld` says the deploy's start hold is on (see `workboardCardStage`). */
+export function summarizeCard(card: WorkboardCard, startHeld: boolean) {
   return {
     id: card.id,
     title: card.title,
@@ -37,7 +38,7 @@ export function summarizeCard(card: WorkboardCard) {
     // the event check's model receives. workboard_read keeps the full detail.
     diagnostics: card.metadata?.diagnostics?.map(({ kind, severity }) => ({ kind, severity })),
     archivedAt: card.metadata?.archivedAt,
-    stage: workboardCardStage(card),
+    stage: workboardCardStage(card, Date.now(), startHeld),
     // The event check counts these against the board's agentStarts perDay without a read per card.
     agentStart: card.metadata?.automation?.agentStart,
     operatorCommentUnanswered: operatorCommentUnanswered(card) || undefined,
@@ -68,7 +69,7 @@ function commentFirstLine(body: string): string {
  * and the worker context, which repeats the notes, last. A truncated result
  * then loses the redundant tail, not the state the agent decides on.
  */
-export function agentReadPayload(card: WorkboardCard, workerContext: string) {
+export function agentReadPayload(card: WorkboardCard, workerContext: string, startHeld: boolean) {
   const redacted = redactCard(card);
   const comments = redacted.metadata?.comments ?? [];
   let kept = 0;
@@ -88,7 +89,7 @@ export function agentReadPayload(card: WorkboardCard, workerContext: string) {
     ...(redacted.metadata.comments ? { comments: comments.slice(omitted.length) } : {}),
   };
   return {
-    stage: workboardCardStage(card),
+    stage: workboardCardStage(card, Date.now(), startHeld),
     ...(omitted.length
       ? {
           omittedComments: omitted.map((comment) => ({

@@ -156,7 +156,7 @@ describe("collectFeedFacts and feedCommentEvents", () => {
 
   it("posts an undecided round's verdict as the notice, then in full once the operator decides", () => {
     const feed = { seen: { ...base, commentsThrough: 10 }, claimedCommentIds: ["c2"] };
-    const pending = feedCommentEvents(card, redactOperatorCard(card), feed);
+    const pending = feedCommentEvents(card, redactOperatorCard(card, false), feed);
     expect(pending).toEqual({
       events: [
         { kind: "comment", commentId: "c3", source: "agent:verifier", body: HIDDEN_VERDICT_NOTICE },
@@ -165,7 +165,7 @@ describe("collectFeedFacts and feedCommentEvents", () => {
     });
 
     const later = { seen: { ...base, commentsThrough: 30 }, hiddenCommentIds: ["c3"] };
-    expect(feedCommentEvents(card, redactOperatorCard(card), later)).toEqual({
+    expect(feedCommentEvents(card, redactOperatorCard(card, false), later)).toEqual({
       events: [],
       hiddenCommentIds: ["c3"],
     });
@@ -174,7 +174,7 @@ describe("collectFeedFacts and feedCommentEvents", () => {
       status: "done",
       events: [{ id: "e1", kind: "moved", at: 40, fromStatus: "review", toStatus: "done" }],
     };
-    expect(feedCommentEvents(decided, redactOperatorCard(decided), later)).toEqual({
+    expect(feedCommentEvents(decided, redactOperatorCard(decided, false), later)).toEqual({
       events: [
         { kind: "comment", commentId: "c3", source: "agent:verifier", body: "Verdict: accept" },
       ],

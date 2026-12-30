@@ -61,6 +61,7 @@ type FeedStore = Pick<
   | "get"
   | "move"
   | "recordMerge"
+  | "startHeld"
 >;
 
 type Scheduler = NonNullable<Parameters<OpenClawPluginService["start"]>[0]["scheduler"]>;
@@ -393,7 +394,7 @@ export function createWorkboardFeedService(params: {
         assertCurrent: () => lifetime.throwIfAborted(),
         sessionKey,
         message: buildFeedAnswerMessage({
-          card: redactOperatorCard(card),
+          card: redactOperatorCard(card, await store.startHeld()),
           boardId: cardBoardId(card),
           unanswered,
         }),
@@ -478,10 +479,11 @@ export function createWorkboardFeedService(params: {
     feeds: ReadonlyMap<string, WorkboardCardFeed>,
     card: WorkboardCard,
     board: FeedBoard,
+    startHeld: boolean,
   ) => {
     // The operator's view: an undecided round's verdict and verification
     // stay hidden here as on the card, until the operator decides the round.
-    const view = redactOperatorCard(card);
+    const view = redactOperatorCard(card, startHeld);
     const next = collectFeedFacts(view);
     const active = !next.archived && next.status !== "done";
     let state = feeds.get(card.id);
@@ -583,10 +585,11 @@ export function createWorkboardFeedService(params: {
       return;
     }
     const feeds = await loadFeeds();
+    const startHeld = await store.startHeld();
     for (const card of await store.list()) {
       const board = boards.get(cardBoardId(card));
       if (board) {
-        await syncCard(feeds, card, board);
+        await syncCard(feeds, card, board, startHeld);
       }
     }
   };

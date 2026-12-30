@@ -2022,22 +2022,40 @@ blocks the card with that reason.
 While a deploy holds starts, no node ticket starts at all, and no new
 verification starts either: a card that reaches `review` waits for its
 verifier until the hold ends, while a verification already running keeps
-running and settles as usual.
+running and settles as usual. A round whose verifier the hold defers stays
+`verifying` instead of turning `review_incomplete`, so it does not reach
+**Needs you** or wake the board automation or the operator delegate. Its
+accept, by the operator or the delegate, is refused with `This round's
+verifier waits for the deploy's start hold to end; decide once its comment
+arrives.` The operator's rework (a move to `todo` or `ready`) needs no
+verification and goes through; the operator delegate's rework is refused the
+same way as its accept. The readiness deadline runs from the import or, when
+later, from the start of the round's first verification. The handoff pass
+records that start (a `running` record) before it checks the round out on the
+node, so a round held past 30 minutes gets the full deadline from the moment
+its verifier starts, and so does a round whose verification
+`workboard.cards.verify` re-runs. A rung c round's cross-verification does not
+move the deadline.
 `workboard.starts.hold {until}` (`operator.admin`, `until` in ms, at most 4
 hours ahead) sets the hold and `workboard.starts.release` (`operator.admin`)
 ends it; it also ends by itself at `until`, so a deploy that dies cannot keep
-the board from starting. Every start path queues instead of starting: the
-operator's **Start** and an agent's `workboard_start` queue the card with the
-comment or result `Starts are on hold while OpenClaw deploys (until HH:MM
-UTC). The card stays queued and starts when the deploy finishes.`, a reworked
-or answered reopen queues the same way, queued cards stay queued, and a
-scheduled pass leaves `ready` tickets in `ready`. The operator's own **Start**
-is held too: a ticket started into the deploy's build would be starved the
-same way, and `workboard.starts.release` ends the hold early. The Overview page
+the board from starting. Every start path but the operator's own queues
+instead of starting: an agent's `workboard_start` queues the card with the
+result `Starts are on hold while OpenClaw deploys (until HH:MM UTC). The card
+stays queued and starts when the deploy finishes.`, a reworked or answered
+reopen queues the same way with that comment, a retry and every other queued
+card stay queued, and a scheduled pass leaves `ready` tickets in `ready`. The
+operator's **Start** runs through the hold, and so does a probe created with
+`workboard.cards.probes.create` and `start: true`. A Start the operator queued
+for another wait starts when that wait ends, hold or not. A Start pressed on a
+card an agent or a merge wait already queued takes over its request: the card
+keeps its place in line and then runs through the hold too. The Overview page
 names the hold and its end, and updates as soon as the hold is set or
 released. The hold lives in Workboard's plugin state, not in
-memory, so it outlasts a Gateway restart. Within a minute after the release or
-the expiry the lifecycle sweep starts the queue and the waiting verifications.
+memory, so it outlasts a Gateway restart. A release wakes the node handoff
+owner at once, which starts the waiting verifications; the queued starts
+follow on the same pass. After an expiry the lifecycle sweep does both within
+a minute.
 `scripts/sync-and-deploy.sh` holds starts for two hours before its running node
 ticket check and releases them once the restarted Gateway is up and the
 satellites' source builds have ended, so no Mac ticket starts into its node's

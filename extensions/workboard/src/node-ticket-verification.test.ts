@@ -21,9 +21,11 @@ import {
   verifierRangeFiles,
 } from "./node-ticket.test-support.js";
 import { publishedReviewRounds } from "./review-decisions.js";
+import { REVIEW_READINESS_DEADLINE_MS } from "./review-readiness.js";
 import { workboardCardConsumesNodeTicketSlot } from "./store-constants.js";
 
 afterEach(() => {
+  vi.useRealTimers();
   removeTempRoots();
 });
 
@@ -54,6 +56,7 @@ async function verifiedTicket(
     fallbacks?: string[];
     refuse?: string[];
     beforeCommit?: Parameters<typeof finishNodeTicket>[0]["beforeCommit"];
+    now?: () => number;
   } = {},
 ) {
   const onReview = vi.fn(async (_card: WorkboardCard) => {});
@@ -75,6 +78,7 @@ async function verifiedTicket(
     readSessions,
     docsRung: params.docsRung,
     beforeCommit: params.beforeCommit,
+    now: params.now,
   });
   await ticket.store.upsertBoard({
     id: "default",
@@ -316,6 +320,41 @@ describe("node ticket verification", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("restarts the readiness clock when a held verifier's start begins, before its node checkout", async () => {
+    const ticket = await verifiedTicket({ now: () => Date.now() });
+    const { store, card, handoffs, warn, gateway, verificationOf } = ticket;
+    store.startHolds = memoryStartHolds();
+    await store.startHolds.hold(Date.now() + 2 * REVIEW_READINESS_DEADLINE_MS);
+    await handoffs.resume(warn);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + REVIEW_READINESS_DEADLINE_MS + 1 });
+    const checkout = Promise.withResolvers<void>();
+    const checkoutReached = Promise.withResolvers<void>();
+    const answer = gateway.respond.getMockImplementation()!;
+    gateway.respond.mockImplementation(async (method, requestParams) => {
+      const argv = (requestParams?.params as { command?: string[] } | undefined)?.command ?? [];
+      if (argv.includes("worktree") && argv.includes("add")) {
+        checkoutReached.resolve();
+        await checkout.promise;
+      }
+      return await answer(method, requestParams);
+    });
+    const stage = async () =>
+      (await store.overview("default")).inFlight.find((entry) => entry.cardId === card.id)?.stage
+        .kind;
+
+    expect(await stage()).toBe("verifying");
+    await store.startHolds.release();
+    const sweep = handoffs.resume(warn);
+    await checkoutReached.promise;
+    expect(await stage()).toBe("verifying");
+    expect((await store.overview("default")).needsYou).toEqual([]);
+
+    checkout.resolve();
+    await sweep;
+    expect(await verificationOf()).toMatchObject({ phase: "running", startedAt: Date.now() });
+    expect(await stage()).toBe("verifying");
+  });
+
   it("cross-verifies a rung c round after its verification passed, before waking the board automation", async () => {
     const ticket = await verifiedTicket({ docsRung: "c", cross: true });
     const { store, card, handoffs, warn, onReview, verifier } = ticket;
@@ -436,14 +475,15 @@ describe("node ticket verification", () => {
     const { store, card, repos, handoffs, warn, onReview, verifier, github } = ticket;
     const head = git(ticket.worktree, "rev-parse", "HEAD");
     const verifyPath = path.join(repos.target.worktreesRoot, `verify-${card.id.slice(0, 8)}-r0`);
+    const record = store.setNodeVerification.bind(store);
     const lost = vi
       .spyOn(store, "setNodeVerification")
+      .mockImplementationOnce(record)
       .mockImplementationOnce(async () => undefined);
 
     await handoffs.resume(warn);
     expect(verifier.creates).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("was not recorded"));
-    await expect(ticket.verificationOf()).resolves.toBeUndefined();
     lost.mockRestore();
     warn.mockClear();
 

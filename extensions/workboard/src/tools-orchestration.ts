@@ -555,7 +555,7 @@ export function createWorkboardOrchestrationTools(params: {
         const card = await store.requestAgentNodeTicketStart(id, params.agentId);
         const hold = await store.startHolds?.current();
         return jsonResult({
-          card: summarizeCard(card),
+          card: summarizeCard(card, hold !== undefined),
           ...(hold ? { onHold: startHoldRefusal(hold) } : {}),
         });
       },
