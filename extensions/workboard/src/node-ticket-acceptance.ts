@@ -409,8 +409,8 @@ export async function withImportedNodeTicketMove(params: {
           startHeld: await params.startHeld(),
           excludedSource: delegatedTo,
         });
-  // Reworking a round whose verifier the hold defers needs no verification.
-  if (readiness?.kind === "verifying" && readiness.held && !rework) {
+  // The operator's rework of a round whose verifier the hold defers needs no verification.
+  if (readiness?.kind === "verifying" && readiness.held && (!rework || delegatedTo)) {
     throw new Error(
       "This round's verifier waits for the deploy's start hold to end; decide once its comment arrives.",
     );

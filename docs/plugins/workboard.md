@@ -2027,11 +2027,15 @@ running and settles as usual. A round whose verifier the hold defers stays
 **Needs you** or wake the board automation or the operator delegate. Its
 accept, by the operator or the delegate, is refused with `This round's
 verifier waits for the deploy's start hold to end; decide once its comment
-arrives.` A rework (a move to `todo` or `ready`) needs no verification and
-goes through. The readiness deadline runs from the import or, when later, from
-the start of the round's first verification, so a round held past 30 minutes
-gets the full deadline once its verifier starts. A rung c round's
-cross-verification does not move the deadline.
+arrives.` The operator's rework (a move to `todo` or `ready`) needs no
+verification and goes through; the operator delegate's rework is refused the
+same way as its accept. The readiness deadline runs from the import or, when
+later, from the start of the round's first verification. The handoff pass
+records that start (a `running` record) before it checks the round out on the
+node, so a round held past 30 minutes gets the full deadline from the moment
+its verifier starts, and so does a round whose verification
+`workboard.cards.verify` re-runs. A rung c round's cross-verification does not
+move the deadline.
 `workboard.starts.hold {until}` (`operator.admin`, `until` in ms, at most 4
 hours ahead) sets the hold and `workboard.starts.release` (`operator.admin`)
 ends it; it also ends by itself at `until`, so a deploy that dies cannot keep

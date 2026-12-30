@@ -310,6 +310,13 @@ describe("workboard gateway methods", () => {
     });
     const moved = { status: "blocked", position: 2000 };
     expect(conflictRespond).toHaveBeenCalledWith(false, undefined, conflict(moved));
+    vi.spyOn(store, "startHeld").mockRejectedValueOnce(new Error("plugin state unavailable"));
+    const unheldRespond = await invoke("cards.update", {
+      id: createdCard.id,
+      expectedUpdatedAt: createdCard.updatedAt,
+      patch: { title: "Stale edit" },
+    });
+    expect(unheldRespond).toHaveBeenCalledWith(false, undefined, conflict(moved));
 
     const listRespond = await invoke("cards.list", {});
     expect(listRespond.data).toMatchObject({

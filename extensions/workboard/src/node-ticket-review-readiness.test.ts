@@ -216,11 +216,32 @@ describe("imported round readiness", () => {
     ]);
   });
 
-  it("lets the operator rework a round whose verifier the deploy holds", async () => {
+  it("lets the operator rework a round whose verifier the deploy holds, not the operator delegate", async () => {
     const { store, card } = await importedTicket({ verify: true });
+    await store.upsertBoard({
+      id: "default",
+      orchestration: {
+        classRungs: { docs: { rung: "a" } },
+        operatorDelegate: { agentId: "chef" },
+      },
+    });
     store.startHolds = memoryStartHolds();
     await store.startHolds.hold(Date.now() + REVIEW_READINESS_DEADLINE_MS);
+    const chefTool = (name: string) =>
+      expectDefined(
+        createWorkboardTools({ store, context: { agentId: "chef" } }).find(
+          (tool) => tool.name === name,
+        ),
+        name,
+      );
+    await chefTool("workboard_comment").execute("comment", {
+      id: card.id,
+      body: "Handle the empty input.",
+    });
 
+    await expect(
+      chefTool("workboard_move").execute("move", { id: card.id, status: "todo" }),
+    ).rejects.toThrow(HELD);
     await expect(store.move(card.id, "done", undefined)).rejects.toThrow(HELD);
     await expect(store.move(card.id, "todo", undefined)).resolves.toMatchObject({
       status: "todo",

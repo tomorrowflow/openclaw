@@ -367,7 +367,8 @@ export function registerWorkboardGatewayMethods(params: {
         respondError(
           request.respond,
           error,
-          error instanceof WorkboardCardConflictError && (await store.startHeld()),
+          error instanceof WorkboardCardConflictError &&
+            (await store.startHeld().catch(() => false)),
         );
       }
     };
