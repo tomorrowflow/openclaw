@@ -1,6 +1,10 @@
 import type { WorkboardCard, WorkboardStartRequestSource } from "@openclaw/workboard-contract";
 import { formatUsageLimitReset, nodeTicketStartRequestPatch } from "./node-ticket-start-queue.js";
-import { nodeTicketReopen, nodeTicketTarget } from "./node-ticket.js";
+import {
+  NODE_TICKET_SETTLED_WITHOUT_REPORT,
+  nodeTicketReopen,
+  nodeTicketTarget,
+} from "./node-ticket.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import { workboardClassRung } from "./store-constants.js";
 import { WorkboardWorkflowStore } from "./store-workflow.js";
@@ -10,6 +14,24 @@ const OPERATOR_TAKES_OVER: ReadonlySet<WorkboardStartRequestSource> = new Set([
   "agent",
   "merge_wait",
 ]);
+
+/**
+ * True when the card's last round ended on the idle sweep's block and nothing
+ * reported after it. A late report on the stale running card blocks it again,
+ * which keeps the sweep's attempt error but adds its own block comment, and a
+ * done or report-only round records proof.
+ */
+function settledWithoutReport(card: WorkboardCard): boolean {
+  const attempt = card.metadata?.attempts?.at(-1);
+  if (attempt?.error !== NODE_TICKET_SETTLED_WITHOUT_REPORT) {
+    return false;
+  }
+  const notice = card.metadata?.comments?.findLast((comment) => !comment.source);
+  return (
+    notice?.body === NODE_TICKET_SETTLED_WITHOUT_REPORT &&
+    !card.metadata?.proof?.some((proof) => proof.createdAt >= attempt.startedAt)
+  );
+}
 
 export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   /**
@@ -59,7 +81,8 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   }
 
   /**
-   * Queues an agent's start of a node ticket's first round within its board's
+   * Queues an agent's start of a node ticket's first round, or a restart of a
+   * first round whose session settled without any report, within its board's
    * `agentStarts` grant: the agent it names, a class at one of its rungs, and
    * at most `perDay` starts in any 24 hours. The queue starts it like the
    * operator's queued Start; `agentStart` stays on the card so the trust KPIs
@@ -90,9 +113,26 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
       if (!target) {
         throw new Error("Only node tickets start through the start queue.");
       }
-      if (target.worktree) {
+      const worktree = target.worktree;
+      if (worktree?.stopRequestedAt !== undefined) {
+        throw new Error("The operator stopped this round; only the operator restarts it.");
+      }
+      if (
+        worktree &&
+        (worktree.handoff ||
+          worktree.rework ||
+          worktree.feedback ||
+          worktree.questions ||
+          worktree.grill ||
+          worktree.rounds?.length)
+      ) {
         throw new Error(
-          "This ticket already ran; its next round starts from the review decision, not a start.",
+          "This ticket's round reported; the operator or its review decides the next round, not an agent start.",
+        );
+      }
+      if (worktree && !settledWithoutReport(card)) {
+        throw new Error(
+          "This ticket's round did not end in a session that settled without a report; only the operator restarts it.",
         );
       }
       const rung = workboardClassRung(orchestration, card.labels)?.rung ?? "a";
@@ -102,16 +142,26 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
         );
       }
       const since = now - AGENT_START_WINDOW_MS;
+      // A restart replaces the card's agentStart, so its earlier starts count by their notices.
+      const notice = `Started by ${agentId} (agent start `;
       const recent = (await this.list({ boardId }))
         .flatMap((entry) => {
           const start = entry.metadata?.automation?.agentStart;
-          return start?.agentId === agentId && start.requestedAt > since ? [start.requestedAt] : [];
+          const times = new Set(
+            (entry.metadata?.comments ?? []).flatMap((comment) =>
+              !comment.source && comment.body.startsWith(notice) ? [comment.createdAt] : [],
+            ),
+          );
+          if (start?.agentId === agentId) {
+            times.add(start.requestedAt);
+          }
+          return [...times].filter((at) => at > since);
         })
         .toSorted((a, b) => a - b);
-      const oldest = recent[0];
-      if (oldest !== undefined && recent.length >= grant.perDay) {
+      const freesNext = recent[recent.length - grant.perDay];
+      if (freesNext !== undefined) {
         throw new Error(
-          `Board ${boardId} allows ${agentId} ${grant.perDay} starts in 24 hours, and all are used; the next one is possible after ${formatUsageLimitReset(oldest + AGENT_START_WINDOW_MS)}.`,
+          `Board ${boardId} allows ${agentId} ${grant.perDay} starts in 24 hours, and all are used; the next one is possible after ${formatUsageLimitReset(freesNext + AGENT_START_WINDOW_MS)}.`,
         );
       }
       const result = await this.updateLatestCard(

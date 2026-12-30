@@ -761,7 +761,9 @@ agent start the board's node tickets with `workboard_start`:
 }
 ```
 
-The agent starts only a node ticket's first round, only of a class at one of
+The agent starts only a node ticket's first round, or restarts a first round
+whose session settled without any report (such as one a Gateway restart
+cancelled) in the worktree it left, only of a class at one of
 `rungs` (a class without a rung is at a), and at most `perDay` (1 to 50)
 times in any 24 hours on the board. Its start joins the
 [start queue](#queued-starts) the way your **Start** does: the card waits for
@@ -769,12 +771,15 @@ its parents' PRs and a free slot, and starts oldest request first. The start
 adds a Workboard comment such as "Started by chef (agent start 1 of 2 in 24
 hours)", and the card keeps `agentStart` (the agent and when it asked), which
 a raw metadata patch cannot set. A refusal names the limit: another agent, a
-class at another rung, a ticket that already ran (its next round starts from
-the review decision), or the ceiling, with the time the next start is
-possible. A start request that was cancelled, for example by moving the card
-to backlog, still counts toward the ceiling. A start whose node went away
-before the round reported is [queued again once](#queued-starts) by the
-board, and the retry takes no slot of its own. Saving refuses an `agentId`
+class at another rung, a ticket whose round reported (you or its review decide
+the next round), a round that did not end in a session that settled without a
+report, such as one that ended with a run error, reported after the idle sweep
+blocked it, or that you stopped (only you restart it), or the ceiling, with the
+time the next start is possible. A restart counts toward the ceiling like a start, and so does a
+start request that was cancelled, for example by moving the card to backlog. A
+start whose node went away before the round reported is
+[queued again once](#queued-starts) by the board, and the retry takes no slot
+of its own. Saving refuses an `agentId`
 that is not a canonical agent id. `agentStarts: null` takes the grant back.
 `rungs` reads the board's class rungs and the card's `class:` label, so it
 binds only an agent that cannot change them: leave `workboard_class_rung` out

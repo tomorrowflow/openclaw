@@ -3,34 +3,50 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import { syncWorkboardAgentEnded } from "./lifecycle-sync.js";
+import { runSessionSweep } from "./lifecycle-sync.test-support.js";
 import { createNodeTicketHandoffs } from "./node-ticket-handoff.js";
+import { formatUsageLimitReset } from "./node-ticket-start-queue.js";
+import {
+  applyNodeTicketReport,
+  moveEndedNodeRoundToReview,
+  NODE_TICKET_SETTLED_WITHOUT_REPORT,
+} from "./node-ticket.js";
 import {
   createNodeGateway,
+  doneReport,
   endedSession,
   NODE_TARGET,
   questionsReport,
+  reportMessages,
+  reviewedDoneReport,
+  settledSession,
 } from "./node-ticket.test-support.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 import { projectWorkboardTrust } from "./trust-kpis.js";
 
 describe("agent starts", () => {
-  async function board() {
+  async function board(
+    gatewayOptions: { failGit?: string; existingBranch?: string } = {},
+    rungs: Array<"a" | "b" | "c"> = ["c"],
+  ) {
     const store = createWorkboardSqliteTestStore();
     store.nodeTicketConcurrency = 4;
-    await store.upsertBoard({
-      id: "app",
-      orchestration: {
-        defaultAssignee: "dev",
-        targetRoutes: [
-          { labels: ["class:server-fix"], target: NODE_TARGET },
-          { labels: ["class:web-security"], target: NODE_TARGET },
-        ],
-        classRungs: { "server-fix": { rung: "c" } },
-        agentStarts: { agentId: "chef", perDay: 2, rungs: ["c"] },
-      },
-    });
-    const gateway = createNodeGateway();
+    const grant = async (perDay: number) =>
+      await store.upsertBoard({
+        id: "app",
+        orchestration: {
+          defaultAssignee: "dev",
+          targetRoutes: [
+            { labels: ["class:server-fix"], target: NODE_TARGET },
+            { labels: ["class:web-security"], target: NODE_TARGET },
+          ],
+          classRungs: { "server-fix": { rung: "c" } },
+          agentStarts: { agentId: "chef", perDay, rungs },
+        },
+      });
+    await grant(2);
+    const gateway = createNodeGateway(gatewayOptions);
     const handoffs = createNodeTicketHandoffs({
       store,
       runtime: gateway,
@@ -73,7 +89,32 @@ describe("agent starts", () => {
       return expectDefined(await store.get(id), "ended card");
     };
     const failRun = async (id: string, error: string) => await endRun(id, { error });
-    return { store, gateway, handoffs, create, startAs, endRun, failRun };
+    // A Gateway restart cancels the run: its end carries no report, and the
+    // session then stays idle until the second sweep blocks the card.
+    const settleWithoutReport = async (id: string) => {
+      const { sessionKey, runId } = expectDefined((await store.get(id))?.execution, "run");
+      const settled = settledSession(sessionKey);
+      await syncWorkboardAgentEnded({
+        store,
+        event: { runId, success: false, messages: [] },
+        context: { runId, sessionKey },
+        readSessions: settled.readSessions,
+      });
+      await runSessionSweep({ store, sessions: [settled.session] });
+      await runSessionSweep({ store, sessions: [settled.session] });
+      return expectDefined(await store.get(id), "settled card");
+    };
+    return {
+      store,
+      gateway,
+      handoffs,
+      grant,
+      create,
+      startAs,
+      endRun,
+      failRun,
+      settleWithoutReport,
+    };
   }
 
   it("starts the agent's card through the queue and counts it apart in the trust KPIs", async () => {
@@ -239,6 +280,220 @@ describe("agent starts", () => {
       feedback: { kind: "answer" },
       questions: { rounds: 1, operatorAnswers: 1 },
     });
+  });
+
+  it("restarts a first round whose session settled without a report in the worktree it left", async () => {
+    const gatewayOptions: { failGit?: string; existingBranch?: string } = {};
+    const { store, handoffs, create, startAs, settleWithoutReport } = await board(gatewayOptions);
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    expect((await settleWithoutReport(card.id)).status).toBe("blocked");
+    await store.move(card.id, "todo", undefined);
+    gatewayOptions.failGit = "worktree";
+    gatewayOptions.existingBranch = `factory/${card.id}`;
+
+    await startAs("chef", card.id);
+    expect((await store.get(card.id))?.startRequest?.source).toBe("agent");
+    await handoffs.resume(vi.fn());
+
+    const retried = await store.get(card.id);
+    expect(retried?.status).toBe("running");
+    expect(retried?.metadata?.automation?.target?.worktree?.reusedFrom).toMatchObject({
+      commitsSinceBase: 0,
+    });
+  });
+
+  it("counts a restart against the ceiling with the start it retried", async () => {
+    const { store, handoffs, create, startAs, settleWithoutReport } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    await settleWithoutReport(card.id);
+    await store.move(card.id, "todo", undefined);
+    await startAs("chef", card.id);
+
+    await expect(startAs("chef", (await create("Fix the upload timeout")).id)).rejects.toThrow(
+      "allows chef 2 starts in 24 hours, and all are used",
+    );
+  });
+
+  it("leaves a round the operator stopped to the operator", async () => {
+    const { store, handoffs, create, startAs } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    const { sessionKey, runId } = expectDefined((await store.get(card.id))?.execution, "run");
+    await store.nodeTicketStop(card.id, { action: "request" });
+    await syncWorkboardAgentEnded({
+      store,
+      event: { runId, success: false, messages: [] },
+      context: { runId, sessionKey },
+      readSessions: endedSession(false),
+    });
+    await runSessionSweep({
+      store,
+      sessions: [
+        { key: sessionKey, status: "killed", abortedLastRun: true, updatedAt: Date.now() },
+      ],
+    });
+    expect((await store.get(card.id))?.status).toBe("todo");
+
+    await expect(startAs("chef", card.id)).rejects.toThrow(
+      "The operator stopped this round; only the operator restarts it.",
+    );
+  });
+
+  it("leaves a round that reported a block or failed with an error to the operator", async () => {
+    const { store, handoffs, create, startAs, endRun, failRun } = await board();
+    const blocked = await create("Fix the upload retry");
+    await startAs("chef", blocked.id);
+    await handoffs.resume(vi.fn());
+    const report = reportMessages({
+      outcome: "blocked",
+      summary: "The upload API is gone",
+      questions: ["Which endpoint replaces it?"],
+    });
+    expect((await endRun(blocked.id, { messages: report })).status).toBe("blocked");
+    await store.move(blocked.id, "todo", undefined);
+
+    await expect(startAs("chef", blocked.id)).rejects.toThrow("only the operator restarts it");
+
+    const crashed = await create("Fix the upload timeout");
+    await startAs("chef", crashed.id);
+    await handoffs.resume(vi.fn());
+    await failRun(crashed.id, "Claude CLI exited with code 1");
+    await store.move(crashed.id, "todo", undefined);
+    await expect(startAs("chef", crashed.id)).rejects.toThrow("only the operator restarts it");
+  });
+
+  it("leaves a round whose report landed after the idle sweep blocked it to the operator", async () => {
+    const { store, handoffs, create, startAs, settleWithoutReport } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    const stale = expectDefined(await store.get(card.id), "running card");
+    expect((await settleWithoutReport(card.id)).status).toBe("blocked");
+
+    await applyNodeTicketReport({
+      store,
+      card: stale,
+      messages: reportMessages({
+        outcome: "blocked",
+        summary: "The upload API is gone",
+        questions: ["Which endpoint replaces it?"],
+      }),
+      success: true,
+    });
+    const late = expectDefined(await store.get(card.id), "late card");
+    expect(late.metadata?.attempts?.at(-1)?.error).toBe(NODE_TICKET_SETTLED_WITHOUT_REPORT);
+    await store.move(card.id, "todo", undefined);
+
+    await expect(startAs("chef", card.id)).rejects.toThrow(
+      "This ticket's round did not end in a session that settled without a report; only the operator restarts it.",
+    );
+  });
+
+  it("leaves a report-only round the idle sweep blocked before its move to review to the operator", async () => {
+    const { store, handoffs, create, startAs, endRun } = await board({}, ["a", "c"]);
+    const card = await create("Harden login", "class:web-security");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    const reported = await endRun(card.id, { messages: doneReport });
+    const { sessionKey } = expectDefined(reported.execution, "run");
+    const worktree = expectDefined(reported.metadata?.automation?.target?.worktree, "worktree");
+    // What the import does with a round without commits, cut off by a restart before the move to review.
+    await store.addProof(card.id, {
+      label: "bundle import",
+      status: "skipped",
+      note: "No commits beyond the base: report-only round, nothing to import or publish",
+    });
+    await store.setNodeHandoff(card.id, { worktreePath: worktree.path });
+    const settled = settledSession(sessionKey);
+    await runSessionSweep({ store, sessions: [settled.session] });
+    await runSessionSweep({ store, sessions: [settled.session] });
+    const swept = expectDefined(await store.get(card.id), "swept card");
+    expect(swept.status).toBe("blocked");
+    expect(swept.metadata?.attempts?.at(-1)?.error).toBe(NODE_TICKET_SETTLED_WITHOUT_REPORT);
+    await store.move(card.id, "todo", undefined);
+
+    await expect(startAs("chef", card.id)).rejects.toThrow(
+      "This ticket's round did not end in a session that settled without a report; only the operator restarts it.",
+    );
+  });
+
+  it("names when the next start is possible from the start that leaves the window first", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { grant, create, startAs } = await board();
+      const hour = 60 * 60 * 1000;
+      const first = Date.now();
+      await grant(3);
+      for (const [index, title] of ["One", "Two", "Three"].entries()) {
+        vi.setSystemTime(first + index * hour);
+        await startAs("chef", (await create(title)).id);
+      }
+      // Lowered to 2 with 3 starts in the window: the second start has to leave it too.
+      await grant(2);
+      vi.setSystemTime(first + 3 * hour);
+
+      await expect(startAs("chef", (await create("Four")).id)).rejects.toThrow(
+        `the next one is possible after ${formatUsageLimitReset(first + hour + 24 * hour)}.`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a report-only round to the review decision", async () => {
+    const { store, handoffs, create, startAs, endRun } = await board();
+    const card = await create("Fix the upload retry");
+    await startAs("chef", card.id);
+    await handoffs.resume(vi.fn());
+    const reported = await endRun(card.id, { messages: reviewedDoneReport });
+    const worktree = expectDefined(reported.metadata?.automation?.target?.worktree, "worktree");
+    // What the import does with a round without commits: it drops the handoff and moves the card to review.
+    await store.setNodeHandoff(card.id, { worktreePath: worktree.path });
+    await moveEndedNodeRoundToReview(store, reported, Date.now());
+    const reviewed = await store.get(card.id);
+    expect(reviewed?.status).toBe("review");
+    expect(reviewed?.metadata?.automation?.target?.worktree?.handoff).toBeUndefined();
+    await store.move(card.id, "todo", undefined);
+
+    await expect(startAs("chef", card.id)).rejects.toThrow(
+      "This ticket's round reported; the operator or its review decides the next round, not an agent start.",
+    );
+  });
+
+  it("refuses to start a ticket whose round was handed off", async () => {
+    const { store, handoffs, create, startAs, endRun } = await board();
+    const asked = await create("Fix the upload retry");
+    await startAs("chef", asked.id);
+    await handoffs.resume(vi.fn());
+    expect((await endRun(asked.id, { messages: questionsReport })).status).toBe("review");
+    await store.move(asked.id, "todo", undefined);
+
+    await expect(startAs("chef", asked.id)).rejects.toThrow(
+      "the operator or its review decides the next round",
+    );
+    const worktree = expectDefined(
+      (await store.get(asked.id))?.metadata?.automation?.target?.worktree,
+      "node worktree",
+    );
+    await store.setNodeHandoff(asked.id, {
+      worktreePath: worktree.path,
+      handoff: {
+        phase: "published",
+        headCommit: "b".repeat(40),
+        importedAt: Date.now(),
+        publishedAt: Date.now(),
+        pullRequestUrl: "https://github.com/acme/app/pull/7",
+      },
+    });
+    await expect(startAs("chef", asked.id)).rejects.toThrow(
+      "the operator or its review decides the next round",
+    );
+    expect((await store.get(asked.id))?.startRequest).toBeUndefined();
   });
 
   it("counts a start whose run failed on its own without a round", async () => {
