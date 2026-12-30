@@ -771,10 +771,11 @@ its parents' PRs and a free slot, and starts oldest request first. The start
 adds a Workboard comment such as "Started by chef (agent start 1 of 2 in 24
 hours)", and the card keeps `agentStart` (the agent and when it asked), which
 a raw metadata patch cannot set. A refusal names the limit: another agent, a
-class at another rung, a ticket whose round reported (its next round starts
-from the review decision), a round that ended with a run error or that you
-stopped (only you restart it), or the ceiling, with the time the next start is
-possible. A restart counts toward the ceiling like a start, and so does a
+class at another rung, a ticket whose round reported (you or its review decide
+the next round), a round that did not end in a session that settled without a
+report, such as one that ended with a run error, reported after the idle sweep
+blocked it, or that you stopped (only you restart it), or the ceiling, with the
+time the next start is possible. A restart counts toward the ceiling like a start, and so does a
 start request that was cancelled, for example by moving the card to backlog. A
 start whose node went away before the round reported is
 [queued again once](#queued-starts) by the board, and the retry takes no slot

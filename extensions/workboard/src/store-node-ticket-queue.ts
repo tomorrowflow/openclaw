@@ -11,6 +11,24 @@ import { WorkboardWorkflowStore } from "./store-workflow.js";
 
 const AGENT_START_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * True when the card's last round ended on the idle sweep's block and nothing
+ * reported after it. A late report on the stale running card blocks it again,
+ * which keeps the sweep's attempt error but adds its own block comment, and a
+ * done or report-only round records proof.
+ */
+function settledWithoutReport(card: WorkboardCard): boolean {
+  const attempt = card.metadata?.attempts?.at(-1);
+  if (attempt?.error !== NODE_TICKET_SETTLED_WITHOUT_REPORT) {
+    return false;
+  }
+  const notice = card.metadata?.comments?.findLast((comment) => !comment.source);
+  return (
+    notice?.body === NODE_TICKET_SETTLED_WITHOUT_REPORT &&
+    !card.metadata?.proof?.some((proof) => proof.createdAt >= attempt.startedAt)
+  );
+}
+
 export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
   /**
    * Queues a node ticket's start that has to wait, with the notice that
@@ -96,16 +114,12 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
           worktree.rounds?.length)
       ) {
         throw new Error(
-          "This ticket's round reported; its next round starts from the review decision, not a start.",
+          "This ticket's round reported; the operator or its review decides the next round, not an agent start.",
         );
       }
-      // Only the idle sweep's block marks a round that ended without any report, as a Gateway restart leaves it.
-      if (
-        worktree &&
-        card.metadata?.attempts?.at(-1)?.error !== NODE_TICKET_SETTLED_WITHOUT_REPORT
-      ) {
+      if (worktree && !settledWithoutReport(card)) {
         throw new Error(
-          "This ticket's round ended with a report or a run error; only the operator restarts it.",
+          "This ticket's round did not end in a session that settled without a report; only the operator restarts it.",
         );
       }
       const rung = workboardClassRung(orchestration, card.labels)?.rung ?? "a";
@@ -131,10 +145,10 @@ export class WorkboardNodeTicketQueueStore extends WorkboardWorkflowStore {
           return [...times].filter((at) => at > since);
         })
         .toSorted((a, b) => a - b);
-      const oldest = recent[0];
-      if (oldest !== undefined && recent.length >= grant.perDay) {
+      const freesNext = recent[recent.length - grant.perDay];
+      if (freesNext !== undefined) {
         throw new Error(
-          `Board ${boardId} allows ${agentId} ${grant.perDay} starts in 24 hours, and all are used; the next one is possible after ${formatUsageLimitReset(oldest + AGENT_START_WINDOW_MS)}.`,
+          `Board ${boardId} allows ${agentId} ${grant.perDay} starts in 24 hours, and all are used; the next one is possible after ${formatUsageLimitReset(freesNext + AGENT_START_WINDOW_MS)}.`,
         );
       }
       const result = await this.updateLatestCard(
