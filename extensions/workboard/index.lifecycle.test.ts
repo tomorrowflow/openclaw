@@ -55,14 +55,13 @@ function registerGeneration(
   // The captured runtime leaves plugin state to the runtime proxy; the start hold reads it.
   const runtime = new Proxy(captured.api.runtime, {
     get(target, property) {
-      const value = Reflect.get(target, property, target);
       return property === "state"
         ? {
-            ...value,
-            openKeyedStoreV2: (options: Parameters<typeof value.openKeyedStoreV2>[0]) =>
+            ...target.state,
+            openKeyedStoreV2: (options: Parameters<typeof target.state.openKeyedStoreV2>[0]) =>
               createPluginStateKeyedStoreV2ForTests("workboard", options, { assertCurrent() {} }),
           }
-        : value;
+        : Reflect.get(target, property, target);
     },
   });
   register({

@@ -92,7 +92,11 @@ describe("agent starts", () => {
     // A Gateway restart cancels the run: its end carries no report, and the
     // session then stays idle until the second sweep blocks the card.
     const settleWithoutReport = async (id: string) => {
-      const { sessionKey, runId } = expectDefined((await store.get(id))?.execution, "run");
+      const { sessionKey: runSession, runId } = expectDefined(
+        (await store.get(id))?.execution,
+        "run",
+      );
+      const sessionKey = expectDefined(runSession, "run session");
       const settled = settledSession(sessionKey);
       await syncWorkboardAgentEnded({
         store,
@@ -323,7 +327,11 @@ describe("agent starts", () => {
     const card = await create("Fix the upload retry");
     await startAs("chef", card.id);
     await handoffs.resume(vi.fn());
-    const { sessionKey, runId } = expectDefined((await store.get(card.id))?.execution, "run");
+    const { sessionKey: runSession, runId } = expectDefined(
+      (await store.get(card.id))?.execution,
+      "run",
+    );
+    const sessionKey = expectDefined(runSession, "run session");
     await store.nodeTicketStop(card.id, { action: "request" });
     await syncWorkboardAgentEnded({
       store,
@@ -400,7 +408,7 @@ describe("agent starts", () => {
     await startAs("chef", card.id);
     await handoffs.resume(vi.fn());
     const reported = await endRun(card.id, { messages: doneReport });
-    const { sessionKey } = expectDefined(reported.execution, "run");
+    const sessionKey = expectDefined(reported.execution?.sessionKey, "run session");
     const worktree = expectDefined(reported.metadata?.automation?.target?.worktree, "worktree");
     // What the import does with a round without commits, cut off by a restart before the move to review.
     await store.addProof(card.id, {

@@ -340,7 +340,7 @@ describe("node ticket verification", () => {
     });
     const stage = async () =>
       (await store.overview("default")).inFlight.find((entry) => entry.cardId === card.id)?.stage
-        .kind;
+        ?.kind;
 
     expect(await stage()).toBe("verifying");
     await store.startHolds.release();
