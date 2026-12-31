@@ -251,7 +251,7 @@ hold_starts() {
     STARTS_HELD=1
     echo "  ✓ node-ticket starts on hold until the deploy finishes (2 h at most)"
   else
-    echo "  ! could not hold node-ticket starts (Gateway down or workboard plugin absent) — a ticket may start during the build"
+    echo "  ! could not hold node-ticket starts (Gateway down, workboard plugin absent, or a Gateway older than the start hold) — a ticket may start during the build"
   fi
 }
 

@@ -99,7 +99,12 @@ function published(
 }
 
 function overview(cards: WorkboardCard[], boards = [board("default")]) {
-  return projectWorkboardOverview(cards.map(redactOperatorCard), boards, "all", NOW);
+  return projectWorkboardOverview(
+    cards.map((entry) => redactOperatorCard(entry, false)),
+    boards,
+    "all",
+    NOW,
+  );
 }
 
 const rungB = board("default", {
